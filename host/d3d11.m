@@ -632,7 +632,7 @@ static struct {
     int dirty_targets;
 } st;
 
-static unsigned long long draw_count, pso_count;
+static unsigned long long draw_count, pso_count, skip_noenc, skip_pso, skip_scissor, bind_dummy_tex, bind_zero_cb, bind_dummy_samp, n_exec, n_replayed, n_copy_skip, n_dispatch, n_copy;
 
 static void open_pass(void) {
     if (enc && !st.dirty_targets) return;
@@ -879,9 +879,9 @@ static id<MTLDepthStencilState> get_dss(void) {
 
 static int prepare_draw(void) {
     open_pass();
-    if (!enc) return 0;
+    if (!enc) { skip_noenc++; return 0; }
     id<MTLRenderPipelineState> p = get_pso();
-    if (!p) return 0;
+    if (!p) { skip_pso++; return 0; }
     [enc setRenderPipelineState:p];
     [enc setDepthStencilState:get_dss()];
     [enc setStencilReferenceValue:st.stencil_ref];
@@ -907,7 +907,7 @@ static int prepare_draw(void) {
     if (rs && rs[7]) {
         int32_t x0 = st.scissor[0] < 0 ? 0 : st.scissor[0], y0 = st.scissor[1] < 0 ? 0 : st.scissor[1];
         int32_t x1 = st.scissor[2] > tw ? (int32_t)tw : st.scissor[2], y1 = st.scissor[3] > th ? (int32_t)th : st.scissor[3];
-        if (x1 <= x0 || y1 <= y0) return 0;
+        if (x1 <= x0 || y1 <= y0) { skip_scissor++; return 0; }
         sc = (MTLScissorRect){ (NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0) };
     }
     [enc setScissorRect:sc];
@@ -920,17 +920,20 @@ static int prepare_draw(void) {
         for (int i = 0; i < 16; i++) {
             if (!(sh->cb_mask & (1u << i))) continue;
             id<MTLBuffer> b = st.cb[s][i] && st.cb[s][i]->buf ? st.cb[s][i]->buf : zero_buf;
+            if (b == zero_buf) bind_zero_cb++;
             NSUInteger off = (NSUInteger)st.cb_first[s][i] * 16;
             if (s == 0) [enc setVertexBuffer:b offset:off atIndex:i]; else [enc setFragmentBuffer:b offset:off atIndex:i];
         }
         for (int i = 0; i < 32; i++) {
             if (!(sh->srv_mask & (1u << i))) continue;
             id<MTLTexture> t = st.srv[s][i] && st.srv[s][i]->view_tex ? st.srv[s][i]->view_tex : dummy_tex;
+            if (t == dummy_tex) bind_dummy_tex++;
             if (s == 0) [enc setVertexTexture:t atIndex:i]; else [enc setFragmentTexture:t atIndex:i];
         }
         for (int i = 0; i < 16; i++) {
             if (!(sh->sampler_mask & (1u << i))) continue;
             id<MTLSamplerState> sp = st.samp[s][i] && st.samp[s][i]->samp ? st.samp[s][i]->samp : dummy_samp;
+            if (sp == dummy_samp) bind_dummy_samp++;
             if (s == 0) [enc setVertexSamplerState:sp atIndex:i]; else [enc setFragmentSamplerState:sp atIndex:i];
         }
     }
@@ -1092,8 +1095,10 @@ M(ctx_CopyResource) {
     res* d = R((com_obj*)c->rdx);
     res* s = R((com_obj*)c->r8);
     if (!d || !s) return;
+    n_copy++;
     if (d->buf && s->buf) { memcpy([d->buf contents], [s->buf contents], d->bytes < s->bytes ? d->bytes : s->bytes); return; }
-    if (!d->tex || !s->tex) return;
+    if (!d->tex || !s->tex) { n_copy_skip++; return; }
+    if (!(d->tex.pixelFormat == s->tex.pixelFormat && d->tex.width == s->tex.width && d->tex.height == s->tex.height && d->tex.sampleCount == s->tex.sampleCount)) n_copy_skip++;
     end_enc();
     begin_cmd();
     id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
@@ -1104,7 +1109,8 @@ M(ctx_CopyResource) {
 M(ctx_CopySubresourceRegion) {
     res* d = R((com_obj*)c->rdx);
     res* s = R((com_obj*)ARG(c, 5));
-    if (!d || !s || !d->tex || !s->tex || d->tex.pixelFormat != s->tex.pixelFormat) return;
+    n_copy++;
+    if (!d || !s || !d->tex || !s->tex || d->tex.pixelFormat != s->tex.pixelFormat) { n_copy_skip++; return; }
     uint32_t dsub = (uint32_t)c->r8, ssub = (uint32_t)ARG(c, 6);
     const uint32_t* box = (const uint32_t*)ARG(c, 7);
     uint32_t smip = ssub % s->mips, sl = ssub / s->mips, dmip = dsub % d->mips, dl = dsub / d->mips;
@@ -1154,6 +1160,7 @@ M(ctx_GetContextFlags) { RET(c, 0); }
 M(ctx_Flush) { end_enc(); if (cmd) { [cmd commit]; cmd = nil; } st.dirty_targets = 1; }
 
 static void ctx_ExecuteCommandList(y0_ctx* c);
+static void ctx_Dispatch(y0_ctx* c) { n_dispatch++; }
 static const com_method ctx_methods[] = {
     { "ExecuteCommandList", ctx_ExecuteCommandList },
     { "ClearRenderTargetView", ctx_ClearRenderTargetView }, { "ClearDepthStencilView", ctx_ClearDepthStencilView },
@@ -1176,7 +1183,7 @@ static const com_method ctx_methods[] = {
     { "OMSetRenderTargetsAndUnorderedAccessViews", ctx_OMSetRenderTargets }, { "OMSetBlendState", ctx_OMSetBlendState },
     { "OMSetDepthStencilState", ctx_OMSetDepthStencilState }, { "RSSetState", ctx_RSSetState },
     { "RSSetViewports", ctx_RSSetViewports }, { "RSSetScissorRects", ctx_RSSetScissorRects }, { "SetPredication", ctx_Ignore },
-    { "Dispatch", ctx_Ignore }, { "CopyResource", ctx_CopyResource }, { "CopySubresourceRegion", ctx_CopySubresourceRegion },
+    { "Dispatch", ctx_Dispatch }, { "CopyResource", ctx_CopyResource }, { "CopySubresourceRegion", ctx_CopySubresourceRegion },
     { "ResolveSubresource", ctx_ResolveSubresource }, { "GenerateMips", ctx_GenerateMips },
     { "PSGetShaderResources", ctx_PSGetShaderResources }, { NULL, NULL } };
 static const com_class cls_ctx = { "Context", "ID3D11DeviceContext", ctx_methods, NULL };
@@ -1357,7 +1364,9 @@ M(ctx_ExecuteCommandList) {
     if (restore) saved = st;
     ctx_ClearState(c);
     uint64_t stk[16];
+    n_exec++;
     for (dcmd* d = l ? l->head : NULL; d; d = d->next) {
+        n_replayed++;
         y0_ctx r = { 0 };
         r.rcx = c->rcx;
         r.rdx = d->a[1];
@@ -1418,7 +1427,7 @@ M(swap_Present) {
     }
     static uint64_t frames;
     if (++frames % 120 == 1)
-        fprintf(stderr, "[y0 d3d] present #%llu, %llu draws, %llu pipelines\n", (unsigned long long)frames, draw_count, pso_count);
+        fprintf(stderr, "[y0 d3d] present #%llu, %llu draws, %llu pipelines; skipped noenc %llu pso %llu scissor %llu; dummy tex %llu samp %llu zero cb %llu; exec %llu replayed %llu; copies %llu skipped %llu; dispatch %llu\n", (unsigned long long)frames, draw_count, pso_count, skip_noenc, skip_pso, skip_scissor, bind_dummy_tex, bind_dummy_samp, bind_zero_cb, n_exec, n_replayed, n_copy, n_copy_skip, n_dispatch);
     RET(c, HR_OK);
 }
 M(swap_GetDesc) {
@@ -1551,48 +1560,42 @@ static const com_method ad_methods[] = {
     { "CheckInterfaceSupport", ad_CheckInterfaceSupport }, { NULL, NULL } };
 static const com_class cls_adapter = { "Adapter", "IDXGIAdapter1", ad_methods, NULL };
 
-static const uint32_t out_modes[][2] = { { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 } };
+int y0_display_modes(int32_t (*out)[2], int cap);
+static void mode_list(y0_ctx* c, uint32_t stride) {
+    uint32_t fmt = (uint32_t)c->rdx;
+    uint32_t* n = (uint32_t*)c->r9;
+    uint8_t* list = (uint8_t*)ARG(c, 4);
+    int32_t modes[16][2];
+    uint32_t total = (uint32_t)y0_display_modes(modes, 16);
+    if (!list) { *n = total; RET(c, HR_OK); return; }
+    uint32_t k = *n < total ? *n : total;
+    for (uint32_t i = 0; i < k; i++) {
+        uint32_t m[8] = { (uint32_t)modes[i][0], (uint32_t)modes[i][1], 60, 1, fmt, 0, 0, 0 };
+        memcpy(list + stride * i, m, stride);
+    }
+    uint32_t asked = *n;
+    *n = k;
+    RET(c, asked < total ? 0x887A0003u : HR_OK);
+}
 M(out_GetDesc) {
     uint8_t* d = (uint8_t*)c->rdx;
     memset(d, 0, 96);
     const char* n = "\\\\.\\DISPLAY1";
     for (int i = 0; n[i]; i++) ((uint16_t*)d)[i] = (uint16_t)n[i];
-    int32_t rect[4] = { 0, 0, 1920, 1080 };
+    int32_t modes[16][2];
+    int k = y0_display_modes(modes, 16);
+    int32_t rect[4] = { 0, 0, modes[k - 1][0], modes[k - 1][1] };
     memcpy(d + 64, rect, 16);
     uint32_t att = 1;
     memcpy(d + 80, &att, 4);
     RET(c, HR_OK);
 }
-M(out_GetDisplayModeList) {
-    uint32_t fmt = (uint32_t)c->rdx;
-    uint32_t* n = (uint32_t*)c->r9;
-    uint8_t* list = (uint8_t*)ARG(c, 4);
-    uint32_t total = 4;
-    if (!list) { *n = total; RET(c, HR_OK); return; }
-    uint32_t k = *n < total ? *n : total;
-    for (uint32_t i = 0; i < k; i++) {
-        uint32_t m[7] = { out_modes[i][0], out_modes[i][1], 60, 1, fmt, 0, 0 };
-        memcpy(list + 28 * i, m, 28);
-    }
-    *n = k;
-    RET(c, HR_OK);
-}
-M(out_GetDisplayModeList1) {
-    uint32_t fmt = (uint32_t)c->rdx;
-    uint32_t* n = (uint32_t*)c->r9;
-    uint8_t* list = (uint8_t*)ARG(c, 4);
-    uint32_t total = 4;
-    if (!list) { *n = total; RET(c, HR_OK); return; }
-    uint32_t k = *n < total ? *n : total;
-    for (uint32_t i = 0; i < k; i++) {
-        uint32_t m[8] = { out_modes[i][0], out_modes[i][1], 60, 1, fmt, 0, 0, 0 };
-        memcpy(list + 32 * i, m, 32);
-    }
-    *n = k;
-    RET(c, *n < total ? 0x887A0003u : HR_OK);
-}
+M(out_GetDisplayModeList) { mode_list(c, 28); }
+M(out_GetDisplayModeList1) { mode_list(c, 32); }
 M(out_FindClosestMatchingMode1) {
-    uint32_t m[8] = { 1920, 1080, 60, 1, 28, 0, 0, 0 };
+    int32_t modes[16][2];
+    int k = y0_display_modes(modes, 16);
+    uint32_t m[8] = { (uint32_t)modes[k - 1][0], (uint32_t)modes[k - 1][1], 60, 1, 28, 0, 0, 0 };
     const uint32_t* want = (const uint32_t*)c->rdx;
     if (want && want[0]) { m[0] = want[0]; m[1] = want[1]; }
     if (want && want[4]) m[4] = want[4];
@@ -1600,7 +1603,9 @@ M(out_FindClosestMatchingMode1) {
     RET(c, HR_OK);
 }
 M(out_FindClosestMatchingMode) {
-    uint32_t m[7] = { 1920, 1080, 60, 1, 28, 0, 0 };
+    int32_t modes[16][2];
+    int k = y0_display_modes(modes, 16);
+    uint32_t m[7] = { (uint32_t)modes[k - 1][0], (uint32_t)modes[k - 1][1], 60, 1, 28, 0, 0 };
     const uint32_t* want = (const uint32_t*)c->rdx;
     if (want && want[0]) { m[0] = want[0]; m[1] = want[1]; }
     if (want && want[4]) m[4] = want[4];
