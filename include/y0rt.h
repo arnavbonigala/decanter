@@ -91,8 +91,17 @@ Y0I uint32_t y0_f64to32(uint64_t u) { if (y0_isnan64(u)) return ((uint32_t)(u >>
 Y0I uint32_t y0_round32(uint32_t u, int mode) {
     float f = y0_f32(u), r;
     if (y0_isnan32(u)) return u | 0x00400000u;
-    switch (mode & 3) { case 0: r = __builtin_rintf(f); break; case 1: r = __builtin_floorf(f); break; case 2: r = __builtin_ceilf(f); break; default: r = __builtin_truncf(f); break; }
+    if (mode & 4) r = __builtin_rintf(f);
+    else switch (mode & 3) { case 0: r = __builtin_roundevenf(f); break; case 1: r = __builtin_floorf(f); break; case 2: r = __builtin_ceilf(f); break; default: r = __builtin_truncf(f); break; }
     return y0_u32(r);
+}
+
+Y0I uint64_t y0_round64(uint64_t u, int mode) {
+    double f = y0_f64(u), r;
+    if (y0_isnan64(u)) return u | 0x0008000000000000ull;
+    if (mode & 4) r = __builtin_rint(f);
+    else switch (mode & 3) { case 0: r = __builtin_roundeven(f); break; case 1: r = __builtin_floor(f); break; case 2: r = __builtin_ceil(f); break; default: r = __builtin_trunc(f); break; }
+    return y0_u64(r);
 }
 
 Y0I int y0_fcmp32(uint32_t ua, uint32_t ub, int pred) {

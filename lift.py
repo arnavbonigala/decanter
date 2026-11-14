@@ -872,20 +872,17 @@ class Lifter:
             emit("}")
             return out
         if m in ("roundps", "roundpd", "roundss", "roundsd"):
-            is_d = m.endswith("pd") or m.endswith("sd")
-            if is_d:
-                raise Unsupported(m)
-            n = 4 if m == "roundps" else 1
+            u, bits, fn = ("q", 64, "y0_round64") if m[-1] == "d" else ("d", 32, "y0_round32")
+            n = (2 if u == "q" else 4) if m.startswith("roundp") else 1
             mode = ops[2].imm
-            s = ld_xmm_or_mem(ops[1]) if n == 4 else None
-            if n == 4:
-                emit(f"{{y0_xmm _b={s};")
-                for i in range(4):
-                    emit(f"c->xmm[{XMM[ops[0].reg]}].d[{i}]=y0_round32(_b.d[{i}],{mode});")
+            if n > 1:
+                emit(f"{{y0_xmm _b={ld_xmm_or_mem(ops[1])};")
+                for i in range(n):
+                    emit(f"c->xmm[{XMM[ops[0].reg]}].{u}[{i}]={fn}(_b.{u}[{i}],{mode});")
                 emit("}")
             else:
-                src = f"c->xmm[{XMM[ops[1].reg]}].d[0]" if ops[1].type == X.X86_OP_REG else f"Y0_LD(uint32_t,{self.addr(ops[1], insn)})"
-                emit(f"c->xmm[{XMM[ops[0].reg]}].d[0]=y0_round32({src},{mode});")
+                src = f"c->xmm[{XMM[ops[1].reg]}].{u}[0]" if ops[1].type == X.X86_OP_REG else f"Y0_LD(uint{bits}_t,{self.addr(ops[1], insn)})"
+                emit(f"c->xmm[{XMM[ops[0].reg]}].{u}[0]={fn}({src},{mode});")
             return out
         PSHIFT = {"pslld": ("d", 4, "<<", 32, False), "psrld": ("d", 4, ">>", 32, False),
                   "psrad": ("sd", 4, ">>", 32, True), "psllw": ("w", 8, "<<", 16, False),
