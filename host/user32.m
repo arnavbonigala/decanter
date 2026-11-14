@@ -1,3 +1,4 @@
+#include <time.h>
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
@@ -136,7 +137,8 @@ static wnd* front_window(void) {
 static uint64_t mouse_lparam(wnd* w, NSEvent* e) {
     NSPoint p = [e locationInWindow];
     NSRect r = [w->view bounds];
-    int32_t x = (int32_t)p.x, y = (int32_t)(r.size.height - p.y);
+    CGFloat sx = r.size.width > 0 ? w->w / r.size.width : 1, sy = r.size.height > 0 ? w->h / r.size.height : 1;
+    int32_t x = (int32_t)(p.x * sx), y = (int32_t)((r.size.height - p.y) * sy);
     return (uint32_t)(uint16_t)x | (uint64_t)(uint16_t)y << 16;
 }
 
@@ -192,8 +194,49 @@ static void translate(NSEvent* e) {
     }
 }
 
+static void autokeys(void) {
+    static int n = -1;
+    static double at[64];
+    static uint8_t vk[64], phase[64];
+    static double t0;
+    if (n < 0) {
+        n = 0;
+        const char* e = getenv("Y0_AUTOKEYS");
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        t0 = ts.tv_sec + ts.tv_nsec / 1e9;
+        while (e && *e && n < 64) {
+            double t;
+            unsigned v;
+            if (sscanf(e, "%lf:%x", &t, &v) != 2) break;
+            at[n] = t;
+            vk[n++] = (uint8_t)v;
+            e = strchr(e, ',');
+            if (e) e++;
+        }
+    }
+    if (!n) return;
+    wnd* w = front_window();
+    if (!w) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    double now = ts.tv_sec + ts.tv_nsec / 1e9 - t0;
+    for (int i = 0; i < n; i++) {
+        int down = phase[i] == 0 && now >= at[i];
+        int up = phase[i] == 1 && now >= at[i] + 0.15;
+        if (!down && !up) continue;
+        phase[i]++;
+        uint16_t sc = vk_scan(vk[i]);
+        keystate[vk[i]] = (uint8_t)down;
+        y0_di_key(dik_of(sc), down);
+        post(w->id, down ? WM_KEYDOWN : WM_KEYUP, vk[i], key_lparam(sc) | (down ? 0 : 3ull << 30));
+        fprintf(stderr, "[y0 autokeys] t=%.1f vk=%02x %s\n", now, vk[i], down ? "down" : "up");
+    }
+}
+
 static void pump(void) {
     if (!pthread_main_np()) return;
+    autokeys();
     @autoreleasepool {
         NSEvent* e;
         while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES])) {
@@ -247,7 +290,9 @@ static void h_CreateWindowExW(y0_ctx* c) {
     o->alive = 1;
     if (title) { size_t n = w16len(title); if (n > 255) n = 255; memcpy(o->title, title, n * 2); }
     wins[slot] = o;
-    NSRect r = NSMakeRect(100, 100, w, h);
+    NSRect vis = [[NSScreen mainScreen] visibleFrame];
+    CGFloat fit = fmin(1.0, fmin((vis.size.width) / w, (vis.size.height - 28) / h));
+    NSRect r = NSMakeRect(vis.origin.x, vis.origin.y, floor(w * fit), floor(h * fit));
     o->ns = [[NSWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
                                          backing:NSBackingStoreBuffered defer:NO];
     o->view = [[Y0View alloc] initWithFrame:r];
@@ -360,7 +405,12 @@ static void h_GetWindowRect(y0_ctx* c) {
 }
 static void resize(wnd* w, int32_t x, int32_t y, int32_t cw, int32_t ch) {
     w->x = x; w->y = y;
-    if (cw > 0 && ch > 0) { w->w = cw; w->h = ch; [w->ns setContentSize:NSMakeSize(cw, ch)]; }
+    if (cw > 0 && ch > 0) {
+        w->w = cw; w->h = ch;
+        NSRect vis = [[NSScreen mainScreen] visibleFrame];
+        CGFloat fit = fmin(1.0, fmin(vis.size.width / cw, (vis.size.height - 28) / ch));
+        [w->ns setContentSize:NSMakeSize(floor(cw * fit), floor(ch * fit))];
+    }
 }
 static void h_SetWindowPos(y0_ctx* c) {
     wnd* w = wget(c->rcx);
@@ -407,19 +457,31 @@ static void h_GetSystemMetrics(y0_ctx* c) {
     int32_t i = (int32_t)c->rcx;
     RET(c, i == 0 || i == 78 ? (int64_t)s.size.width : i == 1 || i == 79 ? (int64_t)s.size.height : i == 80 ? 1 : i == 43 ? 3 : 0);
 }
+int y0_display_modes(int32_t (*out)[2], int cap) {
+    __block NSRect s;
+    if (pthread_main_np()) s = main_screen();
+    else dispatch_sync(dispatch_get_main_queue(), ^{ s = main_screen(); });
+    int32_t W = (int32_t)s.size.width, H = (int32_t)s.size.height;
+    static const int32_t std_modes[][2] = { { 800, 600 }, { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1366, 768 }, { 1440, 900 },
+                                            { 1600, 900 }, { 1680, 1050 }, { 1920, 1080 }, { 2560, 1440 } };
+    int n = 0;
+    for (size_t i = 0; i < sizeof std_modes / sizeof *std_modes && n < cap - 1; i++)
+        if (std_modes[i][0] <= W && std_modes[i][1] <= H && !(std_modes[i][0] == W && std_modes[i][1] == H)) { out[n][0] = std_modes[i][0]; out[n][1] = std_modes[i][1]; n++; }
+    out[n][0] = W;
+    out[n][1] = H;
+    return n + 1;
+}
 static void h_EnumDisplaySettingsW(y0_ctx* c) {
     uint8_t* dm = (uint8_t*)c->r8;
     uint32_t mode = (uint32_t)c->rdx;
-    NSScreen* sc = [NSScreen mainScreen];
-    NSRect s = main_screen();
-    CGFloat scale = [sc backingScaleFactor];
-    static const int32_t modes[][2] = { { 0, 0 }, { 1280, 720 }, { 1600, 900 }, { 1920, 1080 } };
-    int nmodes = 4;
+    int32_t modes[16][2];
+    int n = y0_display_modes(modes, 16);
     int32_t w, h;
-    if (mode == 0xffffffffu || mode == 0xfffffffeu || mode == 0) { w = (int32_t)(s.size.width * scale); h = (int32_t)(s.size.height * scale); }
-    else if (mode < (uint32_t)nmodes) { w = modes[mode][0]; h = modes[mode][1]; }
+    if (mode == 0xffffffffu || mode == 0xfffffffeu) { w = modes[n - 1][0]; h = modes[n - 1][1]; }
+    else if (mode < (uint32_t)n) { w = modes[mode][0]; h = modes[mode][1]; }
     else { RET(c, 0); return; }
-    uint32_t bpp = 32, hz = 60;
+    uint32_t bpp = 32, hz = 60, fields = 0x5c0000;
+    memcpy(dm + 0x48, &fields, 4);
     memcpy(dm + 0xa8, &bpp, 4);
     memcpy(dm + 0xac, &w, 4);
     memcpy(dm + 0xb0, &h, 4);
