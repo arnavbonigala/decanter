@@ -248,7 +248,9 @@ def compare(uc_res, lf_res):
 
 def gen_c(funcs_src, rvas, path):
     with open(path, "w") as fh:
-        fh.write('#include "y0ctx.h"\n#include "y0rt.h"\n')
+        fh.write('#include "y0ctx.h"\n#include "y0rt.h"\n#include "y0eh.h"\n')
+        for r in rvas:
+            fh.write(f"void f_{r:x}(y0_ctx*);\n")
         for src in funcs_src:
             fh.write(src + "\n")
         fh.write(f"void (*y0_table_fn[])(y0_ctx*)={{{','.join('f_%x' % r for r in rvas)}}};\n")
@@ -271,9 +273,13 @@ def build_driver(img_mem, srcs, rvas, tag="gen_test"):
     return drv, img_bin
 
 
-def run_campaign(img_mem, entries, iters, rng, input_fn=None, tag="gen_test"):
+def run_campaign(img_mem, entries, iters, rng, input_fn=None, tag="gen_test", extra=None):
     input_fn = input_fn or make_input
-    drv, img_bin = build_driver(img_mem, [e["src"] for e in entries], [e["rva"] for e in entries], tag)
+    table = {e["rva"]: e["src"] for e in entries}
+    for r, src in (extra or {}).items():
+        table.setdefault(r, src)
+    rv = sorted(table)
+    drv, img_bin = build_driver(img_mem, [table[r] for r in rv], rv, tag)
     tot = collections.Counter()
     ref_reasons = collections.Counter()
     per = []
@@ -327,6 +333,23 @@ def run_campaign(img_mem, entries, iters, rng, input_fn=None, tag="gen_test"):
     return tot, ref_reasons, per
 
 
+def closure(fl, by_rva, known, root, cap):
+    out = {}
+    work = [root]
+    while work:
+        r = work.pop()
+        if r in out:
+            continue
+        if r not in by_rva or len(out) >= cap:
+            return None
+        src, uns, n = fl.lift_function(by_rva[r], known_starts=known)
+        if uns or "y0_dispatch" in src or "y0_eh_enter" in src:
+            return None
+        out[r] = (src, n)
+        work += [int(x, 16) for x in re.findall(r"\bf_([0-9a-f]+)\(c\)", src) if int(x, 16) != r]
+    return out
+
+
 def main(n_funcs=120, iters=2000, seed=1):
     n_funcs, iters, seed = int(n_funcs), int(iters), int(seed)
     img = Image()
@@ -342,14 +365,29 @@ def main(n_funcs=120, iters=2000, seed=1):
         want = set(int(x, 16) for x in only.split(","))
         leaf = [e for e in leaf if e["rva"] in want]
     entries = []
+    extra = {}
+    closure_mode = os.environ.get("Y0_CLOSURE")
+    if closure_mode:
+        pool = sorted(by_rva)
+        rng.shuffle(pool)
+        leaf = [{"rva": r} for r in pool]
     for e in leaf:
         if len(entries) >= n_funcs:
             break
+        if closure_mode:
+            got = closure(fl, by_rva, known, e["rva"], 24)
+            if not got or len(got) < 2:
+                continue
+            src, n = got[e["rva"]]
+            entries.append({"rva": e["rva"], "src": src, "insns": sum(v[1] for v in got.values()), "name": f"closure of {len(got)} fns"})
+            for r, (sr, _) in got.items():
+                extra[r] = sr
+            continue
         src, uns, n = fl.lift_function(by_rva[e["rva"]], known_starts=known)
         if uns or "y0_dispatch" in src or set(re.findall(r"\bf_([0-9a-f]+)\(c\)", src)) - {f"{e['rva']:x}"}:
             continue
         entries.append({"rva": e["rva"], "src": src, "insns": n})
-    tot, reasons, per = run_campaign(img.mem, entries, iters, rng)
+    tot, reasons, per = run_campaign(img.mem, entries, iters, rng, extra=extra)
     summary = {"functions_tested": len(entries), "iters_per_fn": iters,
                "total_tests": len(entries) * iters, **tot,
                "ref_fault_reasons": dict(reasons.most_common(8)),
