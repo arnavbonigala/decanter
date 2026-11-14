@@ -1,5 +1,8 @@
 #include "host.h"
+#include "com.h"
 #include <string.h>
+#include <time.h>
+#include <pthread.h>
 #include <strings.h>
 #include <arpa/inet.h>
 #include <sys/stat.h>
@@ -142,7 +145,160 @@ static void h_ArcadeTestDLL_Shutdown(y0_ctx* c) { RET(c, 0); }
 static void h_ArcadeTestDLL_CanInsertCoin(y0_ctx* c) { RET(c, 0); }
 static void h_ArcadeTestDLL_CanStartGame(y0_ctx* c) { RET(c, 0); }
 
-static void h_DirectInput8Create(y0_ctx* c) { if (ARG(c, 3)) *(uint64_t*)c->r9 = 0; RET(c, 0x80004005u); }
+static void di_GetDeviceStatus(y0_ctx* c) { RET(c, 1); }
+typedef struct { uint32_t ofs, data, ts, seq; uint64_t app; } di_event;
+typedef struct {
+    int mouse, acquired;
+    uint32_t bufsize, head, tail, seq;
+    di_event ring[1024];
+    uint8_t keys[256], buttons[8];
+    int32_t dx, dy, dz;
+} di_dev;
+static di_dev di_devs[2];
+static pthread_mutex_t di_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void di_push(di_dev* d, uint32_t ofs, uint32_t data) {
+    if (!d->acquired || !d->bufsize) return;
+    uint32_t next = (d->head + 1) % 1024;
+    if (next == d->tail || (d->head - d->tail + 1024) % 1024 >= d->bufsize) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    d->ring[d->head] = (di_event){ ofs, data, (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000), d->seq++, 0 };
+    d->head = next;
+}
+void y0_di_mouse(uint32_t ofs, int32_t v) {
+    pthread_mutex_lock(&di_lock);
+    di_dev* d = &di_devs[0];
+    if (ofs == 0) d->dx += v;
+    else if (ofs == 4) d->dy += v;
+    else if (ofs == 8) d->dz += v;
+    else if (ofs >= 12 && ofs < 20) d->buttons[ofs - 12] = (uint8_t)v;
+    di_push(d, ofs, (uint32_t)v);
+    pthread_mutex_unlock(&di_lock);
+}
+void y0_di_key(uint8_t dik, int down) {
+    pthread_mutex_lock(&di_lock);
+    di_dev* d = &di_devs[1];
+    if (!dik || (d->keys[dik] != 0) == (down != 0)) { pthread_mutex_unlock(&di_lock); return; }
+    d->keys[dik] = down ? 0x80 : 0;
+    di_push(d, dik, down ? 0x80 : 0);
+    pthread_mutex_unlock(&di_lock);
+}
+void y0_di_reset_keys(void) {
+    pthread_mutex_lock(&di_lock);
+    for (int i = 0; i < 256; i++) if (di_devs[1].keys[i]) { di_devs[1].keys[i] = 0; di_push(&di_devs[1], (uint32_t)i, 0); }
+    pthread_mutex_unlock(&di_lock);
+}
+static di_dev* di_this(y0_ctx* c) { return com_this(c)->host; }
+static void dd_ok(y0_ctx* c) { RET(c, HR_OK); }
+static void dd_SetProperty(y0_ctx* c) {
+    if (c->rdx == 1 && c->r8) { pthread_mutex_lock(&di_lock); di_this(c)->bufsize = *(uint32_t*)(c->r8 + 16) < 1023 ? *(uint32_t*)(c->r8 + 16) : 1023; pthread_mutex_unlock(&di_lock); }
+    RET(c, HR_OK);
+}
+static void dd_GetProperty(y0_ctx* c) {
+    if (c->rdx == 1 && c->r8) { *(uint32_t*)(c->r8 + 16) = di_this(c)->bufsize; RET(c, HR_OK); return; }
+    RET(c, 0x80004001u);
+}
+static void dd_Acquire(y0_ctx* c) { di_dev* d = di_this(c); int was = d->acquired; d->acquired = 1; RET(c, was ? 1 : HR_OK); }
+static void dd_Unacquire(y0_ctx* c) { di_dev* d = di_this(c); int was = d->acquired; d->acquired = 0; RET(c, was ? HR_OK : 1); }
+static void dd_Poll(y0_ctx* c) { RET(c, di_this(c)->acquired ? 1 : 0x8007000Cu); }
+static void dd_GetDeviceState(y0_ctx* c) {
+    di_dev* d = di_this(c);
+    if (!d->acquired) { RET(c, 0x8007000Cu); return; }
+    uint32_t n = (uint32_t)c->rdx;
+    uint8_t* out = (uint8_t*)c->r8;
+    pthread_mutex_lock(&di_lock);
+    memset(out, 0, n);
+    if (d->mouse) {
+        int32_t v[3] = { d->dx, d->dy, d->dz };
+        memcpy(out, v, n < 12 ? n : 12);
+        if (n > 12) memcpy(out + 12, d->buttons, n - 12 < 8 ? n - 12 : 8);
+        d->dx = d->dy = d->dz = 0;
+    } else memcpy(out, d->keys, n < 256 ? n : 256);
+    pthread_mutex_unlock(&di_lock);
+    RET(c, HR_OK);
+}
+static void dd_GetDeviceData(y0_ctx* c) {
+    di_dev* d = di_this(c);
+    uint32_t cb = (uint32_t)c->rdx;
+    uint8_t* out = (uint8_t*)c->r8;
+    uint32_t* inout = (uint32_t*)c->r9;
+    uint32_t flags = (uint32_t)ARG(c, 4);
+    if (!d->acquired) { RET(c, 0x8007000Cu); return; }
+    pthread_mutex_lock(&di_lock);
+    uint32_t want = *inout, got = 0, t = d->tail;
+    while (got < want && t != d->head) {
+        if (out) memcpy(out + (size_t)got * cb, &d->ring[t], cb < sizeof(di_event) ? cb : sizeof(di_event));
+        t = (t + 1) % 1024;
+        got++;
+    }
+    if (!(flags & 1)) d->tail = t;
+    pthread_mutex_unlock(&di_lock);
+    *inout = got;
+    RET(c, HR_OK);
+}
+static void dd_GetCapabilities(y0_ctx* c) {
+    di_dev* d = di_this(c);
+    uint32_t* caps = (uint32_t*)c->rdx;
+    uint32_t sz = caps[0];
+    memset(caps + 1, 0, sz - 4);
+    caps[1] = 1;
+    caps[2] = d->mouse ? 0x212 : 0x413;
+    caps[3] = d->mouse ? 3 : 0;
+    caps[4] = d->mouse ? 5 : 128;
+    RET(c, HR_OK);
+}
+static void di_GetDeviceInfo(y0_ctx* c);
+static const com_method dd_methods[] = {
+    { "SetDataFormat", dd_ok }, { "SetCooperativeLevel", dd_ok }, { "SetEventNotification", dd_ok },
+    { "SetProperty", dd_SetProperty }, { "GetProperty", dd_GetProperty }, { "Acquire", dd_Acquire }, { "Unacquire", dd_Unacquire },
+    { "Poll", dd_Poll }, { "GetDeviceState", dd_GetDeviceState }, { "GetDeviceData", dd_GetDeviceData },
+    { "GetCapabilities", dd_GetCapabilities }, { "GetDeviceInfo", di_GetDeviceInfo }, { NULL, NULL } };
+static const com_class cls_didev = { "DirectInputDevice", "IDirectInputDevice8W", dd_methods, NULL };
+static const uint8_t guid_sysmouse[16] = { 0x60, 0x2b, 0x1d, 0x6f, 0xa0, 0xd5, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0, 0 };
+static void di_instance(uint8_t* d, int mouse) {
+    memset(d, 0, 1100);
+    *(uint32_t*)d = 1100;
+    memcpy(d + 4, guid_sysmouse, 16);
+    d[4] += mouse ? 0 : 1;
+    memcpy(d + 20, d + 4, 16);
+    *(uint32_t*)(d + 36) = mouse ? 0x212 : 0x413;
+    const char* n = mouse ? "Mouse" : "Keyboard";
+    for (int i = 0; n[i]; i++) ((uint16_t*)(d + 40))[i] = ((uint16_t*)(d + 560))[i] = (uint16_t)n[i];
+    *(uint16_t*)(d + 1096) = 1;
+    *(uint16_t*)(d + 1098) = mouse ? 2 : 6;
+}
+static void di_EnumDevices(y0_ctx* c) {
+    uint32_t cls = (uint32_t)c->rdx;
+    uint64_t cb = c->r8, ref = c->r9;
+    static uint8_t inst[2][1100];
+    int want[2] = { cls == 0 || cls == 2, cls == 0 || cls == 3 };
+    for (int k = 0; k < 2; k++) {
+        if (!want[k]) continue;
+        di_instance(inst[k], k == 0);
+        uint64_t a[2] = { (uint64_t)inst[k], ref };
+        if (!(uint32_t)y0_guest_call(c, cb, 2, a)) break;
+    }
+    RET(c, HR_OK);
+}
+static void di_GetDeviceInfo(y0_ctx* c) { di_instance((uint8_t*)c->rdx, di_this(c)->mouse); RET(c, HR_OK); }
+static void di_CreateDevice(y0_ctx* c) {
+    const uint32_t* g = (const uint32_t*)c->rdx;
+    static const uint32_t sys_tail[3] = { 0x11cfd5a0, 0x4544c7bf, 0x00005453 };
+    if (g && (g[0] == 0x6f1d2b60 || g[0] == 0x6f1d2b61) && !memcmp(g + 1, sys_tail, 12)) {
+        di_dev* d = &di_devs[g[0] == 0x6f1d2b61];
+        d->mouse = g[0] == 0x6f1d2b60;
+        com_out(c->r8, com_new(&cls_didev, d));
+        RET(c, HR_OK);
+        return;
+    }
+    if (c->r8) *(uint64_t*)c->r8 = 0;
+    RET(c, 0x80040154u);
+}
+static const com_method di_methods[] = { { "EnumDevices", di_EnumDevices }, { "GetDeviceStatus", di_GetDeviceStatus },
+                                         { "CreateDevice", di_CreateDevice }, { NULL, NULL } };
+static const com_class cls_dinput = { "DirectInput8", "IDirectInput8W", di_methods, NULL };
+static void h_DirectInput8Create(y0_ctx* c) { com_out(c->r9, com_new(&cls_dinput, NULL)); RET(c, HR_OK); }
 
 #define E(d, n) { d, #n, h_##n },
 const y0_export y0_misc_exports[] = {
