@@ -13,6 +13,16 @@ LIFTED = os.path.join(OUT, "lifted.tmp")
 SHARD = 500
 
 
+def lea_targets(insns, base, text_lo, text_hi):
+    out = set()
+    for i in insns:
+        if i.mnemonic == "lea" and len(i.operands) == 2 and i.operands[1].type == X.X86_OP_MEM and i.operands[1].mem.base == X.X86_REG_RIP:
+            t = i.address + i.size + i.operands[1].mem.disp
+            if text_lo <= t < text_hi:
+                out.add(t - base)
+    return out
+
+
 def call_targets(insns, base, text_lo, text_hi):
     own = set(i.address for i in insns)
     out = set()
@@ -25,6 +35,22 @@ def call_targets(insns, base, text_lo, text_hi):
             t = i.operands[0].imm
             if text_lo <= t < text_hi and t not in own:
                 out.add(t - base)
+    return out
+
+
+def reloc_code_targets(img, lo, hi):
+    import pefile, struct
+    pe = pefile.PE(img.path, fast_load=True)
+    pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_BASERELOC"]])
+    mm = pe.get_memory_mapped_image()
+    base = pe.OPTIONAL_HEADER.ImageBase
+    out = set()
+    for blk in getattr(pe, "DIRECTORY_ENTRY_BASERELOC", []):
+        for e in blk.entries:
+            if e.type == 10 and not (lo <= e.rva < hi):
+                v = struct.unpack_from("<Q", mm, e.rva)[0] - base
+                if lo <= v < hi:
+                    out.add(v)
     return out
 
 
@@ -45,6 +71,7 @@ def main():
     print(f"pdata functions: {len(pdata_starts)}")
     discovered = set()
     worklist = set()
+    lea_seen = set()
     for f in funcs:
         try:
             insns = []
@@ -55,6 +82,28 @@ def main():
         for t in call_targets(insns, base, text_lo, text_hi):
             if t not in pdata_starts:
                 worklist.add(t)
+        lea_seen.update(lea_targets(insns, base, text_lo, text_hi))
+
+    import bisect, struct
+    ranges = sorted((b, e) for f in funcs for b, e in [(f["start"], f["end"])] + f["chunks"])
+    starts_sorted = [b for b, e in ranges]
+
+    def inside_known(rva):
+        k = bisect.bisect_right(starts_sorted, rva) - 1
+        return k >= 0 and ranges[k][0] <= rva < ranges[k][1]
+
+    reloc_seeds = 0
+    for rva in reloc_code_targets(img, text_lo - base, text_hi - base):
+        if rva not in pdata_starts and not inside_known(rva):
+            worklist.add(rva)
+            reloc_seeds += 1
+    print(f"code pointers from relocations seeded as functions: {reloc_seeds}")
+    lea_seeds = 0
+    for rva in lea_seen:
+        if rva not in pdata_starts and not inside_known(rva) and rva not in worklist:
+            worklist.add(rva)
+            lea_seeds += 1
+    print(f"code addresses from rip-relative lea seeded as functions: {lea_seeds}")
 
     synth_ok = {}
     synth_fail = set()
@@ -79,7 +128,7 @@ def main():
             synth_ok[rva] = n
             try:
                 insns, _ = fl.rd_decode(base + rva, text_lo, text_hi, known)
-                for t in call_targets(insns, base, text_lo, text_hi):
+                for t in call_targets(insns, base, text_lo, text_hi) | {x for x in lea_targets(insns, base, text_lo, text_hi) if not inside_known(x)}:
                     if t not in pdata_starts and t not in synth_ok and t not in synth_fail:
                         worklist.add(t)
             except Exception:
@@ -109,7 +158,7 @@ def main():
             return
         path = os.path.join(LIFTED, f"shard_{shard_idx:03d}.c")
         with open(path, "w") as fh:
-            fh.write('#include "y0ctx.h"\n#include "y0rt.h"\n#include "funcs.h"\n')
+            fh.write('#include "y0ctx.h"\n#include "y0rt.h"\n#include "y0eh.h"\n#include "funcs.h"\n')
             fh.write("\n".join(buf))
             fh.write("\n")
         shard_idx += 1
