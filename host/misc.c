@@ -128,6 +128,7 @@ static void h_XInputSetState(y0_ctx* c) { RET(c, 1167); }
 static void h_ImageDirectoryEntryToData(y0_ctx* c) {
     uint8_t* base = (uint8_t*)c->rcx;
     uint16_t dir = (uint16_t)c->r8;
+    if (!base) { if (c->r9) *(uint32_t*)c->r9 = 0; RET(c, 0); return; }
     uint8_t* nt = base + *(uint32_t*)(base + 0x3c);
     uint8_t* dirs = nt + 24 + 112;
     uint32_t rva = *(uint32_t*)(dirs + dir * 8), size = *(uint32_t*)(dirs + dir * 8 + 4);

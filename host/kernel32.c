@@ -752,8 +752,47 @@ static void h_FreeEnvironmentStringsW(y0_ctx* c) { RET(c, 1); }
 
 static void h_GetStartupInfoW(y0_ctx* c) { memset((void*)c->rcx, 0, 104); *(uint32_t*)c->rcx = 104; }
 
-static void h_GetModuleHandleW(y0_ctx* c) { RET(c, c->rcx ? 0 : y0_main.image_base); }
-static void h_GetModuleHandleA(y0_ctx* c) { RET(c, c->rcx ? 0 : y0_main.image_base); }
+static uint8_t fake_module[0x400] __attribute__((aligned(4096)));
+
+static uint64_t module_for(const char* name) {
+    if (!name) return y0_main.image_base;
+    const char* b = name;
+    for (const char* p = name; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+    char low[128];
+    size_t i = 0;
+    for (; b[i] && i < sizeof low - 1; i++) low[i] = (char)(b[i] >= 'A' && b[i] <= 'Z' ? b[i] + 32 : b[i]);
+    low[i] = 0;
+    if (!strcmp(low, "yakuza0.exe") || !strcmp(low, "yakuza0")) return y0_main.image_base;
+    size_t n;
+    const y0_export* ex = y0_exports(&n);
+    char stem[128];
+    snprintf(stem, sizeof stem, "%s", low);
+    char* dot = strchr(stem, '.');
+    if (dot) *dot = 0;
+    for (size_t k = 0; k < n; k++)
+        if (!strcasecmp(ex[k].dll, stem)) {
+            if (!fake_module[0]) {
+                fake_module[0] = 'M';
+                fake_module[1] = 'Z';
+                *(uint32_t*)(fake_module + 0x3c) = 0x80;
+                memcpy(fake_module + 0x80, "PE\0\0", 4);
+                *(uint16_t*)(fake_module + 0x84) = 0x8664;
+                *(uint16_t*)(fake_module + 0x94) = 240;
+                *(uint16_t*)(fake_module + 0x98) = 0x20b;
+                *(uint32_t*)(fake_module + 0x98 + 108) = 16;
+            }
+            return (uint64_t)fake_module;
+        }
+    last_error = 126;
+    return 0;
+}
+static void h_GetModuleHandleA(y0_ctx* c) { RET(c, module_for((const char*)c->rcx)); }
+static void h_GetModuleHandleW(y0_ctx* c) {
+    if (!c->rcx) { RET(c, y0_main.image_base); return; }
+    char b[512];
+    w2u((const uint16_t*)c->rcx, b, sizeof b);
+    RET(c, module_for(b));
+}
 static void h_GetModuleHandleExW(y0_ctx* c) {
     if (c->r8) *(uint64_t*)c->r8 = (c->rcx & 4) || !c->rdx ? y0_main.image_base : 0;
     RET(c, c->r8 && *(uint64_t*)c->r8);

@@ -44,3 +44,13 @@ uint64_t y0_rdtsc(y0_ctx* c) {
     if (!tb.denom) mach_timebase_info(&tb);
     return mach_absolute_time() * tb.numer / tb.denom * 3;
 }
+
+void y0_set_mxcsr(y0_ctx* c) {
+    uint64_t fpcr;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+    static const uint64_t rmode[4] = { 0, 2, 1, 3 };
+    fpcr &= ~((3ull << 22) | (1ull << 24));
+    fpcr |= rmode[(c->mxcsr >> 13) & 3] << 22;
+    if (c->mxcsr & 0x8040) fpcr |= 1ull << 24;
+    __asm__ volatile("msr fpcr, %0" : : "r"(fpcr));
+}
