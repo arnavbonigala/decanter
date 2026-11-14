@@ -1,3 +1,4 @@
+#include <pthread.h>
 #include "host.h"
 #include <string.h>
 #include <sys/mman.h>
@@ -57,18 +58,23 @@ void y0_dispatch(y0_ctx* c, uint64_t va) {
         _Noreturn void y0_resume_at(y0_ctx* c, uint64_t target);
         y0_resume_at(c, va);
     }
+    if (!f) { void y0_backtrace(void); y0_backtrace(); fprintf(stderr, "[y0] guest ret 0x%llx rcx 0x%llx rdx 0x%llx\n", (unsigned long long)*(uint64_t*)c->rsp, (unsigned long long)c->rcx, (unsigned long long)c->rdx); }
     if (!f) y0_fatal("dispatch to unknown target 0x%llx (rva 0x%llx)", (unsigned long long)va,
                      (unsigned long long)(va - y0_main.image_base));
     f(c);
 }
 #endif
 
-static y0_ctx* crash_ctx;
+__thread y0_ctx* y0_tls_ctx;
 static void crash(int sig, siginfo_t* si, void* uc) {
+    static pthread_mutex_t once = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&once);
     char buf[600];
-    if (crash_ctx) {
-        y0_ctx* g = crash_ctx;
-        int k = snprintf(buf, sizeof buf, "[y0 crash] main-thread guest regs: rax=%llx rcx=%llx rdx=%llx rbx=%llx rsp=%llx rbp=%llx rsi=%llx rdi=%llx r8=%llx r9=%llx r10=%llx r11=%llx r12=%llx r13=%llx r14=%llx r15=%llx\n", (unsigned long long)g->rax, (unsigned long long)g->rcx, (unsigned long long)g->rdx, (unsigned long long)g->rbx, (unsigned long long)g->rsp, (unsigned long long)g->rbp, (unsigned long long)g->rsi, (unsigned long long)g->rdi, (unsigned long long)g->r8, (unsigned long long)g->r9, (unsigned long long)g->r10, (unsigned long long)g->r11, (unsigned long long)g->r12, (unsigned long long)g->r13, (unsigned long long)g->r14, (unsigned long long)g->r15);
+    if (y0_tls_ctx) {
+        y0_ctx* g = y0_tls_ctx;
+        int k = snprintf(buf, sizeof buf, "[y0 crash] thread %p guest regs:", (void*)pthread_self());
+        write(2, buf, (size_t)k);
+        k = snprintf(buf, sizeof buf, " rax=%llx rcx=%llx rdx=%llx rbx=%llx rsp=%llx rbp=%llx rsi=%llx rdi=%llx r8=%llx r9=%llx r10=%llx r11=%llx r12=%llx r13=%llx r14=%llx r15=%llx\n", (unsigned long long)g->rax, (unsigned long long)g->rcx, (unsigned long long)g->rdx, (unsigned long long)g->rbx, (unsigned long long)g->rsp, (unsigned long long)g->rbp, (unsigned long long)g->rsi, (unsigned long long)g->rdi, (unsigned long long)g->r8, (unsigned long long)g->r9, (unsigned long long)g->r10, (unsigned long long)g->r11, (unsigned long long)g->r12, (unsigned long long)g->r13, (unsigned long long)g->r14, (unsigned long long)g->r15);
         write(2, buf, (size_t)k);
     }
     ucontext_t* u = uc;
@@ -116,7 +122,7 @@ int main(int argc, char** argv) {
     size_t ssz = 16 << 20;
     uint8_t* stack = mmap(NULL, ssz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     y0_ctx* c = calloc(1, sizeof *c);
-    crash_ctx = c;
+    y0_tls_ctx = c;
     c->mxcsr = 0x1f80;
     c->gs_base = y0_new_teb((uint64_t)stack + ssz, (uint64_t)stack);
     y0_thread_tls_init(c->gs_base);

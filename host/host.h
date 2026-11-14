@@ -57,4 +57,5 @@ void y0_log(const char* fmt, ...);
 
 const y0_export* y0_exports(size_t* n);
 uint64_t y0_guest_call(y0_ctx* c, uint64_t va, int n, const uint64_t* args);
+extern __thread y0_ctx* y0_tls_ctx;
 uint64_t y0_thunk_new(const char* dll, const char* name, y0_hostfn fn);
