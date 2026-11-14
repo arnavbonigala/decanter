@@ -2,6 +2,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <signal.h>
+#include <sys/ucontext.h>
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <unistd.h>
 
@@ -61,9 +63,22 @@ void y0_dispatch(y0_ctx* c, uint64_t va) {
 }
 #endif
 
+static y0_ctx* crash_ctx;
 static void crash(int sig, siginfo_t* si, void* uc) {
-    char buf[160];
-    int n = snprintf(buf, sizeof buf, "\n[y0 crash] signal %d at address %p; guest call stack (f_<rva> = game function):\n", sig, si->si_addr);
+    char buf[600];
+    if (crash_ctx) {
+        y0_ctx* g = crash_ctx;
+        int k = snprintf(buf, sizeof buf, "[y0 crash] main-thread guest regs: rax=%llx rcx=%llx rdx=%llx rbx=%llx rsp=%llx rbp=%llx rsi=%llx rdi=%llx r8=%llx r9=%llx r10=%llx r11=%llx r12=%llx r13=%llx r14=%llx r15=%llx\n", (unsigned long long)g->rax, (unsigned long long)g->rcx, (unsigned long long)g->rdx, (unsigned long long)g->rbx, (unsigned long long)g->rsp, (unsigned long long)g->rbp, (unsigned long long)g->rsi, (unsigned long long)g->rdi, (unsigned long long)g->r8, (unsigned long long)g->r9, (unsigned long long)g->r10, (unsigned long long)g->r11, (unsigned long long)g->r12, (unsigned long long)g->r13, (unsigned long long)g->r14, (unsigned long long)g->r15);
+        write(2, buf, (size_t)k);
+    }
+    ucontext_t* u = uc;
+    uint64_t pc = u->uc_mcontext->__ss.__pc, lr = u->uc_mcontext->__ss.__lr;
+    Dl_info di1 = { 0 }, di2 = { 0 };
+    dladdr((void*)pc, &di1);
+    dladdr((void*)lr, &di2);
+    int n = snprintf(buf, sizeof buf, "\n[y0 crash] signal %d at address %p\n[y0 crash] faulting pc %s+%llu, lr %s+%llu\n[y0 crash] call stack (f_<rva> = game function):\n", sig, si->si_addr,
+                     di1.dli_sname ? di1.dli_sname : "?", (unsigned long long)(pc - (uint64_t)di1.dli_saddr),
+                     di2.dli_sname ? di2.dli_sname : "?", (unsigned long long)(lr - (uint64_t)di2.dli_saddr));
     write(2, buf, (size_t)n);
     void* frames[64];
     int k = backtrace(frames, 64);
@@ -101,6 +116,7 @@ int main(int argc, char** argv) {
     size_t ssz = 16 << 20;
     uint8_t* stack = mmap(NULL, ssz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     y0_ctx* c = calloc(1, sizeof *c);
+    crash_ctx = c;
     c->mxcsr = 0x1f80;
     c->gs_base = y0_new_teb((uint64_t)stack + ssz, (uint64_t)stack);
     y0_thread_tls_init(c->gs_base);
