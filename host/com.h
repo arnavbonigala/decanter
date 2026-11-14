@@ -14,6 +14,7 @@ typedef struct com_class {
     const char* iface;
     const com_method* impl;
     void (*destroy)(void* host);
+    void (*fallback)(y0_ctx* c, const char* meth, int kind);
 } com_class;
 
 typedef struct com_obj {
