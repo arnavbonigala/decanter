@@ -6,6 +6,8 @@ extern const y0_export y0_k32_exports[];
 extern const size_t y0_k32_nexports;
 extern const y0_export y0_misc_exports[];
 extern const size_t y0_misc_nexports;
+extern const y0_export y0_user32_exports[];
+extern const size_t y0_user32_nexports;
 void y0_k32_init(const char* root, const char* exe_win_path);
 
 typedef struct { uint32_t rva; void (*fn)(y0_ctx*); } y0_func;
@@ -16,10 +18,12 @@ const y0_export* y0_exports(size_t* n) {
     static y0_export* all;
     static size_t count;
     if (!all) {
-        count = y0_k32_nexports + y0_misc_nexports;
+        const y0_export* parts[] = { y0_k32_exports, y0_misc_exports, y0_user32_exports };
+        size_t sizes[] = { y0_k32_nexports, y0_misc_nexports, y0_user32_nexports };
+        for (int i = 0; i < 3; i++) count += sizes[i];
         all = malloc(count * sizeof *all);
-        memcpy(all, y0_k32_exports, y0_k32_nexports * sizeof *all);
-        memcpy(all + y0_k32_nexports, y0_misc_exports, y0_misc_nexports * sizeof *all);
+        size_t o = 0;
+        for (int i = 0; i < 3; i++) { memcpy(all + o, parts[i], sizes[i] * sizeof *all); o += sizes[i]; }
     }
     *n = count;
     return all;

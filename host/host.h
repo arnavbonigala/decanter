@@ -56,3 +56,4 @@ _Noreturn void y0_fatal(const char* fmt, ...);
 void y0_log(const char* fmt, ...);
 
 const y0_export* y0_exports(size_t* n);
+uint64_t y0_guest_call(y0_ctx* c, uint64_t va, int n, const uint64_t* args);

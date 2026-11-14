@@ -19,6 +19,23 @@ void y0_cpuid(y0_ctx* c) {
     c->rax = a; c->rbx = b; c->rcx = cc; c->rdx = d;
 }
 
+uint64_t y0_guest_call(y0_ctx* c, uint64_t va, int n, const uint64_t* args) {
+    y0_ctx s = *c;
+    uint64_t sp = (c->rsp - 0x80) & ~0xfull;
+    int stack_args = n > 4 ? n - 4 : 0;
+    sp -= (uint64_t)(0x20 + 8 * stack_args + 15) & ~0xfull;
+    for (int i = 4; i < n; i++) *(uint64_t*)(sp + 0x20 + 8 * (i - 4)) = args[i];
+    sp -= 8;
+    *(uint64_t*)sp = 0;
+    s.rsp = sp;
+    if (n > 0) s.rcx = args[0];
+    if (n > 1) s.rdx = args[1];
+    if (n > 2) s.r8 = args[2];
+    if (n > 3) s.r9 = args[3];
+    y0_dispatch(&s, va);
+    return s.rax;
+}
+
 uint64_t y0_rdtsc(y0_ctx* c) {
     static mach_timebase_info_data_t tb;
     if (!tb.denom) mach_timebase_info(&tb);

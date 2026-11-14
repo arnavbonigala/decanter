@@ -309,14 +309,8 @@ static void h_InitOnceExecuteOnce(y0_ctx* c) {
     static pthread_mutex_t olk = PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&olk);
     if (*once != 2) {
-        y0_ctx sub = *c;
-        sub.rcx = c->rcx;
-        sub.rdx = c->r8;
-        sub.r8 = c->r9;
-        sub.rsp = (c->rsp - 0x100) & ~0xfull;
-        sub.rsp -= 8;
-        y0_dispatch(&sub, c->rdx);
-        if (!(uint32_t)sub.rax) { pthread_mutex_unlock(&olk); RET(c, 0); return; }
+        uint64_t a[3] = { c->rcx, c->r8, c->r9 };
+        if (!(uint32_t)y0_guest_call(c, c->rdx, 3, a)) { pthread_mutex_unlock(&olk); RET(c, 0); return; }
         *once = 2;
     }
     pthread_mutex_unlock(&olk);
