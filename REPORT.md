@@ -175,7 +175,7 @@ which would terminate) and 8 `pcmpistri` (SSE4.2; the host reports no SSE4.2
 in CPUID, so the game takes its SSE2 string paths). Everything else is
 linear-sweep decoding of jump tables and literal pools inside function ranges
 (`in`, `out`, `outsb`, `hlt`, `retf`, `iretd`, scattered x87 such as `fbld`,
-`fbstp`, `ficom`). Real x87 code is effectively absent. Blocks reachable only
+`fbstp`, `ficom`). The binary contains no reachable x87 code. Blocks reachable only
 through switch tables are not counted by this reachability analysis.
 
 `emit.py` writes the whole program to `out/lifted/` as sharded C plus the
@@ -196,7 +196,7 @@ instruction leaves undefined), all 16 XMM registers and the scratch memory
 byte for byte. Inputs are pointer-rich (registers and memory slots point back
 into scratch), with curated FP edge values (zeros, infinities, SNaN/QNaN,
 denormals, integer-conversion boundaries) mixed with random bits. Each outcome
-lands in exactly one category:
+lands in one of five categories:
 
 - `bit_exact`: both completed, every compared byte equal.
 - `hard_fail`: a real mismatch, or the lifted code faulted where Unicorn did not.
@@ -220,8 +220,8 @@ forms, `xadd`, `cmpxchg` success and failure paths, `lahf`/`sahf`/`pushfq`/
 conversions. Indirect `jmp`/`call` through registers and memory, and synthetic
 functions whose entry is not their lowest address, are covered too.
 
-Final result: **0 instructions with hard failures.** Known reference issues,
-reported separately rather than hidden:
+Final result: **0 instructions with hard failures.** The suite lists known reference issues
+in their own category:
 
 | case | finding |
 |---|---|
@@ -236,14 +236,50 @@ reported separately rather than hidden:
 |---|---|---|---|---|---|---|
 | leaf functions (400 random, 37,586 instructions) | 400 | 80,000 | 53,698 | **0** | 25,851 | 117 |
 | call closures (`Y0_CLOSURE=1`: 200 random non-leaf roots plus their transitive callees, 67,402 instructions) | 200 | 40,000 | 15,784 | **0** | 23,982 | 28 |
+| rerun with the global-memory (`.data`/`.tls`) check, leaf | 150 | 22,500 | 14,183 | **0** | 8,137 | 3 |
+| rerun with the global-memory check, call closures | 60 | 9,000 | 3,241 | **0** | 5,643 | 1 |
 
 377 of the 400 leaf functions and 163 of the 200 closure roots produced at
 least one bit-exact comparison; the rest only ever faulted on random inputs,
-so they are effectively untested.
+so the campaign tells you nothing about them.
+
+### 12b2. How strong are these tests? (mutation testing, `mutation_test.py`)
+
+A zero-failure result means little unless the tests catch bugs. To measure
+that, `mutation_test.py` injects one semantic bug into each of 80 random
+lifted leaf functions (add/sub swap, branch negation, immediate +1, 32-bit mask
+narrowed to 16 bits, ZF read as SF), restricted to statements that can affect
+observable state, and runs each mutant through the normal campaign with 200
+random inputs. A probe run puts a trap at each mutation site instead, which
+shows whether the site executes at all.
+
+| | count |
+|---|---|
+| mutants | 80 |
+| killed (caught by the harness) | 39 (48.8%) |
+| mutation site never executed by any of the 200 inputs | 25 (31%) |
+| killed among sites that did execute | 39 of 55 (70.9%) |
+| executed but not caught | 16 |
+
+The harness caught ZF/SF swaps and immediate changes most often and
+32-to-16-bit mask narrowing least often (1 of 15). The executed survivors I
+sampled were a narrowed value overwritten before use, a store into the callee's own
+stack shadow space that is reloaded and dropped (callee scratch under the
+ABI, not compared), and a ZF/SF swap on inputs where the two flags agree.
+Those are close to equivalent mutants. I did not classify all 16.
+
+The main conclusion: **random inputs leave about a third of the code
+unexecuted**, so a clean campaign does not show that the unexecuted paths
+are correct. Closing that gap needs coverage-guided input generation (for
+example, driving branch conditions from the lifted C, or seeding inputs from
+memory states captured in the running game), and a per-function report of
+which basic blocks were reached. Until then, read the zero-failure results above
+as "no divergence found in the code paths that random inputs
+reach", which is weaker than proof.
 
 ### 12c. Bugs the method found tonight
 
-All of these produced wrong results without any error. Each was fixed and has a
+Each of these produced wrong results with no error. Each now has a fix and a
 regression case.
 
 | bug | found by |
@@ -260,7 +296,7 @@ regression case.
 | `cmpxchg r32` failure must write the destination back | ISA suite |
 | `popfq` let user code set VM/VIF/VIP | ISA suite |
 | bit-string addressing for `bt*` with a memory base and register offset | function harness |
-| functions silently fell off the end when decoding stopped before a terminator | review of synthetic discovery |
+| functions fell off the end with no trap when decoding stopped before a terminator | review of synthetic discovery |
 | a callee overwriting its own return address was ignored by the lifted `ret` | function harness (`FETCH_UNMAPPED` category); every call site now checks the slot and traps |
 
 The native integration runs found three more that the harness could not see
@@ -277,10 +313,14 @@ input-dependent infinite loop hung the harness.
 
 - The reference is QEMU, not silicon. Where QEMU and the SDM disagree, the
   lifter follows the SDM and the case is listed above as unverified.
-- Coverage is by random input. Branch or path coverage is not measured, and
-  about a third of all tests faulted on both sides and carry no signal.
-- Writes to game globals (`.data`) are not compared; only registers and the
-  16 KB scratch region are. Stack memory below the frame is not compared.
+- Coverage is by random input. Mutation probing shows about 31% of statement
+  sites never execute, and about a third of all tests faulted on both sides and
+  carry no signal.
+- The harness has compared writes to game globals (`.data` and `.tls`) through a
+  hash since the end of the night, checked with a corrupted-store positive
+  control. The large campaigns in 12b ran before that check existed; 12b also
+  lists a smaller rerun with it.
+  Stack memory below the entry stack pointer is not compared.
 - Single-threaded only. The locked-RMW code and the `Y0_TSO` mode have not been
   tested under concurrency.
 - MXCSR stays at the default in every test. The game sets FTZ (bit 15) with and
@@ -299,9 +339,9 @@ input-dependent infinite loop hung the harness.
 ## 13. Effort estimate for a full 1:1 native port
 
 The recompiler core is much further along than this report's first draft
-estimated. Instruction coverage of reachable code is essentially complete, the
+estimated. The lifter covers every reachable instruction except `pcmpistri`, the
 differential method is automated at instruction and function level, and the
-host track already runs the game's startup natively up to WinMain. The work
+host track runs the game's startup natively up to WinMain. The work
 that remains, in order of risk to the "no new bugs" requirement:
 
 1. Exception handling fidelity across about 7,100 handler frames. The host
@@ -312,14 +352,15 @@ that remains, in order of risk to the "no new bugs" requirement:
    reference.
 3. Concurrency: x86 TSO semantics (`Y0_TSO`, acquire/release on every guest
    access) and stress tests of the locked operations under real threads.
-4. Raising the signal of the differential tests: input synthesis guided by
-   which pointers a function dereferences, branch coverage measurement, and
-   comparison of global memory writes.
+4. Path coverage of the differential tests. Random inputs leave about 31% of
+   statement sites unexecuted (12b2). The fix is input synthesis guided by the
+   pointers a function dereferences and the branch conditions it tests, plus a
+   per-function report of reached basic blocks.
 5. CRI middleware and the remaining OS/D3D11/XAudio2/input surface (host track).
 6. Performance: eager flags, memcpy-based memory access and per-call return
    checks are correct but slow; optimization must happen under the same
    differential gate.
 
-Realistic total: several more months of focused work before the native build
-could plausibly be shown free of new bugs across normal gameplay. Items 1 to 3
+Estimate: several more months of focused work before the native build
+could be shown free of new bugs across normal gameplay. Items 1 to 3
 are where a "zero new bugs" guarantee is most at risk.
