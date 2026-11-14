@@ -344,7 +344,15 @@ static int64_t timeout_wait(hobj* o, uint32_t ms) {
 
 static void h_WaitForSingleObject(y0_ctx* c) {
     hobj* o = hget(c->rcx);
-    if (!o) { RET(c, 0xffffffffu); return; }
+    if (c->rcx == (uint64_t)-1 || c->rcx == (uint64_t)-2) {
+        uint32_t ms = (uint32_t)c->rdx;
+        if (ms == 0xffffffffu) for (;;) pause();
+        struct timespec d = { ms / 1000, (long)(ms % 1000) * 1000000 };
+        nanosleep(&d, NULL);
+        RET(c, 0x102);
+        return;
+    }
+    if (!o) { last_error = 6; RET(c, 0xffffffffu); return; }
     pthread_mutex_lock(&o->m);
     int64_t r = timeout_wait(o, (uint32_t)c->rdx);
     pthread_mutex_unlock(&o->m);
@@ -406,7 +414,9 @@ static void h_ReleaseMutex(y0_ctx* c) {
 
 static void h_Sleep(y0_ctx* c) {
     uint32_t ms = (uint32_t)c->rcx;
-    if (ms == 0) sched_yield(); else usleep(ms * 1000);
+    if (ms == 0) sched_yield();
+    else if (ms == 0xffffffffu) for (;;) pause();
+    else { struct timespec d = { ms / 1000, (long)(ms % 1000) * 1000000 }; nanosleep(&d, NULL); }
 }
 static void h_SleepEx(y0_ctx* c) { h_Sleep(c); RET(c, 0); }
 
@@ -499,12 +509,22 @@ static uint64_t open_file(const char* upath, uint32_t access, uint32_t disp) {
     case 4: fl |= O_CREAT; break;
     case 5: fl |= O_TRUNC; break;
     }
+    struct stat pre;
+    int existed = stat(p, &pre) == 0;
     int fd = open(p, fl, 0644);
-    if (fd < 0) { last_error = errno_to_win(errno); if (getenv("Y0_FILES")) fprintf(stderr, "[y0 file] open %s failed errno %d\n", p, errno); y0_log("CreateFile %s failed errno %d", p, errno); return INVALID_HANDLE; }
+    if (fd < 0) {
+        int e = errno;
+        last_error = e == EEXIST ? 80 : errno_to_win(e);
+        if (e == ENOENT) {
+            char d[1024];
+            snprintf(d, sizeof d, "%s", p);
+            char* sl = strrchr(d, '/');
+            if (sl) { *sl = 0; struct stat ds; if (stat(d[0] ? d : "/", &ds)) last_error = 3; }
+        } if (getenv("Y0_FILES")) fprintf(stderr, "[y0 file] open %s failed errno %d\n", p, errno); y0_log("CreateFile %s failed errno %d", p, errno); return INVALID_HANDLE; }
     struct stat st;
     fstat(fd, &st);
     if (S_ISDIR(st.st_mode)) { close(fd); last_error = 5; return INVALID_HANDLE; }
-    if ((disp == 2 || disp == 4) && st.st_size == 0) last_error = 0;
+    last_error = existed && (disp == 2 || disp == 4) ? 183 : 0;
     uint64_t h = hnew(H_FILE);
     hget(h)->fd = fd;
     if (getenv("Y0_FILES")) fprintf(stderr, "[y0 file] open %s\n", p);
@@ -525,9 +545,9 @@ static int hfd(uint64_t h) {
     return o && o->type == H_FILE ? o->fd : -1;
 }
 
-static void ov_complete(uint64_t ov, size_t done) {
+static void ov_complete(uint64_t ov, size_t done, uint64_t status) {
     if (!ov) return;
-    *(uint64_t*)ov = 0;
+    *(uint64_t*)ov = status;
     *(uint64_t*)(ov + 8) = done;
     uint64_t ev = *(uint64_t*)(ov + 24);
     hobj* o = ev ? hget(ev) : NULL;
@@ -550,7 +570,7 @@ static void h_ReadFile(y0_ctx* c) {
             done += (size_t)r;
         }
         lseek(fd, off + (off_t)done, SEEK_SET);
-        ov_complete(ov, done);
+        ov_complete(ov, done, !done && want ? 0xC0000011u : 0);
         if (got) *got = (uint32_t)done;
         if (!done && want) { last_error = 38; RET(c, 0); return; }
         RET(c, 1);
@@ -574,7 +594,7 @@ static void h_WriteFile(y0_ctx* c) {
         off_t off = (off_t)(*(uint32_t*)(ov + 16) | (uint64_t)*(uint32_t*)(ov + 20) << 32);
         r = pwrite(fd, (const void*)c->rdx, (uint32_t)c->r8, off);
         if (r >= 0) lseek(fd, off + r, SEEK_SET);
-        ov_complete(ov, r < 0 ? 0 : (size_t)r);
+        ov_complete(ov, r < 0 ? 0 : (size_t)r, 0);
     } else r = write(fd, (const void*)c->rdx, (uint32_t)c->r8);
     if (put) *put = r < 0 ? 0 : (uint32_t)r;
     RET(c, r >= 0);
@@ -582,20 +602,22 @@ static void h_WriteFile(y0_ctx* c) {
 static void h_GetFileSize(y0_ctx* c) {
     struct stat st;
     int fd = hfd(c->rcx);
-    if (fd < 0 || fstat(fd, &st)) { RET(c, 0xffffffffu); return; }
+    if (fd < 0 || fstat(fd, &st)) { last_error = 6; RET(c, 0xffffffffu); return; }
+    last_error = 0;
     if (c->rdx) *(uint32_t*)c->rdx = (uint32_t)((uint64_t)st.st_size >> 32);
     RET(c, (uint32_t)st.st_size);
 }
 static void h_GetFileSizeEx(y0_ctx* c) {
     struct stat st;
     int fd = hfd(c->rcx);
-    if (fd < 0 || fstat(fd, &st)) { RET(c, 0); return; }
+    if (fd < 0 || fstat(fd, &st)) { last_error = 6; RET(c, 0); return; }
     *(int64_t*)c->rdx = st.st_size;
     RET(c, 1);
 }
 static void h_SetFilePointer(y0_ctx* c) {
     int fd = hfd(c->rcx);
     int64_t off = (int32_t)c->rdx;
+    if (fd < 0) { last_error = 6; RET(c, 0xffffffffu); return; }
     if (c->r8) off = (int64_t)((uint64_t)*(int32_t*)c->r8 << 32 | (uint32_t)c->rdx);
     off_t r = lseek(fd, off, (int)c->r9);
     if (r < 0) { last_error = 131; RET(c, 0xffffffffu); return; }
@@ -604,7 +626,9 @@ static void h_SetFilePointer(y0_ctx* c) {
     RET(c, (uint32_t)r);
 }
 static void h_SetFilePointerEx(y0_ctx* c) {
-    off_t r = lseek(hfd(c->rcx), (off_t)c->rdx, (int)c->r9);
+    int fd = hfd(c->rcx);
+    if (fd < 0) { last_error = 6; RET(c, 0); return; }
+    off_t r = lseek(fd, (off_t)c->rdx, (int)c->r9);
     if (r < 0) { last_error = 131; RET(c, 0); return; }
     if (c->r8) *(int64_t*)c->r8 = r;
     RET(c, 1);
@@ -728,10 +752,10 @@ static void h_FindFirstFileA(y0_ctx* c) {
     if (!strcmp(o->pattern, "*.*")) snprintf(o->pattern, sizeof o->pattern, "*");
     o->dir = opendir(o->dirpath);
     if (!o->dir || !find_next(o, (uint8_t*)c->rdx)) {
+        last_error = o->dir ? 2 : 3;
         if (o->dir) closedir(o->dir);
         handles[h / 4] = NULL;
         free(o);
-        last_error = 2;
         RET(c, INVALID_HANDLE);
         return;
     }
