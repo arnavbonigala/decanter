@@ -220,7 +220,7 @@ def main(iters=400, seed=5):
     base_rva = (len(img.mem) + 0xffff) & ~0xffff
     target_rva = base_rva
     target_code = assemble("lea rax, [rax+rsi*2+1]\nxor r11d, r11d")
-    texts = snippets(img.base + target_rva)
+    texts = [] if os.environ.get("Y0_ISA_SYNTH_ONLY") else snippets(img.base + target_rva)
     blobs = [("<target>", target_code)]
     bad_asm = []
     only = os.environ.get("Y0_ISA_ONLY")
@@ -262,6 +262,7 @@ def main(iters=400, seed=5):
     if not os.environ.get("Y0_ISA_ONLY"):
         sbase = base_rva + SLOT * len(blobs)
         img.mem = bytearray(img.mem) + bytearray(SLOT * len(synth))
+        img.text = (".text", img.text[1], sbase + SLOT * len(synth) - img.text[1], img.text[3])
         for k, (pre, body) in enumerate(synth):
             text = ".org 0\n0:\n" + pre.replace("{fwd}", "3f") + "3:\n" + body.replace("{back}", "0b")
             b = assemble(text)
