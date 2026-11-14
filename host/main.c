@@ -75,7 +75,12 @@ int main(int argc, char** argv) {
     c->rsp -= 8;
     *(uint64_t*)c->rsp = 0;
 
-    if (getenv("Y0_SELFTEST")) { int y0_selftest(y0_ctx*); return y0_selftest(c); }
+    if (getenv("Y0_SELFTEST")) {
+        int y0_selftest(y0_ctx*);
+        int y0_selftest_draw(y0_ctx*, const char*);
+        if (getenv("Y0_SHADER_DIR")) return y0_selftest_draw(c, getenv("Y0_SHADER_DIR"));
+        return y0_selftest(c);
+    }
     if (!y0_nfuncs) { fprintf(stderr, "y0host: no recompiled code linked; loader self-check only\n"); return 0; }
     if (y0_main.tls_callbacks)
         for (uint64_t* cb = (uint64_t*)y0_main.tls_callbacks; *cb; cb++) {
