@@ -12,7 +12,7 @@ void y0_cpuid(y0_ctx* c) {
     uint32_t leaf = (uint32_t)c->rax, sub = (uint32_t)c->rcx, a = 0, b = 0, cc = 0, d = 0;
     switch (leaf) {
     case 0: a = 0xd; b = 0x756e6547; d = 0x49656e69; cc = 0x6c65746e; break;
-    case 1: a = 0x000306c3; b = 0x00100800; cc = 0x00000001u | 1u << 9 | 1u << 19 | 1u << 20 | 1u << 23 | 1u << 13; d = 0x178bfbff; break;
+    case 1: a = 0x000306c3; b = 0x00100800; cc = 0x00000001u | 1u << 9 | 1u << 19 | 1u << 23 | 1u << 13; d = 0x178bfbff; break;
     case 7: break;
     case 0x80000000: a = 0x80000004; break;
     case 0x80000001: cc = 1; d = 1u << 29 | 1u << 20 | 1u << 11; break;
