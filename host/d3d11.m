@@ -51,6 +51,8 @@ typedef struct res {
     int nsig;
     uint32_t cb_mask, srv_mask, sampler_mask;
     uint64_t id;
+    char* msl;
+    char entry[64];
 } res;
 
 static uint64_t next_id = 1;
@@ -459,7 +461,8 @@ static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len
             r->cb_mask = so.cb_mask;
             r->srv_mask = so.srv_mask;
             r->sampler_mask = so.sampler_mask;
-            free(so.msl);
+            r->msl = so.msl;
+            snprintf(r->entry, sizeof r->entry, "%s", so.entry);
         }
         if (cls == &cls_vs) parse_isgn(r);
     }
@@ -690,6 +693,75 @@ static void clear_texture(id<MTLTexture> t, const float* rgba, int depth, float 
     st.dirty_targets = 1;
 }
 
+static NSMutableDictionary* linked_fns;
+static id<MTLFunction> compile_fn(NSString* src, const char* entry) {
+    MTLCompileOptions* o = [MTLCompileOptions new];
+    o.languageVersion = MTLLanguageVersion2_3;
+    NSError* err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:o error:&err];
+    if (!lib) { fprintf(stderr, "[y0 d3d] linked shader compile error: %s\n", [[err localizedDescription] UTF8String]); return nil; }
+    return [lib newFunctionWithName:@(entry)];
+}
+static NSRange struct_range(NSString* src, NSString* name) {
+    NSRange r = [src rangeOfString:name];
+    if (r.location == NSNotFound) return r;
+    NSRange e = [src rangeOfString:@"};" options:0 range:NSMakeRange(r.location, src.length - r.location)];
+    return NSMakeRange(r.location, e.location - r.location);
+}
+static int comps(NSString* type) {
+    unichar ch = [type characterAtIndex:type.length - 1];
+    return ch >= '2' && ch <= '4' ? ch - '0' : 1;
+}
+static NSString* base_type(NSString* type) { return comps(type) > 1 ? [type substringToIndex:type.length - 1] : type; }
+
+static int link_shaders(res* vs, res* ps, id<MTLFunction>* vfn, id<MTLFunction>* pfn) {
+    *vfn = vs->fn;
+    *pfn = ps->fn;
+    if (!vs->msl || !ps->msl) return 0;
+    if (!linked_fns) linked_fns = [NSMutableDictionary new];
+    NSString* k = [NSString stringWithFormat:@"%llu/%llu", vs->id, ps->id];
+    NSArray* hit = linked_fns[k];
+    if (hit) { if (!hit.count) return 0; *vfn = hit[0]; *pfn = hit[1]; return 1; }
+    NSMutableString* vsrc = [@(vs->msl) mutableCopy];
+    NSMutableString* psrc = [@(ps->msl) mutableCopy];
+    NSRegularExpression* field = [NSRegularExpression regularExpressionWithPattern:@"^\\s*([A-Za-z0-9_]+) ([A-Za-z0-9_]+) \\[\\[user\\(locn([0-9]+)\\)" options:NSRegularExpressionAnchorsMatchLines error:nil];
+    NSRange vr = struct_range(vsrc, @"struct main0_out"), pr = struct_range(psrc, @"struct main0_in");
+    if (vr.location == NSNotFound || pr.location == NSNotFound) { linked_fns[k] = @[]; return 0; }
+    NSMutableDictionary* vtypes = [NSMutableDictionary dictionary];
+    for (NSTextCheckingResult* m in [field matchesInString:vsrc options:0 range:vr])
+        vtypes[[vsrc substringWithRange:[m rangeAtIndex:3]]] = [vsrc substringWithRange:[m rangeAtIndex:1]];
+    NSMutableString* add = [NSMutableString string];
+    NSMutableArray* widen = [NSMutableArray array];
+    for (NSTextCheckingResult* m in [field matchesInString:psrc options:0 range:pr]) {
+        NSString* type = [psrc substringWithRange:[m rangeAtIndex:1]];
+        NSString* name = [psrc substringWithRange:[m rangeAtIndex:2]];
+        NSString* loc = [psrc substringWithRange:[m rangeAtIndex:3]];
+        NSString* vt = vtypes[loc];
+        if (!vt) { [add appendFormat:@"    %@ y0_link_%@ [[user(locn%@)]];\n", type, loc, loc]; continue; }
+        if ([vt isEqualToString:type]) continue;
+        if ([base_type(vt) isEqualToString:base_type(type)] && comps(vt) > comps(type))
+            [widen addObject:@[ [NSValue valueWithRange:[m rangeAtIndex:1]], vt, name, @(comps(type)) ]];
+    }
+    int changed = 0;
+    if (add.length) { [vsrc insertString:add atIndex:vr.location + vr.length]; changed |= 1; }
+    for (NSArray* w in [widen reverseObjectEnumerator]) [psrc replaceCharactersInRange:[w[0] rangeValue] withString:w[1]];
+    for (NSArray* w in widen) {
+        static const char* sw[] = { "", ".x", ".xy", ".xyz" };
+        NSString* pat = [NSString stringWithFormat:@"\\bin\\.%@\\b(?!\\s*\\[\\[)", w[2]];
+        NSRegularExpression* use = [NSRegularExpression regularExpressionWithPattern:pat options:0 error:nil];
+        [use replaceMatchesInString:psrc options:0 range:NSMakeRange(0, psrc.length) withTemplate:[NSString stringWithFormat:@"in.%@%s", w[2], sw[[w[3] intValue]]]];
+        changed |= 2;
+    }
+    if (!changed) { linked_fns[k] = @[]; return 0; }
+    id<MTLFunction> v = changed & 1 ? compile_fn(vsrc, vs->entry) : vs->fn;
+    id<MTLFunction> f = changed & 2 ? compile_fn(psrc, ps->entry) : ps->fn;
+    if (!v || !f) { linked_fns[k] = @[]; return 0; }
+    linked_fns[k] = @[ v, f ];
+    *vfn = v;
+    *pfn = f;
+    return 1;
+}
+
 static id<MTLRenderPipelineState> get_pso(void) {
     if (!st.vs || !st.vs->fn) return nil;
     NSMutableString* key = [NSMutableString stringWithFormat:@"%llu/%llu/%llu", st.vs->id, st.ps ? st.ps->id : 0, st.layout ? st.layout->id : 0];
@@ -699,7 +771,8 @@ static id<MTLRenderPipelineState> get_pso(void) {
     if (st.blend) for (int i = 0; i < 66; i++) [key appendFormat:@"%x,", st.blend->desc[i]];
     uint32_t samples = st.enc_rt[0] ? (uint32_t)st.enc_rt[0].sampleCount : st.enc_ds ? (uint32_t)st.enc_ds.sampleCount : 1;
     [key appendFormat:@"/s%u", samples];
-    id<MTLRenderPipelineState> p = pso_cache[key];
+    id p = pso_cache[key];
+    if (p == [NSNull null]) return nil;
     if (p) return p;
     MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
     pd.vertexFunction = st.vs->fn;
@@ -755,7 +828,16 @@ static id<MTLRenderPipelineState> get_pso(void) {
     }
     NSError* err = nil;
     p = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
-    if (!p) { fprintf(stderr, "[y0 d3d] pipeline error: %s\n", [[err localizedDescription] UTF8String]); return nil; }
+    if (!p && st.ps) {
+        id<MTLFunction> lv, lf;
+        if (link_shaders(st.vs, st.ps, &lv, &lf)) { pd.vertexFunction = lv; pd.fragmentFunction = lf; err = nil; p = [dev newRenderPipelineStateWithDescriptor:pd error:&err]; }
+    }
+    if (!p) {
+        fprintf(stderr, "[y0 d3d] pipeline error: %s\n", [[err localizedDescription] UTF8String]);
+        if (getenv("Y0_PSO_DUMP") && st.vs->msl && st.ps && st.ps->msl) fprintf(stderr, "=== VS\n%s\n=== PS\n%s\n", st.vs->msl, st.ps->msl);
+        pso_cache[key] = [NSNull null];
+        return nil;
+    }
     pso_cache[key] = p;
     pso_count++;
     return p;
