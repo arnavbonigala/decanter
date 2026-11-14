@@ -155,7 +155,10 @@ static void start_output(void) {
     AudioUnitInitialize(unit);
     AudioOutputUnitStart(unit);
     pthread_t t;
-    pthread_create(&t, NULL, engine_thread, NULL);
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 16 << 20);
+    pthread_create(&t, &at, engine_thread, NULL);
     pthread_detach(t);
     fprintf(stderr, "[y0 audio] CoreAudio output started at %d Hz\n", OUT_RATE);
 }

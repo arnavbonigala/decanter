@@ -448,7 +448,7 @@ static void h_CreateThread(y0_ctx* c) {
     if (flags & 4) y0_log("CreateThread suspended start not deferred");
     pthread_attr_t a;
     pthread_attr_init(&a);
-    pthread_attr_setstacksize(&a, 1 << 20);
+    pthread_attr_setstacksize(&a, 16 << 20);
     pthread_create(&o->thread, &a, thread_main, ts);
     pthread_detach(o->thread);
     if (tid) { uint64_t t; pthread_threadid_np(o->thread, &t); *tid = (uint32_t)t; }

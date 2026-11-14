@@ -28,5 +28,5 @@ game: $(LIFT_OBJS) $(SRCS) user32.m d3d11.m host.h com.h
 	@mkdir -p $(OUT)
 	clang -std=gnu11 $(CFLAGS) -c $(SRCS)
 	clang $(CFLAGS) -fobjc-arc -c user32.m d3d11.m
-	clang -o $(OUT)/y0game *.o $(LIFT_OBJS) $(FRAMEWORKS) $(LIBS)
+	clang -o $(OUT)/y0game *.o $(LIFT_OBJS) $(FRAMEWORKS) $(LIBS) -Wl,-stack_size,0x4000000
 	@rm -f *.o
