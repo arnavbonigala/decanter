@@ -6,19 +6,130 @@
 #include <strings.h>
 #include <arpa/inet.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
-static void h_steam_null_method(y0_ctx* c) { RET(c, 0); }
-static uint64_t steam_vt[256];
+enum { SK_NONE, SK_CLIENT, SK_USER, SK_FRIENDS, SK_UTILS, SK_USERSTATS, SK_APPS, SK_REMOTE, SK_OTHER };
+static const char* const steam_names[] = { "?", "Client", "User", "Friends", "Utils", "UserStats", "Apps", "RemoteStorage", "Other" };
+static uint64_t steam_vt[64];
 static uint64_t steam_obj[64][2];
 static int steam_nobj;
+static pthread_mutex_t steam_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t steam_new(int kind) {
+    pthread_mutex_lock(&steam_lock);
+    uint64_t r = 0;
+    for (int i = 0; i < steam_nobj; i++) if ((int)steam_obj[i][1] == kind && kind != SK_OTHER) r = (uint64_t)steam_obj[i];
+    if (!r && steam_nobj < 64) {
+        uint64_t* o = steam_obj[steam_nobj++];
+        o[0] = (uint64_t)steam_vt;
+        o[1] = (uint64_t)kind;
+        r = (uint64_t)o;
+    }
+    pthread_mutex_unlock(&steam_lock);
+    return r;
+}
+
+static void remote_path(const char* name, char* out, size_t cap) {
+    const char* home = getenv("HOME");
+    char dir[1024];
+    snprintf(dir, sizeof dir, "%s/Library/Application Support/Yakuza0/steam_remote", home ? home : "/tmp");
+    mkdir(dir, 0755);
+    char clean[512];
+    size_t k = 0;
+    for (const char* p = name; *p && k < sizeof clean - 1; p++) clean[k++] = (*p == '/' || *p == '\\') ? '_' : *p;
+    clean[k] = 0;
+    snprintf(out, cap, "%s/%s", dir, clean);
+}
+
+static uint64_t steam_remote(y0_ctx* c, int slot) {
+    char path[1600];
+    struct stat sb;
+    switch (slot) {
+    case 0: {
+        remote_path((const char*)c->rdx, path, sizeof path);
+        FILE* f = fopen(path, "wb");
+        if (!f) return 0;
+        size_t n = fwrite((const void*)c->r8, 1, (uint32_t)c->r9, f);
+        fclose(f);
+        return n == (uint32_t)c->r9;
+    }
+    case 1: {
+        remote_path((const char*)c->rdx, path, sizeof path);
+        FILE* f = fopen(path, "rb");
+        if (!f) return 0;
+        size_t n = fread((void*)c->r8, 1, (uint32_t)c->r9, f);
+        fclose(f);
+        return (uint32_t)n;
+    }
+    case 5: return 1;
+    case 6: remote_path((const char*)c->rdx, path, sizeof path); return unlink(path) == 0;
+    case 13: case 14: remote_path((const char*)c->rdx, path, sizeof path); return stat(path, &sb) == 0;
+    case 15: remote_path((const char*)c->rdx, path, sizeof path); return stat(path, &sb) == 0 ? (uint32_t)sb.st_size : 0;
+    case 16: remote_path((const char*)c->rdx, path, sizeof path); return stat(path, &sb) == 0 ? (uint64_t)sb.st_mtime : 0;
+    case 20: if (c->rdx) *(uint64_t*)c->rdx = 1ull << 30; if (c->r8) *(uint64_t*)c->r8 = 1ull << 30; return 1;
+    default: return 0;
+    }
+}
+
+static uint64_t steam_dispatch(y0_ctx* c, int kind, int slot) {
+    static const char lang[] = "english";
+    static const char country[] = "US";
+    switch (kind) {
+    case SK_CLIENT:
+        switch (slot) {
+        case 0: case 2: case 3: return 1;
+        case 5: return steam_new(SK_USER);
+        case 8: return steam_new(SK_FRIENDS);
+        case 9: return steam_new(SK_UTILS);
+        case 13: return steam_new(SK_USERSTATS);
+        case 15: return steam_new(SK_APPS);
+        case 17: return steam_new(SK_REMOTE);
+        case 6: case 10: case 11: case 12: case 14: case 16: case 18: case 23: case 24: case 25: case 26: case 27:
+        case 28: case 29: case 30: case 34: case 35: case 36: return steam_new(SK_OTHER);
+        default: return 0;
+        }
+    case SK_USER:
+        if (slot == 0) return 1;
+        if (slot == 1) return 1;
+        if (slot == 2) { *(uint64_t*)c->rdx = 76561197960265729ull; return c->rdx; }
+        return 0;
+    case SK_APPS:
+        if (slot == 0 || slot == 6) return 1;
+        if (slot == 4 || slot == 5) return (uint64_t)lang;
+        return 0;
+    case SK_UTILS:
+        if (slot == 2) return 1;
+        if (slot == 3) return (uint64_t)time(NULL);
+        if (slot == 4) return (uint64_t)country;
+        if (slot == 8) return 255;
+        if (slot == 9) return 638970;
+        return 0;
+    case SK_REMOTE: return steam_remote(c, slot);
+    default: return 0;
+    }
+}
+
+static void steam_slot(y0_ctx* c, int slot) {
+    uint64_t* o = (uint64_t*)c->rcx;
+    int kind = o ? (int)o[1] : 0;
+    uint64_t r = steam_dispatch(c, kind, slot);
+    static int seen[16][64];
+    if (kind < 16 && !seen[kind][slot]++) fprintf(stderr, "[y0 steam] %s slot %d -> %llx\n", steam_names[kind < 9 ? kind : 0], slot, (unsigned long long)r);
+    RET(c, r);
+}
+#define S(n) static void steam_s##n(y0_ctx* c) { steam_slot(c, n); }
+S(0) S(1) S(2) S(3) S(4) S(5) S(6) S(7) S(8) S(9) S(10) S(11) S(12) S(13) S(14) S(15) S(16) S(17) S(18) S(19) S(20) S(21) S(22) S(23) S(24) S(25) S(26) S(27) S(28) S(29) S(30) S(31) S(32) S(33) S(34) S(35) S(36) S(37) S(38) S(39) S(40) S(41) S(42) S(43) S(44) S(45) S(46) S(47) S(48) S(49) S(50) S(51) S(52) S(53) S(54) S(55) S(56) S(57) S(58) S(59) S(60) S(61) S(62) S(63) 
+#undef S
+#define S(n) steam_s##n,
+static const y0_hostfn steam_fns[64] = { S(0) S(1) S(2) S(3) S(4) S(5) S(6) S(7) S(8) S(9) S(10) S(11) S(12) S(13) S(14) S(15) S(16) S(17) S(18) S(19) S(20) S(21) S(22) S(23) S(24) S(25) S(26) S(27) S(28) S(29) S(30) S(31) S(32) S(33) S(34) S(35) S(36) S(37) S(38) S(39) S(40) S(41) S(42) S(43) S(44) S(45) S(46) S(47) S(48) S(49) S(50) S(51) S(52) S(53) S(54) S(55) S(56) S(57) S(58) S(59) S(60) S(61) S(62) S(63)  };
+#undef S
 
 static uint64_t steam_interface(const char* ver) {
-    if (!steam_vt[0]) for (int i = 0; i < 256; i++) steam_vt[i] = y0_thunk_new("steam", "null_method", h_steam_null_method);
-    if (steam_nobj >= 64) return 0;
-    uint64_t* o = steam_obj[steam_nobj++];
-    o[0] = (uint64_t)steam_vt;
-    y0_log("Steam interface %s -> null object %p", ver ? ver : "?", (void*)o);
-    return (uint64_t)o;
+    if (!steam_vt[0]) for (int i = 0; i < 64; i++) steam_vt[i] = y0_thunk_new("steam", "method", steam_fns[i]);
+    int kind = SK_OTHER;
+    if (ver && !strncmp(ver, "SteamClient", 11)) kind = SK_CLIENT;
+    y0_log("Steam interface %s", ver ? ver : "?");
+    return steam_new(kind);
 }
 
 static void h_SteamAPI_RestartAppIfNecessary(y0_ctx* c) { RET(c, 0); }
