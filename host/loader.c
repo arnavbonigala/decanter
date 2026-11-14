@@ -100,6 +100,19 @@ int y0_load_image(const char* path, y0_image* img) {
     if (base == MAP_FAILED) return -6;
     if (base != want) {
         munmap(base, img->size);
+        const char* tries = getenv("Y0_REEXEC");
+        int n = tries ? atoi(tries) : 0;
+        if (n < 8) {
+            char buf[16];
+            snprintf(buf, sizeof buf, "%d", n + 1);
+            setenv("Y0_REEXEC", buf, 1);
+            extern char*** _NSGetArgv(void);
+            char** argv = *_NSGetArgv();
+            char path[1024];
+            uint32_t len = sizeof path;
+            extern int _NSGetExecutablePath(char*, uint32_t*);
+            if (!_NSGetExecutablePath(path, &len)) execv(path, argv);
+        }
         y0_fatal("could not map image at preferred base 0x%llx (got %p)", (unsigned long long)img->image_base, base);
     }
     img->base = base;
