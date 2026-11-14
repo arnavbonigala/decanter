@@ -181,7 +181,8 @@ class Lifter:
         m = insn.mnemonic.split(" ")[-1]
         memops = [o for o in insn.operands if o.type == X.X86_OP_MEM]
         locked = 0xF0 in insn.prefix or (m == "xchg" and memops)
-        if not (locked and memops) or m in ("xadd", "cmpxchg"):
+        bitstr = m in ("bt", "bts", "btr", "btc") and len(insn.operands) > 1 and insn.operands[1].type == X.X86_OP_REG
+        if not (locked and memops) or m in ("xadd", "cmpxchg") or bitstr:
             return self._lift_insn(insn, local_labels)
         mop = memops[0]
         sz = mop.size
@@ -492,6 +493,24 @@ class Lifter:
             wb = self.wr(ops[0], insn, "xo_", sz) if ops[0].type == X.X86_OP_REG else ""
             emit(f"if(!xok_){{{wb}{acc_wr}}}")
             emit("}")
+            return out
+        if m in ("bt", "btr", "bts", "btc") and ops[0].type == X.X86_OP_MEM and ops[1].type == X.X86_OP_REG:
+            sz = self.opsz(ops[0])
+            w = sz * 8
+            t = UT[sz]
+            lg = {2: 4, 4: 5, 8: 6}[sz]
+            emit(f"{{int64_t _bo=(int64_t)({ST[sz]})({self.rd_reg(ops[1].reg)});uint64_t _ea={self.addr(ops[0], insn)}+(uint64_t)((_bo>>{lg})*{sz});unsigned _bi=(unsigned)(_bo&{w - 1});")
+            cf = "c->rflags=(c->rflags&~Y0_CF)|(((_v>>_bi)&1)?Y0_CF:0);c->fundef=(c->fundef&Y0_ZF)|Y0_OF|Y0_SF|Y0_AF|Y0_PF;"
+            if m == "bt":
+                emit(f"uint64_t _v=Y0_LD({t},_ea);{cf}}}")
+                return out
+            op = {"btr": "&~", "bts": "|", "btc": "^"}[m]
+            if 0xF0 in insn.prefix:
+                emit(f"if(_ea&{sz - 1}){{uint64_t _v=Y0_LD({t},_ea);{cf}Y0_ST({t},_ea,({t})(_v {op}(1ULL<<_bi)));}}"
+                     f"else{{{t} _o=__atomic_load_n(({t}*)_ea,__ATOMIC_SEQ_CST);for(;;){{uint64_t _v=_o;{cf}"
+                     f"if(__atomic_compare_exchange_n(({t}*)_ea,&_o,({t})(_v {op}(1ULL<<_bi)),0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST))break;}}}}}}")
+            else:
+                emit(f"uint64_t _v=Y0_LD({t},_ea);{cf}Y0_ST({t},_ea,({t})(_v {op}(1ULL<<_bi)));}}")
             return out
         if m in ("bt", "btr", "bts", "btc"):
             sz = self.opsz(ops[0])
