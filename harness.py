@@ -1,4 +1,5 @@
 import collections
+import hashlib
 import json
 import os
 import struct
@@ -115,9 +116,18 @@ def make_input(rng):
     return state + xmm, bytes(sc), g, flags, xmm
 
 
+HASH_LO = 0xfef000
+HASH_HI = 0x1d95200
+
+
+def region_hash(buf):
+    return hashlib.sha256(buf).digest()[:8]
+
+
 class UcRunner:
     def __init__(self, img_mem):
         self.img_mem = bytes(img_mem)
+        self.pristine = region_hash(self.img_mem[HASH_LO:HASH_HI])
         self.align = (len(img_mem) + 0xfff) & ~0xfff
         self.uc = Uc(UC_ARCH_X86, UC_MODE_64)
         self.uc.mem_map(IMAGE_BASE, self.align, UC_PROT_ALL)
@@ -142,7 +152,14 @@ class UcRunner:
                 off = addr - IMAGE_BASE
                 self.uc.mem_write(addr, self.img_mem[off:off + size])
             self.dirty = []
-        return run_unicorn_uc(self.uc, rva, state, scratch)
+        res, err = run_unicorn_uc(self.uc, rva, state, scratch)
+        if res is not None:
+            if any(IMAGE_BASE + HASH_LO <= a < IMAGE_BASE + HASH_HI for a, _ in self.dirty):
+                h = region_hash(bytes(self.uc.mem_read(IMAGE_BASE + HASH_LO, HASH_HI - HASH_LO)))
+            else:
+                h = self.pristine
+            res = res + (h,)
+        return res, err
 
 
 def run_unicorn_uc(uc, rva, state, scratch):
@@ -189,7 +206,8 @@ def parse_out(rec):
     flags = struct.unpack_from("<Q", s, 128)[0] & FLMASK & ~fundef
     xmm = [s[144 + 16 * i:144 + 16 * i + 16] for i in range(16)]
     scratch = s[STATE_BYTES:STATE_BYTES + SCRATCH_CMP]
-    return 0, (g, flags, xmm, bytes(scratch), fundef)
+    gh = s[STATE_BYTES + SCRATCH_CMP:STATE_BYTES + SCRATCH_CMP + 8]
+    return 0, (g, flags, xmm, bytes(scratch), fundef, bytes(gh))
 
 
 GNAMES = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
@@ -218,8 +236,10 @@ def _both_nan_bytes(a, b):
 def compare(uc_res, lf_res):
     hard = []
     nan = []
-    ug, uf, ux, usc = uc_res
-    lg, lf, lx, lsc, fundef = lf_res
+    ug, uf, ux, usc, uh = uc_res
+    lg, lf, lx, lsc, fundef, lh = lf_res
+    if uh != lh:
+        hard.append(f"global memory (.data/.tls) differs: uc={uh.hex()} lf={lh.hex()}")
     uf &= ~fundef
     for i in range(16):
         if ug[i] != lg[i]:
@@ -289,12 +309,12 @@ def run_campaign(img_mem, entries, iters, rng, input_fn=None, tag="gen_test", ex
         states = [input_fn(rng)[:2] for _ in range(iters)]
         inpath = os.path.join(OUT, f"{tag}_in.bin")
         with open(inpath, "wb") as fh:
-            fh.write(struct.pack("<IIQ", iters, SCRATCH_CMP, IMAGE_BASE + rva))
+            fh.write(struct.pack("<IIQQQ", iters, SCRATCH_CMP, IMAGE_BASE + rva, HASH_LO, HASH_HI))
             for st, sc in states:
                 fh.write(st + sc)
         outpath = os.path.join(OUT, f"{tag}_out.bin")
         subprocess.run([drv, img_bin, inpath, outpath], capture_output=True)
-        rec_sz = 1 + STATE_BYTES + SCRATCH_CMP
+        rec_sz = 1 + STATE_BYTES + SCRATCH_CMP + 8
         data = open(outpath, "rb").read()
         c = collections.Counter()
         exdiff = None

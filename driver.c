@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <CommonCrypto/CommonDigest.h>
 
 #define IMAGE_BASE 0x140000000ULL
 #define SCRATCH_VA 0x200000000ULL
@@ -89,10 +90,12 @@ int main(int argc, char **argv) {
     if (fread(&count, 4, 1, in) != 1) return 2;
     if (fread(&scratch_len, 4, 1, in) != 1) return 2;
     if (fread(&rva, 8, 1, in) != 1) return 2;
+    uint64_t hlo, hhi;
+    if (fread(&hlo, 8, 1, in) != 1 || fread(&hhi, 8, 1, in) != 1) return 2;
     void (*fn)(y0_ctx *) = lookup(rva - IMAGE_BASE);
     if (!fn) { fprintf(stderr, "no fn 0x%llx\n", rva); return 3; }
 
-    uint32_t rec = 1 + STATE_BYTES + scratch_len;
+    uint32_t rec = 1 + STATE_BYTES + scratch_len + 8;
     int ofd = open(argv[3], O_RDWR | O_CREAT | O_TRUNC, 0644);
     if (ofd < 0) { perror("open out"); return 2; }
     if (ftruncate(ofd, 4 + (long)rec * count) != 0) return 2;
@@ -123,6 +126,9 @@ int main(int argc, char **argv) {
             outbuf[0] = 0;
             save_state(&c, outbuf + 1);
             memcpy(outbuf + 1 + STATE_BYTES, (void *)SCRATCH_VA, scratch_len);
+            unsigned char dg[CC_SHA256_DIGEST_LENGTH];
+            CC_SHA256((void *)(IMAGE_BASE + hlo), (CC_LONG)(hhi - hlo), dg);
+            memcpy(outbuf + 1 + STATE_BYTES + scratch_len, dg, 8);
             pwrite(ofd, outbuf, rec, recoff);
             _exit(0);
         }
