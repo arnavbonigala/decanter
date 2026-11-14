@@ -82,9 +82,10 @@ static void crash(int sig, siginfo_t* si, void* uc) {
     Dl_info di1 = { 0 }, di2 = { 0 };
     dladdr((void*)pc, &di1);
     dladdr((void*)lr, &di2);
-    int n = snprintf(buf, sizeof buf, "\n[y0 crash] signal %d at address %p\n[y0 crash] faulting pc %s+%llu, lr %s+%llu\n[y0 crash] call stack (f_<rva> = game function):\n", sig, si->si_addr,
+    int n = snprintf(buf, sizeof buf, "\n[y0 crash] signal %d at address %p\n[y0 crash] faulting pc %s+%llu, lr %s+%llu\n[y0 crash] atos -o out/build/y0game 0x%llx 0x%llx\n[y0 crash] call stack (f_<rva> = game function):\n", sig, si->si_addr,
                      di1.dli_sname ? di1.dli_sname : "?", (unsigned long long)(pc - (uint64_t)di1.dli_saddr),
-                     di2.dli_sname ? di2.dli_sname : "?", (unsigned long long)(lr - (uint64_t)di2.dli_saddr));
+                     di2.dli_sname ? di2.dli_sname : "?", (unsigned long long)(lr - (uint64_t)di2.dli_saddr),
+                     (unsigned long long)(pc - (uint64_t)di1.dli_fbase + 0x100000000ull), (unsigned long long)(lr - (uint64_t)di2.dli_fbase + 0x100000000ull));
     write(2, buf, (size_t)n);
     void* frames[64];
     int k = backtrace(frames, 64);

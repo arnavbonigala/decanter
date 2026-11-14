@@ -1076,6 +1076,8 @@ static const com_method ctx_methods[] = {
     { "IASetIndexBuffer", ctx_IASetIndexBuffer }, { "IASetPrimitiveTopology", ctx_IASetPrimitiveTopology },
     { "VSSetShader", ctx_VSSetShader }, { "PSSetShader", ctx_PSSetShader }, { "GSSetShader", ctx_Ignore },
     { "HSSetShader", ctx_Ignore }, { "DSSetShader", ctx_Ignore }, { "CSSetShader", ctx_Ignore },
+    { "HSSetConstantBuffers", ctx_Ignore }, { "HSSetShaderResources", ctx_Ignore }, { "HSSetSamplers", ctx_Ignore },
+    { "DSSetConstantBuffers", ctx_Ignore }, { "DSSetShaderResources", ctx_Ignore }, { "DSSetSamplers", ctx_Ignore },
     { "VSSetConstantBuffers", ctx_VSSetConstantBuffers }, { "PSSetConstantBuffers", ctx_PSSetConstantBuffers },
     { "GSSetConstantBuffers", ctx_Ignore }, { "CSSetConstantBuffers", ctx_Ignore },
     { "VSSetShaderResources", ctx_VSSetShaderResources }, { "PSSetShaderResources", ctx_PSSetShaderResources },

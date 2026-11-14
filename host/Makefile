@@ -16,7 +16,7 @@ $(OUT)/y0host: $(SRCS) user32.m d3d11.m $(FUNCS) host.h com.h ../tools/gen_com.p
 
 LIFTED ?= ../out/lifted
 LIFT_OBJ = ../out/lifted_obj
-LIFT_CFLAGS ?= -std=gnu11 -O1 -g0 -w -fno-strict-aliasing -I../include -I$(LIFTED)
+LIFT_CFLAGS ?= -std=gnu11 -O1 -gline-tables-only -w -fno-strict-aliasing -I../include -I$(LIFTED)
 LIFT_SRCS = $(wildcard $(LIFTED)/*.c)
 LIFT_OBJS = $(patsubst $(LIFTED)/%.c,$(LIFT_OBJ)/%.o,$(LIFT_SRCS))
 

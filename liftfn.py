@@ -114,7 +114,31 @@ class FnLifter:
                 a += i.size
         return [seen[k] for k in sorted(seen)], set(seen)
 
-    def jt_targets(self, insns, lo, hi):
+    def canon(self, r):
+        n = self.md.reg_name(r)
+        if n[0] == "e":
+            return "r" + n[1:]
+        return n.rstrip("dwb") if n.startswith("r") and n[1:2].isdigit() else n
+
+    def owner_of(self, va):
+        if not hasattr(self, "_rng"):
+            import bisect
+            self._bisect = bisect
+            funcs, _, _ = self.img.functions()
+            rng = []
+            for f in funcs:
+                for b, e in [(f["start"], f["end"])] + f.get("chunks", []):
+                    rng.append((b, e, f["start"]))
+            rng.sort()
+            self._rng = rng
+            self._rng_lo = [r[0] for r in rng]
+        rva = va - self.img.base
+        k = self._bisect.bisect_right(self._rng_lo, rva) - 1
+        if k >= 0 and self._rng[k][0] <= rva < self._rng[k][1]:
+            return self._rng[k][2]
+        return None
+
+    def jt_targets(self, insns, lo, hi, owner=None):
         out = set()
         base = self.img.base
         for k, i in enumerate(insns):
@@ -122,15 +146,28 @@ class FnLifter:
                 continue
             n = None
             tab = None
-            for p in reversed(insns[max(0, k - 12):k]):
+            idx = None
+            bytetab = None
+            for p in reversed(insns[max(0, k - 16):k]):
                 if tab is None and p.mnemonic in ("mov", "movsxd") and len(p.operands) == 2 and p.operands[1].type == X.X86_OP_MEM:
                     m = p.operands[1].mem
                     if m.index and m.scale == 4 and 0 < m.disp < self.img.size and m.base != X.X86_REG_RIP:
                         tab = base + m.disp
+                        idx = m.index
+                        continue
+                if tab is not None and bytetab is None and p.mnemonic == "movzx" and len(p.operands) == 2 and p.operands[1].type == X.X86_OP_MEM and p.operands[1].size == 1:
+                    m = p.operands[1].mem
+                    dst = p.operands[0].reg
+                    if m.index and m.scale == 1 and 0 < m.disp < self.img.size and self.canon(dst) == self.canon(idx):
+                        bytetab = base + m.disp
                 if n is None and p.mnemonic == "cmp" and len(p.operands) == 2 and p.operands[1].type == X.X86_OP_IMM:
                     n = p.operands[1].imm + 1
             if tab is None:
                 continue
+            if bytetab is not None:
+                if not n or not 0 < n <= 4096:
+                    continue
+                n = max(self.img.code(bytetab, n)) + 1
             cap = n if n and 0 < n <= 4096 else 256
             for j in range(cap):
                 try:
@@ -138,20 +175,21 @@ class FnLifter:
                 except Exception:
                     break
                 t = base + e
-                if not (lo <= t < hi):
+                ok = lo <= t < hi and self.owner_of(t) in (None, owner)
+                if not ok:
                     if n:
                         continue
                     break
                 out.add(t)
         return out
 
-    def add_jt(self, insns, addrs, known_starts):
+    def add_jt(self, insns, addrs, known_starts, owner=None):
         text_lo = self.img.base + self.img.text[1]
         text_hi = text_lo + self.img.text[2]
         span_lo = min(addrs) - 0x100000
         span_hi = max(addrs) + 0x100000
         for _ in range(8):
-            new = [t for t in self.jt_targets(insns, max(text_lo, span_lo), min(text_hi, span_hi)) if t not in addrs]
+            new = [t for t in self.jt_targets(insns, max(text_lo, span_lo), min(text_hi, span_hi), owner) if t not in addrs]
             if not new:
                 break
             for t in new:
@@ -182,7 +220,7 @@ class FnLifter:
             for i in self.disasm_range(b, e):
                 insns.append(i)
                 addrs.add(i.address)
-        insns, addrs = self.add_jt(insns, addrs, known_starts)
+        insns, addrs = self.add_jt(insns, addrs, known_starts, owner=start)
         eh = bool(func.get("unwind", {}).get("flags", 0) & 3)
         return self._emit(name, insns, addrs, known_starts, eh=eh, ranges=ranges)
 
