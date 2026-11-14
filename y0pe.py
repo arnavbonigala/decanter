@@ -2,7 +2,7 @@ import os
 import struct
 import pefile
 
-DEFAULT_EXE = os.path.expanduser("~/Games/Yakuza0/Yakuza0.exe")
+DEFAULT_EXE = os.environ.get("Y0_EXE", os.path.expanduser("~/Games/Yakuza0/Yakuza0.exe"))
 
 
 class Image:
