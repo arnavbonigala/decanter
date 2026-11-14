@@ -172,10 +172,8 @@ static void h_RtlVirtualUnwind(y0_ctx* c) {
     RET(c, r);
 }
 
-static void h_RtlUnwindEx(y0_ctx* c) {
-    y0_fatal("RtlUnwindEx(frame=%llx, target=%llx): C++ exception unwinding into recompiled frames not supported yet",
-             (unsigned long long)c->rcx, (unsigned long long)c->rdx);
-}
+void y0_unwind_ex(y0_ctx* c);
+static void h_RtlUnwindEx(y0_ctx* c) { y0_unwind_ex(c); }
 
 const y0_export y0_unwind_exports[] = {
     { "kernel32", "RtlLookupFunctionEntry", h_RtlLookupFunctionEntry },

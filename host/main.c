@@ -1,6 +1,9 @@
 #include "host.h"
 #include <string.h>
 #include <sys/mman.h>
+#include <signal.h>
+#include <execinfo.h>
+#include <unistd.h>
 
 extern const y0_export y0_k32_exports[];
 extern const size_t y0_k32_nexports;
@@ -48,13 +51,41 @@ static void (*find_func(uint64_t va))(y0_ctx*) {
 void y0_dispatch(y0_ctx* c, uint64_t va) {
     if (y0_is_thunk(va)) { y0_call_thunk(c, va); return; }
     void (*f)(y0_ctx*) = find_func(va);
+    if (!f && va >= y0_main.image_base && va < y0_main.image_base + y0_main.size) {
+        _Noreturn void y0_resume_at(y0_ctx* c, uint64_t target);
+        y0_resume_at(c, va);
+    }
     if (!f) y0_fatal("dispatch to unknown target 0x%llx (rva 0x%llx)", (unsigned long long)va,
                      (unsigned long long)(va - y0_main.image_base));
     f(c);
 }
 #endif
 
+static void crash(int sig, siginfo_t* si, void* uc) {
+    char buf[160];
+    int n = snprintf(buf, sizeof buf, "\n[y0 crash] signal %d at address %p; guest call stack (f_<rva> = game function):\n", sig, si->si_addr);
+    write(2, buf, (size_t)n);
+    void* frames[64];
+    int k = backtrace(frames, 64);
+    backtrace_symbols_fd(frames, k, 2);
+    _exit(128 + sig);
+}
+
+void y0_backtrace(void) {
+    void* frames[64];
+    int k = backtrace(frames, 64);
+    backtrace_symbols_fd(frames, k, 2);
+}
+
 int main(int argc, char** argv) {
+    struct sigaction sa = { 0 };
+    sa.sa_sigaction = crash;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    static uint8_t altstack[1 << 16];
+    stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack };
+    sigaltstack(&ss, NULL);
+    int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP };
+    for (int i = 0; i < 6; i++) sigaction(sigs[i], &sa, NULL);
     const char* root = argc > 1 ? argv[1] : getenv("Y0_GAME_DIR");
     if (!root) { fprintf(stderr, "usage: %s <game dir>\n", argv[0]); return 2; }
     char exe[1024];

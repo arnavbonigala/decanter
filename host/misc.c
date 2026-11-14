@@ -4,18 +4,42 @@
 #include <arpa/inet.h>
 #include <sys/stat.h>
 
+static void h_steam_null_method(y0_ctx* c) { RET(c, 0); }
+static uint64_t steam_vt[256];
+static uint64_t steam_obj[64][2];
+static int steam_nobj;
+
+static uint64_t steam_interface(const char* ver) {
+    if (!steam_vt[0]) for (int i = 0; i < 256; i++) steam_vt[i] = y0_thunk_new("steam", "null_method", h_steam_null_method);
+    if (steam_nobj >= 64) return 0;
+    uint64_t* o = steam_obj[steam_nobj++];
+    o[0] = (uint64_t)steam_vt;
+    y0_log("Steam interface %s -> null object %p", ver ? ver : "?", (void*)o);
+    return (uint64_t)o;
+}
+
 static void h_SteamAPI_RestartAppIfNecessary(y0_ctx* c) { RET(c, 0); }
-static void h_SteamAPI_Init(y0_ctx* c) { RET(c, 0); }
+static void h_SteamAPI_Init(y0_ctx* c) { RET(c, 1); }
 static void h_SteamAPI_Shutdown(y0_ctx* c) { (void)c; }
 static void h_SteamAPI_RunCallbacks(y0_ctx* c) { (void)c; }
 static void h_SteamAPI_RegisterCallback(y0_ctx* c) { (void)c; }
 static void h_SteamAPI_UnregisterCallback(y0_ctx* c) { (void)c; }
 static void h_SteamAPI_RegisterCallResult(y0_ctx* c) { (void)c; }
 static void h_SteamAPI_UnregisterCallResult(y0_ctx* c) { (void)c; }
-static void h_SteamAPI_GetHSteamUser(y0_ctx* c) { RET(c, 0); }
-static void h_SteamAPI_GetHSteamPipe(y0_ctx* c) { RET(c, 0); }
-static void h_SteamInternal_CreateInterface(y0_ctx* c) { RET(c, 0); }
-static void h_SteamInternal_ContextInit(y0_ctx* c) { RET(c, 0); }
+static void h_SteamAPI_GetHSteamUser(y0_ctx* c) { RET(c, 1); }
+static void h_SteamAPI_GetHSteamPipe(y0_ctx* c) { RET(c, 1); }
+static void h_SteamInternal_CreateInterface(y0_ctx* c) { RET(c, steam_interface((const char*)c->rcx)); }
+static void h_SteamInternal_ContextInit(y0_ctx* c) {
+    uint64_t p = c->rcx;
+    static uint64_t counter = 1;
+    if (*(uint64_t*)(p + 8) != counter) {
+        memset((void*)(p + 16), 0, 8 * 16);
+        uint64_t a[1] = { p + 16 };
+        y0_guest_call(c, *(uint64_t*)p, 1, a);
+        *(uint64_t*)(p + 8) = counter;
+    }
+    RET(c, p + 16);
+}
 
 static void h_htonl(y0_ctx* c) { RET(c, htonl((uint32_t)c->rcx)); }
 static void h_ntohl(y0_ctx* c) { RET(c, ntohl((uint32_t)c->rcx)); }
@@ -80,23 +104,18 @@ static void h_PathFindExtensionW(y0_ctx* c) {
     if (!dot) { dot = s; while (*dot) dot++; }
     RET(c, dot);
 }
-static void h_PathFileExistsW(y0_ctx* c) {
-    char b[1024];
-    size_t o = 0;
-    for (const uint16_t* p = (const uint16_t*)c->rcx; *p && o < 1000; p++) b[o++] = *p == '\\' ? '/' : (char)*p;
-    b[o] = 0;
-    struct stat st;
-    RET(c, stat(b, &st) == 0);
-}
+uint32_t y0_file_attrs_w(const uint16_t* w);
+static void h_PathFileExistsW(y0_ctx* c) { RET(c, y0_file_attrs_w((const uint16_t*)c->rcx) != 0xffffffffu); }
 
 static void h_SHGetKnownFolderPath(y0_ctx* c) {
-    const char* home = getenv("HOME");
-    char path[1024];
-    snprintf(path, sizeof path, "%s/Library/Application Support/Yakuza0", home ? home : "/tmp");
-    mkdir(path, 0755);
-    uint16_t* w = malloc(2048);
+    const uint32_t* g = (const uint32_t*)c->rcx;
+    const char* path = g && g[0] == 0x3eb685db ? "C:\\Users\\Player\\AppData\\Local" :
+                       g && g[0] == 0x3eb685db + 1 ? "C:\\Users\\Player\\AppData" : "C:\\Users\\Player\\Documents";
+    if (g && g[0] == 0xf1b32785) path = "C:\\Users\\Player\\AppData\\Local";
+    if (g && g[0] == 0x4c5c32ff) path = "C:\\Users\\Player\\Saved Games";
+    uint16_t* w = malloc(512);
     size_t i = 0;
-    for (; path[i] && i < 1000; i++) w[i] = (uint8_t)path[i];
+    for (; path[i] && i < 250; i++) w[i] = (uint8_t)path[i];
     w[i] = 0;
     *(uint64_t*)c->r9 = (uint64_t)w;
     RET(c, 0);

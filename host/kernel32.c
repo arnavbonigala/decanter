@@ -98,17 +98,19 @@ static size_t u2w(const char* s, uint16_t* out, size_t cap) {
 }
 
 static char game_root[1024];
+static char user_root[1024];
 
 static void winpath(const char* in, char* out, size_t cap) {
     char tmp[1024];
     snprintf(tmp, sizeof tmp, "%s", in);
     for (char* p = tmp; *p; p++) if (*p == '\\') *p = '/';
     const char* s = tmp;
-    if (((s[0] | 32) >= 'a' && (s[0] | 32) <= 'z') && s[1] == ':') {
-        s += 2;
-        snprintf(out, cap, "%s%s", game_root, s);
-    } else if (s[0] == '/') snprintf(out, cap, "%s%s", game_root, s);
-    else snprintf(out, cap, "%s", s);
+    int drive = ((s[0] | 32) >= 'a' && (s[0] | 32) <= 'z') && s[1] == ':';
+    if (!drive) { snprintf(out, cap, "%s", s); return; }
+    s += 2;
+    if (!strncasecmp(s, "/yakuza0", 8) && (s[8] == '/' || !s[8])) snprintf(out, cap, "%s%s", game_root, s + 8);
+    else if (!strncasecmp(s, "/users/player", 13) && (s[13] == '/' || !s[13])) snprintf(out, cap, "%s/home%s", user_root, s + 13);
+    else snprintf(out, cap, "%s/c%s", user_root, s);
 }
 
 static uint32_t errno_to_win(int e) {
@@ -622,6 +624,7 @@ static uint32_t file_attrs(const char* upath) {
     return S_ISDIR(st.st_mode) ? 0x10 : 0x80;
 }
 static void h_GetFileAttributesA(y0_ctx* c) { RET(c, file_attrs((const char*)c->rcx)); }
+uint32_t y0_file_attrs_w(const uint16_t* w) { char b[1024]; w2u(w, b, sizeof b); return file_attrs(b); }
 static void h_GetFileAttributesW(y0_ctx* c) { char b[1024]; w2u((const uint16_t*)c->rcx, b, sizeof b); RET(c, file_attrs(b)); }
 
 static void do_mkdir(const char* u, y0_ctx* c) {
@@ -907,8 +910,14 @@ static void h_GetTimeFormatA(y0_ctx* c) {
 }
 
 static void h_RaiseException(y0_ctx* c) {
-    y0_fatal("RaiseException code=%08x flags=%x nargs=%llu (C++ exceptions not supported yet)", (uint32_t)c->rcx, (uint32_t)c->rdx,
-             (unsigned long long)c->r8);
+    if ((uint32_t)c->rcx == 0x406D1388u) {
+        const uint64_t* info = (const uint64_t*)ARG(c, 3);
+        if (info && (uint32_t)info[0] == 0x1000 && info[1]) y0_log("thread name: %s", (const char*)info[1]);
+        return;
+    }
+    void y0_raise_exception(y0_ctx* c);
+    y0_log("RaiseException code=%08x", (uint32_t)c->rcx);
+    y0_raise_exception(c);
 }
 
 static uint8_t peb[0x1000] __attribute__((aligned(16)));
@@ -945,6 +954,18 @@ void y0_thread_tls_init(uint64_t teb) {
 
 void y0_k32_init(const char* root, const char* exe_win_path) {
     snprintf(game_root, sizeof game_root, "%s", root);
+    const char* home = getenv("HOME");
+    char d[1200];
+    snprintf(user_root, sizeof user_root, "%s/Library/Application Support/Yakuza0", home ? home : "/tmp");
+    mkdir(user_root, 0755);
+    snprintf(d, sizeof d, "%s/home", user_root);
+    mkdir(d, 0755);
+    snprintf(d, sizeof d, "%s/home/Documents", user_root);
+    mkdir(d, 0755);
+    snprintf(d, sizeof d, "%s/home/AppData", user_root);
+    mkdir(d, 0755);
+    snprintf(d, sizeof d, "%s/c", user_root);
+    mkdir(d, 0755);
     snprintf(exe_path, sizeof exe_path, "%s", exe_win_path);
     snprintf(cmdline_a, sizeof cmdline_a, "\"%s\"", exe_win_path);
     u2w(cmdline_a, cmdline_w, 2048);

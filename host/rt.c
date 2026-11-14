@@ -1,7 +1,10 @@
 #include "host.h"
 #include <mach/mach_time.h>
 
+void y0_backtrace(void);
 void y0_trap(y0_ctx* c, uint64_t va, const char* why) {
+    fprintf(stderr, "[y0 trap] guest call stack:\n");
+    y0_backtrace();
     y0_fatal("trap at 0x%llx (rva 0x%llx): %s", (unsigned long long)va, (unsigned long long)(va - y0_main.image_base), why);
 }
 

@@ -1,0 +1,137 @@
+#include "host.h"
+#include "y0eh.h"
+#include <string.h>
+
+#define CTX_RAX 0x78
+#define CTX_RSP 0x98
+#define CTX_RIP 0xf8
+#define CTX_XMM0 0x1a0
+#define CTX_MXCSR 0x34
+#define CTX_SIZE 0x4d0
+
+const uint32_t* y0_lookup_function(uint64_t pc);
+uint64_t y0_virtual_unwind(int type, uint64_t base, uint64_t pc, const uint32_t* fe, uint8_t* ctx, uint64_t* hd, uint64_t* frame);
+void y0_capture_context(y0_ctx* c, uint8_t* ctx);
+
+static __thread y0_eh_frame* eh_top;
+
+void y0_eh_enter(y0_eh_frame* f, y0_ctx* c, uint32_t start_rva, uint32_t end_rva) {
+    f->c = c;
+    f->start = y0_main.image_base + start_rva;
+    f->end = y0_main.image_base + end_rva;
+    f->entry_rsp = c->rsp;
+    f->resume = 0;
+    f->prev = eh_top;
+    eh_top = f;
+}
+
+void y0_eh_leave(y0_eh_frame* f) {
+    y0_eh_frame* t = eh_top;
+    while (t && t != f) t = t->prev;
+    eh_top = t ? f->prev : eh_top;
+}
+
+static void apply_context(y0_ctx* c, const uint8_t* ctx) {
+    const uint64_t* r = (const uint64_t*)(ctx + CTX_RAX);
+    c->rax = r[0]; c->rcx = r[1]; c->rdx = r[2]; c->rbx = r[3]; c->rsp = r[4]; c->rbp = r[5]; c->rsi = r[6]; c->rdi = r[7];
+    c->r8 = r[8]; c->r9 = r[9]; c->r10 = r[10]; c->r11 = r[11]; c->r12 = r[12]; c->r13 = r[13]; c->r14 = r[14]; c->r15 = r[15];
+    for (int i = 0; i < 16; i++) memcpy(&c->xmm[i], ctx + CTX_XMM0 + 16 * i, 16);
+    c->mxcsr = *(const uint32_t*)(ctx + CTX_MXCSR);
+}
+
+_Noreturn void y0_resume_at(y0_ctx* c, uint64_t target) {
+    for (y0_eh_frame* f = eh_top; f; f = f->prev) {
+        if (target < f->start || target >= f->end) continue;
+        if (f->c != c || c->rsp > f->entry_rsp) continue;
+        eh_top = f;
+        f->resume = target;
+        longjmp(f->jb, 1);
+    }
+    y0_fatal("non-local jump to 0x%llx (rva 0x%llx) with no live recompiled frame able to resume there",
+             (unsigned long long)target, (unsigned long long)(target - y0_main.image_base));
+}
+
+typedef struct {
+    uint64_t control_pc, image_base, function_entry, establisher_frame, target_ip, context_record, language_handler, handler_data,
+        history_table;
+    uint32_t scope_index, fill0;
+} dispatcher_context;
+
+static uint64_t call_handler(y0_ctx* c, uint64_t handler, uint8_t* rec, uint64_t frame, uint8_t* ctx, dispatcher_context* dc) {
+    uint64_t a[4] = { (uint64_t)rec, frame, (uint64_t)ctx, (uint64_t)dc };
+    return (uint32_t)y0_guest_call(c, handler, 4, a);
+}
+
+static void raise_dispatch(y0_ctx* c, uint8_t* rec, uint8_t* start_ctx) {
+    uint8_t* ctx = calloc(1, CTX_SIZE);
+    uint8_t* prev = calloc(1, CTX_SIZE);
+    memcpy(ctx, start_ctx, CTX_SIZE);
+    for (int depth = 0; depth < 4096; depth++) {
+        uint64_t pc = *(uint64_t*)(ctx + CTX_RIP);
+        if (!pc) break;
+        const uint32_t* fe = y0_lookup_function(pc);
+        memcpy(prev, ctx, CTX_SIZE);
+        uint64_t hd = 0, frame = 0;
+        uint64_t handler = y0_virtual_unwind(1, y0_main.image_base, pc, fe, ctx, &hd, &frame);
+        if (!handler) continue;
+        dispatcher_context dc = { pc, y0_main.image_base, (uint64_t)fe, frame, 0, (uint64_t)prev, handler, hd, 0, 0, 0 };
+        uint64_t r = call_handler(c, handler, rec, frame, prev, &dc);
+        if (r == 0) { free(ctx); free(prev); return; }
+        if (r != 1) y0_fatal("exception handler returned disposition %llu (nested exceptions not supported)", (unsigned long long)r);
+    }
+    y0_fatal("unhandled guest exception code %08x at %llx", *(uint32_t*)rec, (unsigned long long)*(uint64_t*)(rec + 16));
+}
+
+void y0_raise_exception(y0_ctx* c) {
+    uint8_t* rec = calloc(1, 152);
+    uint32_t code = (uint32_t)c->rcx, flags = (uint32_t)c->rdx & 1;
+    uint32_t n = (uint32_t)c->r8;
+    if (n > 15) n = 15;
+    memcpy(rec, &code, 4);
+    memcpy(rec + 4, &flags, 4);
+    uint64_t addr = *(uint64_t*)c->rsp;
+    memcpy(rec + 16, &addr, 8);
+    memcpy(rec + 24, &n, 4);
+    if (c->r9 && n) memcpy(rec + 32, (void*)c->r9, 8 * n);
+    uint8_t* ctx = calloc(1, CTX_SIZE);
+    y0_capture_context(c, ctx);
+    raise_dispatch(c, rec, ctx);
+    free(ctx);
+}
+
+void y0_unwind_ex(y0_ctx* c) {
+    uint64_t target_frame = c->rcx, target_ip = c->rdx, retval = c->r9;
+    uint8_t* rec = (uint8_t*)c->r8;
+    uint8_t* orig = (uint8_t*)ARG(c, 4);
+    uint8_t local_rec[152];
+    if (!rec) { memset(local_rec, 0, sizeof local_rec); *(uint32_t*)local_rec = 0xc0000027; rec = local_rec; }
+    uint8_t* ctx = calloc(1, CTX_SIZE);
+    uint8_t* prev = calloc(1, CTX_SIZE);
+    y0_capture_context(c, ctx);
+    for (int depth = 0; depth < 4096; depth++) {
+        uint64_t pc = *(uint64_t*)(ctx + CTX_RIP);
+        const uint32_t* fe = y0_lookup_function(pc);
+        memcpy(prev, ctx, CTX_SIZE);
+        uint64_t hd = 0, frame = 0;
+        uint64_t handler = y0_virtual_unwind(2, y0_main.image_base, pc, fe, ctx, &hd, &frame);
+        int at_target = frame == target_frame;
+        if (handler) {
+            *(uint32_t*)(rec + 4) |= 2 | (at_target ? 0x20 : 0);
+            dispatcher_context dc = { pc, y0_main.image_base, (uint64_t)fe, frame, target_ip, (uint64_t)prev, handler, hd, 0, 0, 0 };
+            call_handler(c, handler, rec, frame, prev, &dc);
+            *(uint32_t*)(rec + 4) &= ~0x20u;
+        }
+        if (at_target) {
+            memcpy(ctx, prev, CTX_SIZE);
+            break;
+        }
+        if (frame > target_frame && target_frame) y0_fatal("RtlUnwindEx passed target frame %llx", (unsigned long long)target_frame);
+    }
+    (void)orig;
+    *(uint64_t*)(ctx + CTX_RAX) = retval;
+    *(uint64_t*)(ctx + CTX_RIP) = target_ip;
+    apply_context(c, ctx);
+    free(ctx);
+    free(prev);
+    y0_resume_at(c, target_ip);
+}
