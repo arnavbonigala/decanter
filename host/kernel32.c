@@ -488,13 +488,14 @@ static uint64_t open_file(const char* upath, uint32_t access, uint32_t disp) {
     case 5: fl |= O_TRUNC; break;
     }
     int fd = open(p, fl, 0644);
-    if (fd < 0) { last_error = errno_to_win(errno); y0_log("CreateFile %s failed errno %d", p, errno); return INVALID_HANDLE; }
+    if (fd < 0) { last_error = errno_to_win(errno); if (getenv("Y0_FILES")) fprintf(stderr, "[y0 file] open %s failed errno %d\n", p, errno); y0_log("CreateFile %s failed errno %d", p, errno); return INVALID_HANDLE; }
     struct stat st;
     fstat(fd, &st);
     if (S_ISDIR(st.st_mode)) { close(fd); last_error = 5; return INVALID_HANDLE; }
     if ((disp == 2 || disp == 4) && st.st_size == 0) last_error = 0;
     uint64_t h = hnew(H_FILE);
     hget(h)->fd = fd;
+    if (getenv("Y0_FILES")) fprintf(stderr, "[y0 file] open %s\n", p);
     y0_log("CreateFile %s -> %llx", p, (unsigned long long)h);
     return h;
 }
@@ -512,11 +513,34 @@ static int hfd(uint64_t h) {
     return o && o->type == H_FILE ? o->fd : -1;
 }
 
+static void ov_complete(uint64_t ov, size_t done) {
+    if (!ov) return;
+    *(uint64_t*)ov = 0;
+    *(uint64_t*)(ov + 8) = done;
+    uint64_t ev = *(uint64_t*)(ov + 24);
+    hobj* o = ev ? hget(ev) : NULL;
+    if (o) { pthread_mutex_lock(&o->m); o->signaled = 1; pthread_cond_broadcast(&o->cv); pthread_mutex_unlock(&o->m); }
+}
 static void h_ReadFile(y0_ctx* c) {
     int fd = hfd(c->rcx);
     uint32_t* got = (uint32_t*)c->r9;
+    uint64_t ov = ARG(c, 4);
     if (fd < 0) { last_error = 6; RET(c, 0); return; }
     size_t want = (uint32_t)c->r8, done = 0;
+    if (ov) {
+        off_t off = (off_t)(*(uint32_t*)(ov + 16) | (uint64_t)*(uint32_t*)(ov + 20) << 32);
+        while (done < want) {
+            ssize_t r = pread(fd, (char*)c->rdx + done, want - done, off + (off_t)done);
+            if (r <= 0) break;
+            done += (size_t)r;
+        }
+        lseek(fd, off + (off_t)done, SEEK_SET);
+        ov_complete(ov, done);
+        if (got) *got = (uint32_t)done;
+        if (!done && want) { last_error = 38; RET(c, 0); return; }
+        RET(c, 1);
+        return;
+    }
     while (done < want) {
         ssize_t r = read(fd, (char*)c->rdx + done, want - done);
         if (r <= 0) break;
@@ -528,8 +552,15 @@ static void h_ReadFile(y0_ctx* c) {
 static void h_WriteFile(y0_ctx* c) {
     int fd = hfd(c->rcx);
     uint32_t* put = (uint32_t*)c->r9;
+    uint64_t ov = ARG(c, 4);
     if (fd < 0) { last_error = 6; RET(c, 0); return; }
-    ssize_t r = write(fd, (const void*)c->rdx, (uint32_t)c->r8);
+    ssize_t r;
+    if (ov) {
+        off_t off = (off_t)(*(uint32_t*)(ov + 16) | (uint64_t)*(uint32_t*)(ov + 20) << 32);
+        r = pwrite(fd, (const void*)c->rdx, (uint32_t)c->r8, off);
+        if (r >= 0) lseek(fd, off + r, SEEK_SET);
+        ov_complete(ov, r < 0 ? 0 : (size_t)r);
+    } else r = write(fd, (const void*)c->rdx, (uint32_t)c->r8);
     if (put) *put = r < 0 ? 0 : (uint32_t)r;
     RET(c, r >= 0);
 }
