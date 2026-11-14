@@ -193,7 +193,13 @@ static uint32_t vtx_size(uint32_t f) {
 static void begin_cmd(void) { if (!cmd) cmd = [queue commandBuffer]; }
 static void end_enc(void) { if (enc) { [enc endEncoding]; enc = nil; } }
 
+static void blit_upload_to(id<MTLCommandBuffer> cb, res* r, uint32_t sub, const uint8_t* data, uint32_t pitch, uint32_t slice, const uint32_t* box);
 static void blit_upload(res* r, uint32_t sub, const uint8_t* data, uint32_t pitch, uint32_t slice, const uint32_t* box) {
+    begin_cmd();
+    end_enc();
+    blit_upload_to(cmd, r, sub, data, pitch, slice, box);
+}
+static void blit_upload_to(id<MTLCommandBuffer> cb, res* r, uint32_t sub, const uint8_t* data, uint32_t pitch, uint32_t slice, const uint32_t* box) {
     if (!r->tex) return;
     uint32_t mip = sub % r->mips, layer = sub / r->mips;
     uint32_t w = r->width >> mip, h = r->height >> mip;
@@ -208,9 +214,7 @@ static void blit_upload(res* r, uint32_t sub, const uint8_t* data, uint32_t pitc
     if (is_depth_format(r->tex.pixelFormat)) return;
     size_t n = (size_t)pitch * rows;
     id<MTLBuffer> st = [dev newBufferWithBytes:data length:n options:MTLResourceStorageModeShared];
-    begin_cmd();
-    end_enc();
-    id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
     [bl copyFromBuffer:st sourceOffset:0 sourceBytesPerRow:pitch sourceBytesPerImage:n sourceSize:sz toTexture:r->tex
       destinationSlice:layer destinationLevel:mip destinationOrigin:o];
     [bl endEncoding];
@@ -343,11 +347,14 @@ static com_obj* make_tex2d(const uint32_t* desc, const uint8_t* init) {
     td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView | ((bind & 0x60) ? MTLTextureUsageRenderTarget : 0) | ((bind & 0x80) ? MTLTextureUsageShaderWrite : 0);
     td.storageMode = MTLStorageModePrivate;
     r->tex = [dev newTextureWithDescriptor:td];
-    if (init)
+    if (init) {
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
         for (uint32_t s = 0; s < r->mips * r->array; s++) {
             const uint8_t* sd = init + 16 * s;
-            if (*(uint64_t*)sd) blit_upload(r, s, *(const uint8_t**)sd, *(uint32_t*)(sd + 8), *(uint32_t*)(sd + 12), NULL);
+            if (*(uint64_t*)sd) blit_upload_to(cb, r, s, *(const uint8_t**)sd, *(uint32_t*)(sd + 8), *(uint32_t*)(sd + 12), NULL);
         }
+        [cb commit];
+    }
     return com_new(&cls_tex2d, r);
 }
 
