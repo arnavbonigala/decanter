@@ -8,11 +8,13 @@ from y0pe import Image
 from liftfn import FnLifter, CFLOW
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
-LIFTED = os.path.join(OUT, "lifted")
+LIFTED_FINAL = os.path.join(OUT, "lifted")
+LIFTED = os.path.join(OUT, "lifted.tmp")
 SHARD = 500
 
 
 def call_targets(insns, base, text_lo, text_hi):
+    own = set(i.address for i in insns)
     out = set()
     for i in insns:
         if i.mnemonic == "call" and i.operands and i.operands[0].type == X.X86_OP_IMM:
@@ -21,12 +23,15 @@ def call_targets(insns, base, text_lo, text_hi):
                 out.add(t - base)
         if i.mnemonic in CFLOW and i.mnemonic == "jmp" and i.operands and i.operands[0].type == X.X86_OP_IMM:
             t = i.operands[0].imm
-            if text_lo <= t < text_hi:
+            if text_lo <= t < text_hi and t not in own:
                 out.add(t - base)
     return out
 
 
 def main():
+    import shutil
+    if os.path.exists(LIFTED):
+        shutil.rmtree(LIFTED)
     os.makedirs(LIFTED, exist_ok=True)
     img = Image()
     fl = FnLifter(img)
@@ -111,14 +116,20 @@ def main():
         buf = []
         count_in_shard = 0
 
+    lift_errors = 0
     for r in emitted:
-        if r in by_rva:
-            src, uns, n = fl.lift_function(by_rva[r], known_starts=emitted_set)
-        else:
-            res = fl.lift_synthetic(r, emitted_set)
-            if not res:
-                continue
-            src, uns, n = res
+        try:
+            if r in by_rva:
+                src, uns, n = fl.lift_function(by_rva[r], known_starts=emitted_set)
+            else:
+                res = fl.lift_synthetic(r, emitted_set)
+                if not res:
+                    continue
+                src, uns, n = res
+        except Exception as ex:
+            lift_errors += 1
+            why = f"lifter error {type(ex).__name__}".replace('"', "'")
+            src, uns, n = f'void f_{r:x}(y0_ctx* c) {{ y0_trap(c, 0x{base + r:x}ull, "{why}"); }}', True, 0
         buf.append(src)
         table_rows.append((r, n))
         total_insns += n
@@ -152,13 +163,20 @@ def main():
         "total_instructions": total_insns,
         "functions_with_unsupported_insns": total_uns_fns,
         "shards": shard_idx,
+        "functions_with_lifter_errors": lift_errors,
     }
     with open(os.path.join(LIFTED, "emit_report.json"), "w") as fh:
         json.dump(rep, fh, indent=1)
     with open(os.path.join(LIFTED, "READY"), "w") as fh:
         fh.write("compile: clang -std=gnu11 -O1 -I include -c out/lifted/*.c\n")
+        fh.write("-DY0_TSO is NOT required for single-threaded bring-up; add it for\n")
+        fh.write("multithreaded correctness (promotes guest loads/stores to acq/rel atomics).\n")
         fh.write("link with host/ providing y0_dispatch, y0_trap, y0_cpuid, y0_rdtsc and import impls.\n")
+        fh.write("dispatch table: funcs_table.c (y0_funcs[] sorted by rva, y0_nfuncs).\n")
         fh.write(json.dumps(rep, indent=1))
+    if os.path.exists(LIFTED_FINAL):
+        shutil.rmtree(LIFTED_FINAL)
+    os.replace(LIFTED, LIFTED_FINAL)
     print(json.dumps(rep, indent=1))
 
 

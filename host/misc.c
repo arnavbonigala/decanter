@@ -32,8 +32,14 @@ static void h_CoInitialize(y0_ctx* c) { RET(c, 0); }
 static void h_CoUninitialize(y0_ctx* c) { (void)c; }
 static void h_CoSetProxyBlanket(y0_ctx* c) { RET(c, 0); }
 static void h_CoTaskMemFree(y0_ctx* c) { free((void*)c->rcx); }
+uint64_t y0_xaudio2_create(void);
 static void h_CoCreateInstance(y0_ctx* c) {
     const uint8_t* g = (const uint8_t*)c->rcx;
+    if (*(uint32_t*)g == 0x5a508685 || *(uint32_t*)g == 0xdb05ea35) {
+        *(uint64_t*)ARG(c, 4) = y0_xaudio2_create();
+        RET(c, 0);
+        return;
+    }
     y0_log("CoCreateInstance clsid %08x-%04x-%04x", *(uint32_t*)g, *(uint16_t*)(g + 4), *(uint16_t*)(g + 6));
     if (ARG(c, 4)) *(uint64_t*)ARG(c, 4) = 0;
     RET(c, 0x80040154u);
