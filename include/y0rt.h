@@ -7,8 +7,18 @@
 #define Y0I static inline __attribute__((always_inline))
 
 #ifdef Y0_TSO
-#define Y0_LD(T, a) ({ T v_; uint64_t a_ = (a); if ((a_ & (sizeof(T) - 1)) == 0) v_ = __atomic_load_n((T *)a_, __ATOMIC_ACQUIRE); else { __atomic_thread_fence(__ATOMIC_ACQUIRE); memcpy(&v_, (void *)a_, sizeof(T)); } v_; })
-#define Y0_ST(T, a, v) do { T v_ = (v); uint64_t a_ = (a); if ((a_ & (sizeof(T) - 1)) == 0) __atomic_store_n((T *)a_, v_, __ATOMIC_RELEASE); else { __atomic_thread_fence(__ATOMIC_RELEASE); memcpy((void *)a_, &v_, sizeof(T)); } } while (0)
+#define Y0_ALD_(I, a_, v_) do { I x_ = __atomic_load_n((I *)(a_), __ATOMIC_ACQUIRE); memcpy(&(v_), &x_, sizeof(v_) < sizeof x_ ? sizeof(v_) : sizeof x_); } while (0)
+#define Y0_AST_(I, a_, v_) do { I x_ = 0; memcpy(&x_, &(v_), sizeof(v_) < sizeof x_ ? sizeof(v_) : sizeof x_); __atomic_store_n((I *)(a_), x_, __ATOMIC_RELEASE); } while (0)
+#define Y0_LD(T, a) ({ T v_; uint64_t a_ = (a); \
+    if (sizeof(T) <= 8 && (a_ & (sizeof(T) - 1)) == 0) { \
+        if (sizeof(T) == 1) Y0_ALD_(uint8_t, a_, v_); else if (sizeof(T) == 2) Y0_ALD_(uint16_t, a_, v_); \
+        else if (sizeof(T) == 4) Y0_ALD_(uint32_t, a_, v_); else Y0_ALD_(uint64_t, a_, v_); \
+    } else { __atomic_thread_fence(__ATOMIC_ACQUIRE); memcpy(&v_, (void *)a_, sizeof(T)); } v_; })
+#define Y0_ST(T, a, v) do { T v_ = (v); uint64_t a_ = (a); \
+    if (sizeof(T) <= 8 && (a_ & (sizeof(T) - 1)) == 0) { \
+        if (sizeof(T) == 1) Y0_AST_(uint8_t, a_, v_); else if (sizeof(T) == 2) Y0_AST_(uint16_t, a_, v_); \
+        else if (sizeof(T) == 4) Y0_AST_(uint32_t, a_, v_); else Y0_AST_(uint64_t, a_, v_); \
+    } else { __atomic_thread_fence(__ATOMIC_RELEASE); memcpy((void *)a_, &v_, sizeof(T)); } } while (0)
 #else
 #define Y0_LD(T, a) ({ T v_; memcpy(&v_, (void *)(uint64_t)(a), sizeof(T)); v_; })
 #define Y0_ST(T, a, v) do { T v_ = (v); memcpy((void *)(uint64_t)(a), &v_, sizeof(T)); } while (0)
