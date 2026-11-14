@@ -1,8 +1,8 @@
 OUT ?= ../out/build
 VKD3D ?= $(HOME)/Games/deps/vkd3d-1.19
 CFLAGS = -O2 -g -Wall -Wno-unused-parameter -D_DARWIN_C_SOURCE -I../include -I$(VKD3D)/include -I/opt/homebrew/include
-LIBS = -L$(VKD3D)/.libs -lvkd3d-shader -Wl,-rpath,$(VKD3D)/.libs -L/opt/homebrew/opt/spirv-cross/lib -lspirv-cross-c -lspirv-cross-msl -lspirv-cross-hlsl -lspirv-cross-cpp -lspirv-cross-glsl -lspirv-cross-reflect -lspirv-cross-util -lspirv-cross-core -lc++
-SRCS = selftest.c main.c loader.c thunks.c kernel32.c misc.c rt.c com.c shader.c ../out/gen/com_gen.c
+LIBS = $(VKD3D)/.libs/libvkd3d-shader.a $(VKD3D)/.libs/libvkd3d-common.a -Wl,-image_base,0x300000000 -L/opt/homebrew/opt/spirv-cross/lib -lspirv-cross-c -lspirv-cross-msl -lspirv-cross-hlsl -lspirv-cross-cpp -lspirv-cross-glsl -lspirv-cross-reflect -lspirv-cross-util -lspirv-cross-core -lc++
+SRCS = selftest.c main.c loader.c thunks.c kernel32.c misc.c rt.c com.c shader.c unwind.c ../out/gen/com_gen.c
 FUNCS ?= nofuncs.c
 FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore
 
@@ -12,4 +12,21 @@ $(OUT)/y0host: $(SRCS) user32.m d3d11.m $(FUNCS) host.h com.h
 	clang -std=gnu11 $(CFLAGS) -c $(SRCS) $(FUNCS)
 	clang $(CFLAGS) -fobjc-arc -c user32.m d3d11.m
 	clang -o $@ *.o $(FRAMEWORKS) $(LIBS)
+	@rm -f *.o
+
+LIFTED ?= ../out/lifted
+LIFT_OBJ = ../out/lifted_obj
+LIFT_CFLAGS ?= -std=gnu11 -O1 -g0 -w -fno-strict-aliasing -I../include
+LIFT_SRCS = $(wildcard $(LIFTED)/*.c)
+LIFT_OBJS = $(patsubst $(LIFTED)/%.c,$(LIFT_OBJ)/%.o,$(LIFT_SRCS))
+
+$(LIFT_OBJ)/%.o: $(LIFTED)/%.c
+	@mkdir -p $(LIFT_OBJ)
+	@clang $(LIFT_CFLAGS) -c $< -o $@
+
+game: $(LIFT_OBJS) $(SRCS) user32.m d3d11.m host.h com.h
+	@mkdir -p $(OUT)
+	clang -std=gnu11 $(CFLAGS) -c $(SRCS)
+	clang $(CFLAGS) -fobjc-arc -c user32.m d3d11.m
+	clang -o $(OUT)/y0game *.o $(LIFT_OBJS) $(FRAMEWORKS) $(LIBS)
 	@rm -f *.o

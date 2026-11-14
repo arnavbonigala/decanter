@@ -9,6 +9,8 @@ extern const size_t y0_misc_nexports;
 extern const y0_export y0_user32_exports[];
 extern const size_t y0_user32_nexports;
 extern const y0_export y0_d3d_exports[];
+extern const y0_export y0_unwind_exports[];
+extern const size_t y0_unwind_nexports;
 extern const size_t y0_d3d_nexports;
 void y0_k32_init(const char* root, const char* exe_win_path);
 
@@ -20,12 +22,12 @@ const y0_export* y0_exports(size_t* n) {
     static y0_export* all;
     static size_t count;
     if (!all) {
-        const y0_export* parts[] = { y0_k32_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports };
-        size_t sizes[] = { y0_k32_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports };
-        for (int i = 0; i < 4; i++) count += sizes[i];
+        const y0_export* parts[] = { y0_k32_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_unwind_exports };
+        size_t sizes[] = { y0_k32_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_unwind_nexports };
+        for (int i = 0; i < 5; i++) count += sizes[i];
         all = malloc(count * sizeof *all);
         size_t o = 0;
-        for (int i = 0; i < 4; i++) { memcpy(all + o, parts[i], sizes[i] * sizeof *all); o += sizes[i]; }
+        for (int i = 0; i < 5; i++) { memcpy(all + o, parts[i], sizes[i] * sizeof *all); o += sizes[i]; }
     }
     *n = count;
     return all;
@@ -78,6 +80,10 @@ int main(int argc, char** argv) {
     if (getenv("Y0_SELFTEST")) {
         int y0_selftest(y0_ctx*);
         int y0_selftest_draw(y0_ctx*, const char*);
+        int y0_selftest_unwind(void);
+        if (!strcmp(getenv("Y0_SELFTEST"), "unwind")) return y0_selftest_unwind();
+        int y0_selftest_unwind_misses(void);
+        if (!strcmp(getenv("Y0_SELFTEST"), "unwind-misses")) return y0_selftest_unwind_misses();
         if (getenv("Y0_SHADER_DIR")) return y0_selftest_draw(c, getenv("Y0_SHADER_DIR"));
         return y0_selftest(c);
     }

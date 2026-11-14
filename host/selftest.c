@@ -208,3 +208,72 @@ int y0_selftest_draw(y0_ctx* c, const char* shader_dir) {
     fprintf(stderr, "selftest draw: 150 frames drawn with Yakuza 0 shaders cima_shader_w64_0000/0001\n");
     return 0;
 }
+
+const uint32_t* y0_lookup_function(uint64_t pc);
+uint64_t y0_virtual_unwind(int type, uint64_t base, uint64_t pc, const uint32_t* fe, uint8_t* ctx, uint64_t* hd, uint64_t* frame);
+
+int y0_selftest_unwind(void) {
+    const uint32_t* rf = (const uint32_t*)(y0_main.base + y0_main.pdata_rva);
+    size_t n = y0_main.pdata_size / 12, ok = 0, bad = 0, with_handler = 0;
+    for (size_t i = 0; i < n; i++) {
+        const uint32_t* e = rf + 3 * i;
+        if (!e[0]) continue;
+        const uint32_t* f = y0_lookup_function(y0_main.image_base + e[0]);
+        const uint32_t* g = y0_lookup_function(y0_main.image_base + e[1] - 1);
+        if (f == e && g == e) ok++; else bad++;
+        const uint8_t* ui = y0_main.base + e[2];
+        if (!((ui[0] >> 3) & 4) && ((ui[0] >> 3) & 3)) with_handler++;
+    }
+    static uint8_t stack[1 << 20];
+    uint8_t ctx[0x4d0];
+    int unwound = 0, tested = 0;
+    for (size_t i = 0; i < n && tested < 2000; i++) {
+        const uint32_t* e = rf + 3 * i;
+        const uint8_t* ui = y0_main.base + e[2];
+        if (((ui[0] >> 3) & 4) || (ui[3] & 15)) continue;
+        tested++;
+        memset(ctx, 0, sizeof ctx);
+        for (int k = 0; k < (1 << 17); k++) ((uint64_t*)stack)[k] = 0x1111111100000000ull + k;
+        *(uint64_t*)(ctx + 0x98) = (uint64_t)stack + 1024;
+        uint64_t frame = 0, hd = 0;
+        uint64_t pc = y0_main.image_base + e[0] + ui[1];
+        y0_virtual_unwind(0, y0_main.image_base, pc, e, ctx, &hd, &frame);
+        uint64_t rsp = *(uint64_t*)(ctx + 0x98), rip = *(uint64_t*)(ctx + 0xf8);
+        uint64_t idx = (rsp - 8 - (uint64_t)stack) / 8;
+        if (rsp > (uint64_t)stack + 1024 && rip == 0x1111111100000000ull + idx) unwound++;
+    }
+    fprintf(stderr, "unwind selftest: lookup %zu ok / %zu bad over %zu pdata entries; %zu functions with EH/UH handlers;\n"
+            "  after-prolog virtual unwind recovered the planted return address for %d / %d frame-less functions\n",
+            ok, bad, n, with_handler, unwound, tested);
+    return bad != 0 || unwound != tested;
+}
+
+int y0_selftest_unwind_misses(void) {
+    const uint32_t* rf = (const uint32_t*)(y0_main.base + y0_main.pdata_rva);
+    size_t n = y0_main.pdata_size / 12;
+    static uint8_t stack[1 << 20];
+    uint8_t ctx[0x4d0];
+    int tested = 0, shown = 0;
+    for (size_t i = 0; i < n && tested < 2000; i++) {
+        const uint32_t* e = rf + 3 * i;
+        const uint8_t* ui = y0_main.base + e[2];
+        if (((ui[0] >> 3) & 4) || (ui[3] & 15)) continue;
+        tested++;
+        memset(ctx, 0, sizeof ctx);
+        for (int k = 0; k < (1 << 17); k++) ((uint64_t*)stack)[k] = 0x1111111100000000ull + k;
+        *(uint64_t*)(ctx + 0x98) = (uint64_t)stack + 1024;
+        uint64_t frame = 0, hd = 0, pc = y0_main.image_base + e[0] + ui[1];
+        y0_virtual_unwind(0, y0_main.image_base, pc, e, ctx, &hd, &frame);
+        uint64_t rsp = *(uint64_t*)(ctx + 0x98), rip = *(uint64_t*)(ctx + 0xf8);
+        uint64_t idx = (rsp - 8 - (uint64_t)stack) / 8;
+        if (rsp > (uint64_t)stack + 1024 && rip == 0x1111111100000000ull + idx) continue;
+        if (shown++ < 13) {
+            fprintf(stderr, "miss rva %x prolog %u codes %u bytes@pc:", e[0], ui[1], ui[2]);
+            for (int k = 0; k < 8; k++) fprintf(stderr, " %02x", ((uint8_t*)pc)[k]);
+            fprintf(stderr, "  ops:");
+            for (int k = 0; k < ui[2]; k++) fprintf(stderr, " %04x", ((uint16_t*)(ui + 4))[k]);
+            fprintf(stderr, "\n");
+        }
+    }
+    return 0;
+}
