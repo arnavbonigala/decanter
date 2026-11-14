@@ -3,6 +3,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include "com.h"
 #include <string.h>
+#include <mach/mach_time.h>
 
 void* y0_metal_layer(uint64_t hwnd);
 
@@ -52,12 +53,18 @@ typedef struct res {
     int nsig;
     uint32_t cb_mask, srv_mask, sampler_mask;
     uint64_t id;
+    com_obj* self;
     char* msl;
     char entry[64];
 } res;
 
 static uint64_t next_id = 1;
-static res* R(com_obj* o) { return o ? (res*)o->host : NULL; }
+static res* R(com_obj* o) {
+    if (!o) return NULL;
+    res* r = (res*)o->host;
+    r->self = o;
+    return r;
+}
 
 static MTLPixelFormat mtl_format(uint32_t f, int depth) {
     switch (f) {
@@ -208,17 +215,20 @@ static void blit_upload_to(id<MTLCommandBuffer> cb, res* r, uint32_t sub, const 
     uint32_t w = r->width >> mip, h = r->height >> mip;
     if (!w) w = 1;
     if (!h) h = 1;
+    uint32_t dp = 1;
+    if (r->tex.textureType == MTLTextureType3D) { dp = (uint32_t)r->tex.depth >> mip; if (!dp) dp = 1; }
     MTLOrigin o = MTLOriginMake(0, 0, 0);
-    MTLSize sz = MTLSizeMake(w, h, 1);
-    if (box) { o = MTLOriginMake(box[0], box[1], 0); sz = MTLSizeMake(box[3] - box[0], box[4] - box[1], 1); }
+    MTLSize sz = MTLSizeMake(w, h, dp);
+    if (box) { o = MTLOriginMake(box[0], box[1], dp > 1 ? box[2] : 0); sz = MTLSizeMake(box[3] - box[0], box[4] - box[1], dp > 1 ? box[5] - box[2] : 1); dp = (uint32_t)sz.depth; }
     uint32_t bb = block_bytes(r->format);
     uint32_t rows = bb ? (uint32_t)(sz.height + 3) / 4 : (uint32_t)sz.height;
     if (!pitch) pitch = bb ? (uint32_t)((sz.width + 3) / 4) * bb : (uint32_t)sz.width * pixel_bytes(r->format);
     if (is_depth_format(r->tex.pixelFormat)) return;
-    size_t n = (size_t)pitch * rows;
+    size_t img = (dp > 1 && slice) ? slice : (size_t)pitch * rows;
+    size_t n = img * (dp - 1) + (size_t)pitch * rows;
     id<MTLBuffer> st = [dev newBufferWithBytes:data length:n options:MTLResourceStorageModeShared];
     id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-    [bl copyFromBuffer:st sourceOffset:0 sourceBytesPerRow:pitch sourceBytesPerImage:n sourceSize:sz toTexture:r->tex
+    [bl copyFromBuffer:st sourceOffset:0 sourceBytesPerRow:pitch sourceBytesPerImage:img sourceSize:sz toTexture:r->tex
       destinationSlice:layer destinationLevel:mip destinationOrigin:o];
     [bl endEncoding];
 }
@@ -296,13 +306,32 @@ static const com_class cls_view_rtv = { "RTV", "ID3D11RenderTargetView", view_me
 static const com_class cls_view_dsv = { "DSV", "ID3D11DepthStencilView", view_methods, destroy_res };
 static const com_class cls_view_uav = { "UAV", "ID3D11UnorderedAccessView", view_methods, destroy_res };
 
-M(state_GetDesc) { res* r = R(com_this(c)); memcpy((void*)c->rdx, r->desc, 264); }
+#define STATE_DESC(name, n) \
+    M(name) { res* r = R(com_this(c)); memcpy((void*)c->rdx, r->desc, n); } \
+    static const com_method name##_methods[] = { { "GetDesc", name }, { "GetDevice", child_GetDevice }, { NULL, NULL } }
+STATE_DESC(sampler_GetDesc, 52);
+STATE_DESC(blend_GetDesc, 264);
+STATE_DESC(depth_GetDesc, 52);
+STATE_DESC(raster_GetDesc, 40);
+STATE_DESC(query_GetDesc, 8);
+static uint32_t query_size(uint32_t t) {
+    switch (t) {
+    case 1: case 6: case 8: return 4;
+    case 2: case 3: return 8;
+    case 4: case 7: return 16;
+    case 5: return 88;
+    default: return 0;
+    }
+}
+M(query_GetDataSize) { RET(c, query_size(R(com_this(c))->desc[0])); }
+static const com_method query_methods[] = {
+    { "GetDesc", query_GetDesc }, { "GetDataSize", query_GetDataSize }, { "GetDevice", child_GetDevice }, { NULL, NULL } };
 static const com_method state_methods[] = {
-    { "GetDesc", state_GetDesc }, { "GetDevice", child_GetDevice }, { NULL, NULL } };
-static const com_class cls_sampler = { "Sampler", "ID3D11SamplerState", state_methods, destroy_res };
-static const com_class cls_blend = { "Blend", "ID3D11BlendState", state_methods, destroy_res };
-static const com_class cls_depth = { "DepthStencilState", "ID3D11DepthStencilState", state_methods, destroy_res };
-static const com_class cls_raster = { "Rasterizer", "ID3D11RasterizerState", state_methods, destroy_res };
+    { "GetDevice", child_GetDevice }, { NULL, NULL } };
+static const com_class cls_sampler = { "Sampler", "ID3D11SamplerState", sampler_GetDesc_methods, destroy_res };
+static const com_class cls_blend = { "Blend", "ID3D11BlendState", blend_GetDesc_methods, destroy_res };
+static const com_class cls_depth = { "DepthStencilState", "ID3D11DepthStencilState", depth_GetDesc_methods, destroy_res };
+static const com_class cls_raster = { "Rasterizer", "ID3D11RasterizerState", raster_GetDesc_methods, destroy_res };
 static const com_class cls_vs = { "VS", "ID3D11VertexShader", state_methods, destroy_res };
 static const com_class cls_ps = { "PS", "ID3D11PixelShader", state_methods, destroy_res };
 static const com_class cls_gs = { "GS", "ID3D11GeometryShader", state_methods, destroy_res };
@@ -310,7 +339,7 @@ static const com_class cls_cs = { "CS", "ID3D11ComputeShader", state_methods, de
 static const com_class cls_hs = { "HS", "ID3D11HullShader", state_methods, destroy_res };
 static const com_class cls_ds = { "DS", "ID3D11DomainShader", state_methods, destroy_res };
 static const com_class cls_layout = { "InputLayout", "ID3D11InputLayout", state_methods, destroy_res };
-static const com_class cls_query = { "Query", "ID3D11Query", state_methods, destroy_res };
+static const com_class cls_query = { "Query", "ID3D11Query", query_methods, destroy_res };
 
 static com_obj* make_buffer(const uint32_t* desc, const uint8_t* init) {
     res* r = new_res(K_BUF);
@@ -633,6 +662,7 @@ static struct {
     float blend_factor[4];
     res* depth;
     uint32_t stencil_ref;
+    uint32_t sample_mask;
     res* raster;
     float viewport[6];
     int32_t scissor[4];
@@ -1090,11 +1120,82 @@ M(ctx_VSSetShaderResources) { set_srvs(0, c); }
 M(ctx_PSSetShaderResources) { set_srvs(1, c); }
 M(ctx_VSSetSamplers) { set_samps(0, c); }
 M(ctx_PSSetSamplers) { set_samps(1, c); }
+static void put(uint64_t slot, res* r) {
+    if (!slot) return;
+    com_obj* o = r ? r->self : NULL;
+    addref(o);
+    *(com_obj**)slot = o;
+}
 static void get_list(uint64_t out, uint32_t first, uint32_t n, res** arr, uint32_t max) {
-    (void)arr;
-    for (uint32_t i = 0; i < n && first + i < max; i++) ((uint64_t*)out)[i] = 0;
+    if (!out) return;
+    for (uint32_t i = 0; i < n; i++) put(out + 8 * i, first + i < max ? arr[first + i] : NULL);
 }
 M(ctx_PSGetShaderResources) { get_list(c->r9, (uint32_t)c->rdx, (uint32_t)c->r8, st.srv[1], 32); }
+M(ctx_VSGetShaderResources) { get_list(c->r9, (uint32_t)c->rdx, (uint32_t)c->r8, st.srv[0], 32); }
+M(ctx_VSGetConstantBuffers) { get_list(c->r9, (uint32_t)c->rdx, (uint32_t)c->r8, st.cb[0], 16); }
+M(ctx_PSGetConstantBuffers) { get_list(c->r9, (uint32_t)c->rdx, (uint32_t)c->r8, st.cb[1], 16); }
+M(ctx_VSGetSamplers) { get_list(c->r9, (uint32_t)c->rdx, (uint32_t)c->r8, st.samp[0], 16); }
+M(ctx_PSGetSamplers) { get_list(c->r9, (uint32_t)c->rdx, (uint32_t)c->r8, st.samp[1], 16); }
+static void get_shader(y0_ctx* c, res* sh) {
+    put(c->rdx, sh);
+    if (c->r9) *(uint32_t*)c->r9 = 0;
+}
+M(ctx_VSGetShader) { get_shader(c, st.vs); }
+M(ctx_PSGetShader) { get_shader(c, st.ps); }
+M(ctx_IAGetInputLayout) { put(c->rdx, st.layout); }
+M(ctx_IAGetVertexBuffers) {
+    uint32_t first = (uint32_t)c->rdx, n = (uint32_t)c->r8;
+    uint64_t bufs = c->r9;
+    uint32_t* strides = (uint32_t*)ARG(c, 4);
+    uint32_t* offs = (uint32_t*)ARG(c, 5);
+    for (uint32_t i = 0; i < n; i++) {
+        int ok = first + i < 16;
+        if (bufs) put(bufs + 8 * i, ok ? st.vb[first + i].buf : NULL);
+        if (strides) strides[i] = ok ? st.vb[first + i].stride : 0;
+        if (offs) offs[i] = ok ? st.vb[first + i].offset : 0;
+    }
+}
+M(ctx_IAGetIndexBuffer) {
+    put(c->rdx, st.ib);
+    if (c->r8) *(uint32_t*)c->r8 = st.ib ? st.ib_format : 0;
+    if (c->r9) *(uint32_t*)c->r9 = st.ib ? st.ib_offset : 0;
+}
+M(ctx_IAGetPrimitiveTopology) { if (c->rdx) *(uint32_t*)c->rdx = st.topology; }
+M(ctx_OMGetRenderTargets) {
+    uint32_t n = (uint32_t)c->rdx;
+    for (uint32_t i = 0; i < n && c->r8; i++) put(c->r8 + 8 * i, i < 8 ? st.rtv[i] : NULL);
+    put(c->r9, st.dsv);
+}
+M(ctx_OMGetBlendState) {
+    put(c->rdx, st.blend);
+    if (c->r8) memcpy((void*)c->r8, st.blend_factor, 16);
+    if (c->r9) *(uint32_t*)c->r9 = st.sample_mask;
+}
+M(ctx_OMGetDepthStencilState) {
+    put(c->rdx, st.depth);
+    if (c->r8) *(uint32_t*)c->r8 = st.stencil_ref;
+}
+M(ctx_RSGetState) { put(c->rdx, st.raster); }
+M(ctx_RSGetViewports) {
+    uint32_t* n = (uint32_t*)c->rdx;
+    if (!n) return;
+    if (c->r8) {
+        uint32_t k = *n < 1 ? *n : 1;
+        memcpy((void*)c->r8, st.viewport, 24 * k);
+        if (*n > 1) memset((uint8_t*)c->r8 + 24, 0, 24 * (*n - 1));
+    }
+    *n = 1;
+}
+M(ctx_RSGetScissorRects) {
+    uint32_t* n = (uint32_t*)c->rdx;
+    if (!n) return;
+    if (c->r8) {
+        uint32_t k = *n < 1 ? *n : 1;
+        memcpy((void*)c->r8, st.scissor, 16 * k);
+        if (*n > 1) memset((uint8_t*)c->r8 + 16, 0, 16 * (*n - 1));
+    }
+    *n = 1;
+}
 M(ctx_OMSetRenderTargets) {
     uint32_t n = (uint32_t)c->rdx;
     uint64_t* r = (uint64_t*)c->r8;
@@ -1106,6 +1207,7 @@ M(ctx_OMSetBlendState) {
     st.blend = R((com_obj*)c->rdx);
     const float* f = (const float*)c->r8;
     for (int i = 0; i < 4; i++) st.blend_factor[i] = f ? f[i] : 1.0f;
+    st.sample_mask = (uint32_t)c->r9;
 }
 M(ctx_OMSetDepthStencilState) { st.depth = R((com_obj*)c->rdx); st.stencil_ref = (uint32_t)c->r8; }
 M(ctx_RSSetState) { st.raster = R((com_obj*)c->rdx); }
@@ -1128,18 +1230,18 @@ M(ctx_ClearDepthStencilView) {
 static int mtl_is_depth(MTLPixelFormat f) {
     return f == MTLPixelFormatDepth32Float || f == MTLPixelFormatDepth16Unorm || f == MTLPixelFormatDepth32Float_Stencil8 || f == MTLPixelFormatStencil8;
 }
-static void readback(res* r, uint32_t sub, uint32_t mip, uint32_t w, uint32_t h, uint32_t pitch, uint32_t rows) {
+static void readback(res* r, uint32_t sub, uint32_t mip, uint32_t w, uint32_t h, uint32_t dp, uint32_t pitch, uint32_t rows) {
     end_enc();
     if (cmd) { [cmd commit]; cmd = nil; }
-    id<MTLBuffer> tmp = [dev newBufferWithLength:(NSUInteger)pitch * rows options:MTLResourceStorageModeShared];
+    id<MTLBuffer> tmp = [dev newBufferWithLength:(NSUInteger)pitch * rows * dp options:MTLResourceStorageModeShared];
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-    [bl copyFromTexture:r->tex sourceSlice:sub / r->mips sourceLevel:mip sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
+    [bl copyFromTexture:r->tex sourceSlice:sub / r->mips sourceLevel:mip sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, dp)
                toBuffer:tmp destinationOffset:0 destinationBytesPerRow:pitch destinationBytesPerImage:(NSUInteger)pitch * rows];
     [bl endEncoding];
     [cb commit];
     [cb waitUntilCompleted];
-    memcpy(r->staging, [tmp contents], (size_t)pitch * rows);
+    memcpy(r->staging, [tmp contents], (size_t)pitch * rows * dp);
     n_readback++;
 }
 M(ctx_Map) {
@@ -1162,11 +1264,13 @@ M(ctx_Map) {
         uint32_t bb = block_bytes(r->format);
         uint32_t pitch = bb ? ((w + 3) / 4) * bb : w * pixel_bytes(r->format);
         uint32_t rows = bb ? (h + 3) / 4 : h;
+        uint32_t dp = 1;
+        if (r->tex.textureType == MTLTextureType3D) { dp = (uint32_t)r->tex.depth >> mip; if (!dp) dp = 1; }
         free(r->staging);
-        r->staging = calloc(1, (size_t)pitch * rows + 64);
+        r->staging = calloc(1, (size_t)pitch * rows * dp + 64);
         r->staging_sub = sub;
         r->staging_type = type;
-        if ((type == 1 || type == 3) && !mtl_is_depth(r->tex.pixelFormat)) readback(r, sub, mip, w, h, pitch, rows);
+        if ((type == 1 || type == 3) && !mtl_is_depth(r->tex.pixelFormat)) readback(r, sub, mip, w, h, dp, pitch, rows);
         memcpy(m, &r->staging, 8);
         uint32_t depth = pitch * rows;
         memcpy(m + 8, &pitch, 4);
@@ -1210,11 +1314,20 @@ M(ctx_CopyResource) {
 }
 M(ctx_CopySubresourceRegion) {
     res* d = R((com_obj*)c->rdx);
-    res* s = R((com_obj*)ARG(c, 5));
+    res* s = R((com_obj*)ARG(c, 6));
     n_copy++;
+    if (d && s && d->buf && s->buf) {
+        const uint32_t* bx = (const uint32_t*)ARG(c, 8);
+        uint32_t dx = (uint32_t)c->r9, so = bx ? bx[0] : 0, len = bx ? bx[3] - bx[0] : s->bytes;
+        if (so > s->bytes || dx > d->bytes) return;
+        if (len > s->bytes - so) len = s->bytes - so;
+        if (len > d->bytes - dx) len = d->bytes - dx;
+        memmove((uint8_t*)[d->buf contents] + dx, (uint8_t*)[s->buf contents] + so, len);
+        return;
+    }
     if (!d || !s || !d->tex || !s->tex || d->tex.pixelFormat != s->tex.pixelFormat) { n_copy_skip++; return; }
-    uint32_t dsub = (uint32_t)c->r8, ssub = (uint32_t)ARG(c, 6);
-    const uint32_t* box = (const uint32_t*)ARG(c, 7);
+    uint32_t dsub = (uint32_t)c->r8, ssub = (uint32_t)ARG(c, 7);
+    const uint32_t* box = (const uint32_t*)ARG(c, 8);
     uint32_t smip = ssub % s->mips, sl = ssub / s->mips, dmip = dsub % d->mips, dl = dsub / d->mips;
     uint32_t w = (uint32_t)s->tex.width >> smip, h = (uint32_t)s->tex.height >> smip;
     MTLOrigin so = MTLOriginMake(0, 0, 0);
@@ -1251,9 +1364,22 @@ M(ctx_GenerateMips) {
 }
 M(ctx_GetDevice) { child_GetDevice(c); }
 M(ctx_GetData) {
-    if (c->r8 && (uint32_t)c->r9) {
-        memset((void*)c->r8, 0, (uint32_t)c->r9);
-        if ((uint32_t)c->r9 >= 4) *(uint32_t*)c->r8 = 1;
+    res* q = R((com_obj*)c->rdx);
+    uint32_t sz = q ? query_size(q->desc[0]) : 0, n = (uint32_t)c->r9;
+    if (c->r8 && n && sz) {
+        uint8_t tmp[88] = { 0 };
+        switch (q->desc[0]) {
+        case 1: case 6: case 8: *(uint32_t*)tmp = 1; break;
+        case 2: *(uint64_t*)tmp = 1; break;
+        case 3: {
+            static mach_timebase_info_data_t tb;
+            if (!tb.denom) mach_timebase_info(&tb);
+            *(uint64_t*)tmp = mach_absolute_time() * tb.numer / tb.denom;
+            break;
+        }
+        case 4: *(uint64_t*)tmp = 1000000000ull; break;
+        }
+        memcpy((void*)c->r8, tmp, n < sz ? n : sz);
     }
     RET(c, HR_OK);
 }
@@ -1287,7 +1413,15 @@ static const com_method ctx_methods[] = {
     { "RSSetViewports", ctx_RSSetViewports }, { "RSSetScissorRects", ctx_RSSetScissorRects }, { "SetPredication", ctx_Ignore },
     { "Dispatch", ctx_Dispatch }, { "CopyResource", ctx_CopyResource }, { "CopySubresourceRegion", ctx_CopySubresourceRegion },
     { "ResolveSubresource", ctx_ResolveSubresource }, { "GenerateMips", ctx_GenerateMips },
-    { "PSGetShaderResources", ctx_PSGetShaderResources }, { NULL, NULL } };
+    { "PSGetShaderResources", ctx_PSGetShaderResources }, { "VSGetShaderResources", ctx_VSGetShaderResources },
+    { "VSGetConstantBuffers", ctx_VSGetConstantBuffers }, { "PSGetConstantBuffers", ctx_PSGetConstantBuffers },
+    { "VSGetSamplers", ctx_VSGetSamplers }, { "PSGetSamplers", ctx_PSGetSamplers },
+    { "VSGetShader", ctx_VSGetShader }, { "PSGetShader", ctx_PSGetShader }, { "IAGetInputLayout", ctx_IAGetInputLayout },
+    { "IAGetVertexBuffers", ctx_IAGetVertexBuffers }, { "IAGetIndexBuffer", ctx_IAGetIndexBuffer },
+    { "IAGetPrimitiveTopology", ctx_IAGetPrimitiveTopology }, { "OMGetRenderTargets", ctx_OMGetRenderTargets },
+    { "OMGetBlendState", ctx_OMGetBlendState }, { "OMGetDepthStencilState", ctx_OMGetDepthStencilState },
+    { "RSGetState", ctx_RSGetState }, { "RSGetViewports", ctx_RSGetViewports }, { "RSGetScissorRects", ctx_RSGetScissorRects },
+    { "ClearUnorderedAccessViewUint", ctx_Ignore }, { "ClearUnorderedAccessViewFloat", ctx_Ignore }, { NULL, NULL } };
 static const com_class cls_ctx = { "Context", "ID3D11DeviceContext", ctx_methods, NULL };
 
 typedef struct dcmd {
