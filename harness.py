@@ -18,7 +18,7 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
 INC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "include")
 
 IMAGE_BASE = 0x140000000
-SCRATCH_VA = 0x200000000
+SCRATCH_VA = 0x23c5a0000
 SCRATCH_SZ = 0x10000
 STACK_VA = 0x240000000
 STACK_SZ = 0x40000

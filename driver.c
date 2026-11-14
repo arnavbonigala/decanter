@@ -11,7 +11,7 @@
 #include <CommonCrypto/CommonDigest.h>
 
 #define IMAGE_BASE 0x140000000ULL
-#define SCRATCH_VA 0x200000000ULL
+#define SCRATCH_VA 0x23c5a0000ULL
 #define SCRATCH_SZ 0x10000
 #define STACK_VA 0x240000000ULL
 #define STACK_SZ 0x40000
