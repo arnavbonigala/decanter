@@ -460,7 +460,7 @@ class Lifter:
         if m in ("push",):
             sz = self.opsz(ops[0])
             sz = 8
-            emit(f"c->rsp-=8;Y0_ST(uint64_t,c->rsp,{self.rd(ops[0], insn, 8)});")
+            emit(f"{{uint64_t _pv={self.rd(ops[0], insn, 8)};c->rsp-=8;Y0_ST(uint64_t,c->rsp,_pv);}}")
             return out
         if m in ("pop",):
             emit(f"{{uint64_t _v=Y0_LD(uint64_t,c->rsp);c->rsp+=8;")

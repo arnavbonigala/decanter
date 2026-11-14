@@ -300,17 +300,18 @@ class FnLifter:
                 if m == "call":
                     op = i.operands[0]
                     ret = i.address + i.size
-                    lines.append(f"c->rsp-=8;Y0_ST(uint64_t,c->rsp,0x{ret:x}ULL);")
+                    push = f"c->rsp-=8;Y0_ST(uint64_t,c->rsp,0x{ret:x}ULL);"
+                    chk = f"Y0_RETCHECK(c,_rs,0x{ret:x}ULL);"
                     if op.type == X.X86_OP_IMM:
                         trva = op.imm - base
                         if known_starts is None or trva in known_starts:
-                            lines.append(f"f_{trva:x}(c);")
+                            callx = f"f_{trva:x}(c);"
                         else:
-                            lines.append(f"y0_dispatch(c,0x{op.imm:x}ULL);")
-                    elif op.type == X.X86_OP_REG:
-                        lines.append(f"y0_dispatch(c,{self.lift.rd_reg(op.reg)});")
+                            callx = f"y0_dispatch(c,0x{op.imm:x}ULL);"
+                        lines.append(f"{{uint64_t _rs;{push}_rs=c->rsp;{callx}{chk}}}")
                     else:
-                        lines.append(f"y0_dispatch(c,Y0_LD(uint64_t,{self.lift.addr(op, i)}));")
+                        tgt = self.lift.rd_reg(op.reg) if op.type == X.X86_OP_REG else f"Y0_LD(uint64_t,{self.lift.addr(op, i)})"
+                        lines.append(f"{{uint64_t _ct={tgt};uint64_t _rs;{push}_rs=c->rsp;y0_dispatch(c,_ct);{chk}}}")
                     continue
                 base_m, rep = self.str_op(i)
                 is_xmm = any(o.type == X.X86_OP_REG and "xmm" in i.reg_name(o.reg) for o in i.operands)
