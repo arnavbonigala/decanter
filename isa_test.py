@@ -61,6 +61,12 @@ def snippets(target_va):
             s.append(f"{op} {a}, {b}")
             s.append(f"{op} {a}, 13")
             s.append(f"{op} {PTR[sz]} ptr [rcx+56], 5")
+    for op in ("bt", "bts", "btr", "btc"):
+        for sz, r in ((2, "si"), (4, "esi"), (8, "rsi")):
+            pre = f"and esi, 0x3ff\nsub {r}, 0x200\n"
+            s.append(pre + f"{op} {PTR[sz]} ptr [rcx+0x100], {r}")
+            if op != "bt":
+                s.append(pre + f"lock {op} {PTR[sz]} ptr [rcx+0x100], {r}")
     for op in ("bsf", "bsr", "popcnt", "tzcnt", "lzcnt"):
         for sz in (2, 4, 8):
             s.append(f"{op} {SZ_REGS[sz][0]}, {SZ_REGS[sz][1]}")
