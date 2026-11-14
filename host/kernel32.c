@@ -418,6 +418,7 @@ static void* thread_main(void* arg) {
     size_t ssz = 8 << 20;
     uint8_t* stack = mmap(NULL, ssz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     y0_ctx* c = calloc(1, sizeof *c);
+    y0_tls_ctx = c;
     c->mxcsr = 0x1f80;
     c->gs_base = y0_new_teb((uint64_t)stack + ssz, (uint64_t)stack);
     y0_thread_tls_init(c->gs_base);
@@ -625,7 +626,7 @@ static uint32_t file_attrs(const char* upath) {
 }
 static void h_GetFileAttributesA(y0_ctx* c) { RET(c, file_attrs((const char*)c->rcx)); }
 uint32_t y0_file_attrs_w(const uint16_t* w) { char b[1024]; w2u(w, b, sizeof b); return file_attrs(b); }
-static void h_GetFileAttributesW(y0_ctx* c) { char b[1024]; w2u((const uint16_t*)c->rcx, b, sizeof b); RET(c, file_attrs(b)); }
+static void h_GetFileAttributesW(y0_ctx* c) { char b[1024]; w2u((const uint16_t*)c->rcx, b, sizeof b); uint32_t a = file_attrs(b); y0_log("GetFileAttributes %s -> %x", b, a); RET(c, a); }
 
 static void do_mkdir(const char* u, y0_ctx* c) {
     char p[1024];
@@ -997,12 +998,13 @@ void y0_k32_init(const char* root, const char* exe_win_path) {
     char d[1200];
     snprintf(user_root, sizeof user_root, "%s/Library/Application Support/Yakuza0", home ? home : "/tmp");
     mkdir(user_root, 0755);
-    snprintf(d, sizeof d, "%s/home", user_root);
-    mkdir(d, 0755);
-    snprintf(d, sizeof d, "%s/home/Documents", user_root);
-    mkdir(d, 0755);
-    snprintf(d, sizeof d, "%s/home/AppData", user_root);
-    mkdir(d, 0755);
+    static const char* const profile[] = { "home", "home/Documents", "home/AppData", "home/AppData/Local", "home/AppData/LocalLow",
+                                           "home/AppData/Roaming", "home/Saved Games", "home/Desktop", "home/Music", "home/Pictures",
+                                           "home/Videos", "home/Downloads", "home/AppData/Local/Temp" };
+    for (size_t i = 0; i < sizeof profile / sizeof *profile; i++) {
+        snprintf(d, sizeof d, "%s/%s", user_root, profile[i]);
+        mkdir(d, 0755);
+    }
     snprintf(d, sizeof d, "%s/c", user_root);
     mkdir(d, 0755);
     snprintf(exe_path, sizeof exe_path, "%s", exe_win_path);
