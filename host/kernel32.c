@@ -527,6 +527,9 @@ static void h_ReadFile(y0_ctx* c) {
     uint64_t ov = ARG(c, 4);
     if (fd < 0) { last_error = 6; RET(c, 0); return; }
     size_t want = (uint32_t)c->r8, done = 0;
+    static int rlog = -1;
+    if (rlog < 0) rlog = getenv("Y0_READS") != NULL;
+    if (rlog) fprintf(stderr, "[y0 read] t=%.1f h=%llx n=%zu ov=%d off=%llx\n", (double)clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1e9, (unsigned long long)c->rcx, want, ov != 0, ov ? (unsigned long long)(*(uint32_t*)(ov + 16) | (uint64_t)*(uint32_t*)(ov + 20) << 32) : 0ULL);
     if (ov) {
         off_t off = (off_t)(*(uint32_t*)(ov + 16) | (uint64_t)*(uint32_t*)(ov + 20) << 32);
         while (done < want) {
