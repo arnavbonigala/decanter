@@ -13,7 +13,7 @@ bytes are reproduced here.
 | Image base | 0x140000000 (maps at preferred base on arm64, verified) |
 | Entry RVA | 0xba90dc |
 | Subsystem | Windows GUI (2) |
-| Linker/compiler | MSVC 2017-era (UCRT static) |
+| Linker/compiler | MSVC linker 11.0 = Visual Studio 2012 toolset, CRT statically linked |
 | Timestamp | 2023-05-31 |
 | DllCharacteristics | 0x8120 = DYNAMIC_BASE (ASLR) + NX + HIGH_ENTROPY_VA |
 | Version | 1.0.0.15, "Yakuza 0 for GOG", (C) SEGA 2023 |
@@ -48,7 +48,7 @@ absent. Section entropy normal (.text 6.45). Clean, unpacked, DRM-free binary.
   the Steamworks client (SteamClient017/SteamFriends015/... in strings).
 - Arcade: LibTGSA.dll (ArcadeTestDLL_*) - in-game SEGA arcade minigames.
 
-Most CRT lives inside the binary (static UCRT); only OS primitives imported.
+Most CRT lives inside the binary (the VS2012 CRT, statically linked); only OS primitives imported.
 Import call sites are dominated by sync: EnterCriticalSection 189 /
 LeaveCriticalSection 198, WaitForSingleObject 24, QueryPerformanceCounter 22.
 
@@ -144,63 +144,182 @@ y0_dispatch(c, target_va) - a VA->fn-ptr table built from the full function
 list; an unknown target is a hard abort, never a silent wrong jump. The
 45k+9k table must be exhaustive.
 
-## 11. Recompiler prototype
+## 11. Recompiler (state at end of the overnight run)
 
-Model: y0_ctx register file (16 GPRs, rflags, 16x128-bit XMM, MXCSR, gs/fs base,
-x87 area) + identity flat memory (guest ptr == host ptr, image at 0x140000000).
-Each function -> `void f_<rva>(y0_ctx*)`. Flags computed eagerly
-(CF/PF/AF/ZF/SF/OF/DF) with exact carry/overflow. FP helpers reproduce x86 SSE
-NaN propagation (SNaN>QNaN, dest>src) and integer-indefinite cvt results.
-Loads/stores are memcpy-based (alignment-safe), optional TSO atomic mode.
+Model: a `y0_ctx` register file (16 GPRs, rflags plus an undefined-flags mask,
+16 x 128-bit XMM, MXCSR, gs/fs base, x87 area) and identity flat memory (guest
+pointer equals host pointer, image mapped at 0x140000000). Each function lifts
+to `void f_<rva>(y0_ctx*)` with the Windows x64 convention on the guest state.
+Flags are computed eagerly with exact carry/overflow; flags the SDM leaves
+undefined are recorded in `c->fundef`. FP helpers reproduce x86 SSE NaN
+propagation (SNaN before QNaN, first operand before second, negative default
+NaN) and the integer-indefinite result of out-of-range conversions. Locked
+read-modify-write instructions run the ordinary lifted body on a local copy of
+the memory operand and commit it with a compare-exchange loop on the real
+address, so flags and register effects reuse the verified non-atomic
+semantics. Functions with exception handlers get a setjmp resume point whose
+switch covers every instruction address, for the host's SEH/C++ EH dispatcher.
 
-Coverage over all 45,152 .pdata functions:
-- **40,094 / 45,152 (88.8%) lift with zero unsupported instructions.**
-- Instruction-level coverage: **70.4%** (a large fn that hits one unsupported op
-  counts as not-fully-lifted though most of its body lifts).
-- 398 functions fail full decode (embedded data in range).
-- Leaf fns (no calls/imports): 2,286; 865 lift fully = differential seed set.
+Coverage over all 45,152 .pdata functions (`coverage.py`):
 
-Top unsupported classes (work queue to raise coverage): insertps, cmpps/cmpss
-compare family, blendps/blendvps, extractps, packed shifts pslld/psrld/psllq,
-roundps, pinsrd, integer-SIMD (pcmpgtd/pcmpeqd/paddd/psubd/pmaddwd/pavgb/pack*/
-punpck*), bsf/bsr, cvtpd2ps/cvtps2pd, pcmpistri. Almost all are small mechanical
-additions to lift.py.
+| | start of night | end of night |
+|---|---|---|
+| functions lifting with no unsupported instruction | 40,094 (88.8%) | 44,859 (99.35%) |
+| instruction coverage | 70.4% | 96.5% |
+| lifter exceptions / decode errors | 398 decode errors | 0 / 0 |
 
-emit.py writes the full corpus (all .pdata functions + discovered non-.pdata
-call targets) to out/lifted/ as ~500-function C shards. Functions with an
-unsupported instruction are still emitted, with that instruction replaced by
-y0_trap(c, va, mnemonic) so the program links and only traps if that path runs.
-Dispatch table: out/lifted/funcs_table.c (y0_funcs[] sorted by rva, y0_nfuncs).
+Of the 293 functions that still contain an unsupported instruction, only 36
+have one that is reachable by direct control flow from the entry. Those are
+`int3` and `int 0x29` after no-return calls (trapping matches the original,
+which would terminate) and 8 `pcmpistri` (SSE4.2; the host reports no SSE4.2
+in CPUID, so the game takes its SSE2 string paths). Everything else is
+linear-sweep decoding of jump tables and literal pools inside function ranges
+(`in`, `out`, `outsb`, `hlt`, `retf`, `iretd`, scattered x87 such as `fbld`,
+`fbstp`, `ficom`). Real x87 code is effectively absent. Blocks reachable only
+through switch tables are not counted by this reachability analysis.
 
-## 12. Differential verification (harness.py)
+`emit.py` writes the whole program to `out/lifted/` as sharded C plus the
+`y0_funcs[]` dispatch table. The latest corpus (host track) holds 65,834
+functions: 45,152 from .pdata and 20,682 synthetic ones discovered by call
+targets, relocated code pointers (11,332) and rip-relative `lea` targets.
+Integration status reported by the host track: the native ARM64 binary links,
+runs the MSVC CRT startup, executes all 10,558 C++ static initializers and
+enters WinMain.
 
-For a chosen function, generate random register + XMM + pointer-memory inputs,
-run the SAME inputs in (a) Unicorn as reference x86-64 and (b) the
-clang-compiled ARM64 lifted C (in a forked child for crash isolation), then
-compare all 16 GPRs, modeled flags, all 16 XMM, and touched scratch memory
-byte-for-byte. Results in out/harness_results.json. See the agent summary /
-RESULTS section for the large-run numbers.
+## 12. Differential verification
 
-## 13. Honest effort estimate for a full 1:1 native port
+Reference executor: Unicorn 2.1.4 (QEMU TCG). Each test generates one input
+state (all GPRs, flags, all XMM, a 16 KB scratch region), runs it through
+Unicorn and through the clang-compiled ARM64 lifted C in a forked child with a
+2 s watchdog, and compares all 16 GPRs, the modeled flags (minus flags the
+instruction leaves undefined), all 16 XMM registers and the scratch memory
+byte for byte. Inputs are pointer-rich (registers and memory slots point back
+into scratch), with curated FP edge values (zeros, infinities, SNaN/QNaN,
+denormals, integer-conversion boundaries) mixed with random bits. Each outcome
+lands in exactly one category:
 
-The prototype proves the core idea: leaf math/SIMD/string functions lift and
-pass thousands of random differential tests bit-for-bit. A complete 1:1 port is
-a large multi-engineer-month (realistically year-plus) effort. Hard parts by
-risk:
+- `bit_exact`: both completed, every compared byte equal.
+- `hard_fail`: a real mismatch, or the lifted code faulted where Unicorn did not.
+- `nan_payload_only`: every difference is between two NaNs.
+- `both_faulted`: both sides faulted (random pointers). These carry no signal and are not counted as passes.
+- `ref_fault_lifted_ok`: Unicorn faulted, lifted completed (a wild read that lands in host memory, or Unicorn's 200k-instruction cap on a long loop). Inconclusive.
 
-1. C++ EH / SEH (~7.1k handler frames) - table-driven unwinder preserving
-   destructor order. Highest risk.
-2. CRI middleware (audio/video/CPK VFS) - proprietary x86-64, own threads, heavy
-   SIMD; must be recompiled too. Doubles the surface to get right.
-3. Indirect dispatch completeness (~26k sites, 45k+ fns) + jump-table recovery,
-   or the game aborts at runtime.
-4. Threading memory model: TSO-preserving loads/stores + true atomic RMW.
-5. FP exactness at scale: MXCSR (rounding + FTZ/DAZ), denormals, SSE ops with no
-   clean NEON mapping (rsqrtps/rcpps approximation is x86-implementation-defined;
-   a true 1:1 port emulates the x86 tables, not NEON).
-6. Remaining ISA coverage (~11% of fns) - easiest, mostly packed-SSE integer.
-7. OS/Win32 + D3D11 + Steam/Galaxy + XInput/DInput shims (the host track).
+A determinism guard re-runs 20 inputs per function on a fresh Unicorn
+instance; it reported 0 nondeterminism in every final run.
 
-Bottom line: the recompile-and-differential-verify approach is sound and scales;
-EH fidelity and CRI are the two items most likely to threaten the "zero new
-bugs" guarantee.
+### 12a. Instruction-level suite (`isa_test.py`)
+
+About 1,180 single-instruction snippets, assembled with clang
+(`-target x86_64-apple-macos11`), lifted, and tested with 100 to 400 inputs
+each: every ALU, shift, rotate (including through-carry), multiply and divide
+form at 8/16/32/64 bits, flag consumers, string operations with every rep
+prefix and DF, bit-string `bt*` with signed register offsets, all lock RMW
+forms, `xadd`, `cmpxchg` success and failure paths, `lahf`/`sahf`/`pushfq`/
+`popfq`, and the SSE/SSE2/SSSE3/SSE4.1 operations the game uses, including all
+`cmpps` predicates, shuffles, packs, saturating arithmetic, rounding and
+conversions. Indirect `jmp`/`call` through registers and memory, and synthetic
+functions whose entry is not their lowest address, are covered too.
+
+Final result: **0 instructions with hard failures.** Known reference issues,
+reported separately rather than hidden:
+
+| case | finding |
+|---|---|
+| `lock neg` (all widths) | Unicorn bug: different flags for LOCK NEG than for NEG on the same value (NEG 0x01 = 0xFF must set SF; locked NEG clears it) |
+| `popfq` | Unicorn runs at CPL0 and lets POPF change IOPL; user mode cannot. The lifter implements CPL3 |
+| 32-bit `cmpxchg [mem]` success | Unicorn writes EAX anyway (zero-extending RAX); the SDM pseudocode writes the accumulator only on failure. The lifter follows the SDM. Unverified on silicon |
+| 4 packed FP snippets | NaN-payload-only differences on NaN-NaN inputs |
+
+### 12b. Function-level campaigns (`harness.py`)
+
+| campaign | functions | tests | bit_exact | hard_fail | both_faulted | nan only |
+|---|---|---|---|---|---|---|
+| leaf functions (400 random, 37,586 instructions) | 400 | 80,000 | 53,698 | **0** | 25,851 | 117 |
+| call closures (`Y0_CLOSURE=1`: 200 random non-leaf roots plus their transitive callees, 67,402 instructions) | 200 | 40,000 | 15,784 | **0** | 23,982 | 28 |
+
+377 of the 400 leaf functions and 163 of the 200 closure roots produced at
+least one bit-exact comparison; the rest only ever faulted on random inputs,
+so they are effectively untested.
+
+### 12c. Bugs the method found tonight
+
+All of these produced wrong results without any error. Each was fixed and has a
+regression case.
+
+| bug | found by |
+|---|---|
+| SSE `movsd xmm, [mem]` routed to the string `movsd` lifter (wild writes) | function harness |
+| NaN propagation priority (SNaN must win over QNaN) | function harness |
+| tail jumps pushed a fake return address, shifting the callee frame by 8 | code review during emit |
+| `imul`/`mul` never set CF/OF; shift OF; rotate CF/OF; 8/16-bit rotate count masking | function harness |
+| `idiv r16/r32` dividend not sign-extended; quotient overflow was C undefined behavior instead of #DE | review while fixing the above |
+| every `rep movs/stos/lods` emitted an empty loop (3,008 sites, memset/memcpy doing nothing) | review of the string routing change |
+| `adc`/`sbb` used the carry after the flags update (off by one, all widths) | ISA suite |
+| flag-helper temporaries shadowed caller names (`uint64_t _a=(_a)`), garbage `cmpxchg` flags | ISA suite |
+| 32-bit shift/rotate with zero count and `bsf`/`bsr` with zero source must zero-extend the register | ISA suite |
+| `cmpxchg r32` failure must write the destination back | ISA suite |
+| `popfq` let user code set VM/VIF/VIP | ISA suite |
+| bit-string addressing for `bt*` with a memory base and register offset | function harness |
+| functions silently fell off the end when decoding stopped before a terminator | review of synthetic discovery |
+| a callee overwriting its own return address was ignored by the lifted `ret` | function harness (`FETCH_UNMAPPED` category); every call site now checks the slot and traps |
+
+The native integration runs found three more that the harness could not see
+because it had no case for them: `jmp [mem]` dispatching to the operand
+address instead of the loaded pointer, string operations with explicit
+operands trapping, and synthetic functions whose entry was not their lowest
+address. The harness also had its own bugs, fixed along the way: state leaked
+between functions through a shared Unicorn instance, both-faulted cases were
+counted as passes, the scratch tail was not reset between tests, a callee
+filter excluded nearly every function, and a function with an
+input-dependent infinite loop hung the harness.
+
+### 12d. What this does not prove
+
+- The reference is QEMU, not silicon. Where QEMU and the SDM disagree, the
+  lifter follows the SDM and the case is listed above as unverified.
+- Coverage is by random input. Branch or path coverage is not measured, and
+  about a third of all tests faulted on both sides and carry no signal.
+- Writes to game globals (`.data`) are not compared; only registers and the
+  16 KB scratch region are. Stack memory below the frame is not compared.
+- Single-threaded only. The locked-RMW code and the `Y0_TSO` mode have not been
+  tested under concurrency.
+- MXCSR stays at the default in every test. The game sets FTZ (bit 15) with and
+  without DAZ (bit 6) independently (`f_26bb0` sets FTZ only); ARM FPCR.FZ
+  flushes inputs and outputs together, so FTZ-without-DAZ is not reproducible
+  with FPCR alone. Exact behavior needs software FTZ/DAZ in the `y0rt.h`
+  helpers, and a campaign under MXCSR variants.
+- `rsqrtps`/`rcpps` compute exact results, as Unicorn does. Real x86 hardware
+  returns implementation-specific approximations (and Intel and AMD differ), so
+  these pass the suite while still differing from a real CPU.
+- Misaligned locked operations that cross a 16-byte boundary fault on ARM64
+  (FEAT_LSE2 covers misalignment only within 16 bytes); x86 allows them.
+- Functions with exception handlers are excluded from the closure campaign;
+  C++ EH and SEH paths are not differentially tested yet.
+
+## 13. Effort estimate for a full 1:1 native port
+
+The recompiler core is much further along than this report's first draft
+estimated. Instruction coverage of reachable code is essentially complete, the
+differential method is automated at instruction and function level, and the
+host track already runs the game's startup natively up to WinMain. The work
+that remains, in order of risk to the "no new bugs" requirement:
+
+1. Exception handling fidelity across about 7,100 handler frames. The host
+   implements two-phase dispatch over the original xdata; it needs its own
+   differential campaign (throw sites, destructor order, `_JumpToContinuation`).
+2. Floating point at scale: software FTZ/DAZ matching MXCSR, MXCSR-variant test
+   campaigns, and x86-exact `rsqrtps`/`rcpps` tables for whichever CPU is the
+   reference.
+3. Concurrency: x86 TSO semantics (`Y0_TSO`, acquire/release on every guest
+   access) and stress tests of the locked operations under real threads.
+4. Raising the signal of the differential tests: input synthesis guided by
+   which pointers a function dereferences, branch coverage measurement, and
+   comparison of global memory writes.
+5. CRI middleware and the remaining OS/D3D11/XAudio2/input surface (host track).
+6. Performance: eager flags, memcpy-based memory access and per-call return
+   checks are correct but slow; optimization must happen under the same
+   differential gate.
+
+Realistic total: several more months of focused work before the native build
+could plausibly be shown free of new bugs across normal gameplay. Items 1 to 3
+are where a "zero new bugs" guarantee is most at risk.
