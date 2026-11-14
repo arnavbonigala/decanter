@@ -81,3 +81,15 @@ void y0_thunk_dump_missing(FILE* f) {
     for (int i = 0; i < nslots; i++)
         if (!slots[i].fn) fprintf(f, "%s!%s\n", slots[i].dll, slots[i].name);
 }
+
+uint64_t y0_thunk_new(const char* dll, const char* name, y0_hostfn fn) {
+    pthread_mutex_lock(&lk);
+    if (nslots >= Y0_THUNK_MAX) y0_fatal("thunk table full");
+    slot* s = &slots[nslots];
+    snprintf(s->dll, sizeof s->dll, "%s", dll);
+    snprintf(s->name, sizeof s->name, "%s", name);
+    s->fn = fn;
+    uint64_t va = Y0_THUNK_BASE + 16ull * nslots++;
+    pthread_mutex_unlock(&lk);
+    return va;
+}

@@ -116,6 +116,8 @@ static void h_ArcadeTestDLL_Shutdown(y0_ctx* c) { RET(c, 0); }
 static void h_ArcadeTestDLL_CanInsertCoin(y0_ctx* c) { RET(c, 0); }
 static void h_ArcadeTestDLL_CanStartGame(y0_ctx* c) { RET(c, 0); }
 
+static void h_DirectInput8Create(y0_ctx* c) { if (ARG(c, 3)) *(uint64_t*)c->r9 = 0; RET(c, 0x80004005u); }
+
 #define E(d, n) { d, #n, h_##n },
 const y0_export y0_misc_exports[] = {
     E("GalaxySteamWrapper64", SteamAPI_RestartAppIfNecessary) E("GalaxySteamWrapper64", SteamAPI_Init)
@@ -129,7 +131,7 @@ const y0_export y0_misc_exports[] = {
     E("ole32", CoTaskMemFree) E("ole32", CoCreateInstance) E("oleaut32", SysAllocString) E("oleaut32", SysFreeString)
     E("shlwapi", PathFindFileNameW) E("shlwapi", PathFindExtensionW) E("shlwapi", PathFileExistsW)
     E("shell32", SHGetKnownFolderPath) { "xinput1_3", "#2", h_XInputGetState }, E("xinput9_1_0", XInputGetCapabilities)
-    E("xinput9_1_0", XInputSetState) E("dbghelp", ImageDirectoryEntryToData)
+    E("xinput9_1_0", XInputSetState) E("dbghelp", ImageDirectoryEntryToData) E("dinput8", DirectInput8Create)
     E("libtgsa", ArcadeTestDLL_InitRom) E("libtgsa", ArcadeTestDLL_Update) E("libtgsa", ArcadeTestDLL_Shutdown)
     E("libtgsa", ArcadeTestDLL_CanInsertCoin) E("libtgsa", ArcadeTestDLL_CanStartGame)
     { "ws2_32", "#8", h_htonl }, { "ws2_32", "#9", h_htons }, { "ws2_32", "#14", h_ntohl }, { "ws2_32", "#15", h_ntohs },

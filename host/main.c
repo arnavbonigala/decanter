@@ -8,6 +8,8 @@ extern const y0_export y0_misc_exports[];
 extern const size_t y0_misc_nexports;
 extern const y0_export y0_user32_exports[];
 extern const size_t y0_user32_nexports;
+extern const y0_export y0_d3d_exports[];
+extern const size_t y0_d3d_nexports;
 void y0_k32_init(const char* root, const char* exe_win_path);
 
 typedef struct { uint32_t rva; void (*fn)(y0_ctx*); } y0_func;
@@ -18,12 +20,12 @@ const y0_export* y0_exports(size_t* n) {
     static y0_export* all;
     static size_t count;
     if (!all) {
-        const y0_export* parts[] = { y0_k32_exports, y0_misc_exports, y0_user32_exports };
-        size_t sizes[] = { y0_k32_nexports, y0_misc_nexports, y0_user32_nexports };
-        for (int i = 0; i < 3; i++) count += sizes[i];
+        const y0_export* parts[] = { y0_k32_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports };
+        size_t sizes[] = { y0_k32_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports };
+        for (int i = 0; i < 4; i++) count += sizes[i];
         all = malloc(count * sizeof *all);
         size_t o = 0;
-        for (int i = 0; i < 3; i++) { memcpy(all + o, parts[i], sizes[i] * sizeof *all); o += sizes[i]; }
+        for (int i = 0; i < 4; i++) { memcpy(all + o, parts[i], sizes[i] * sizeof *all); o += sizes[i]; }
     }
     *n = count;
     return all;
@@ -73,6 +75,7 @@ int main(int argc, char** argv) {
     c->rsp -= 8;
     *(uint64_t*)c->rsp = 0;
 
+    if (getenv("Y0_SELFTEST")) { int y0_selftest(y0_ctx*); return y0_selftest(c); }
     if (!y0_nfuncs) { fprintf(stderr, "y0host: no recompiled code linked; loader self-check only\n"); return 0; }
     if (y0_main.tls_callbacks)
         for (uint64_t* cb = (uint64_t*)y0_main.tls_callbacks; *cb; cb++) {
