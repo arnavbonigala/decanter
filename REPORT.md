@@ -321,8 +321,11 @@ input-dependent infinite loop hung the harness.
   control. The large campaigns in 12b ran before that check existed; 12b also
   lists a smaller rerun with it.
   Stack memory below the entry stack pointer is not compared.
-- Single-threaded only. The locked-RMW code and the `Y0_TSO` mode have not been
-  tested under concurrency.
+- Single-threaded only. My first `Y0_TSO` macros did not compile for 128-bit
+  accesses (the host track found and fixed this). With that fix, the ISA suite
+  built with `-DY0_TSO` shows 0 failing instructions, so the TSO path keeps
+  single-threaded semantics. Nobody has tested the locked-RMW code or TSO
+  ordering under real concurrency yet.
 - MXCSR stays at the default in every test. The game sets FTZ (bit 15) with and
   without DAZ (bit 6) independently (`f_26bb0` sets FTZ only); ARM FPCR.FZ
   flushes inputs and outputs together, so FTZ-without-DAZ is not reproducible
