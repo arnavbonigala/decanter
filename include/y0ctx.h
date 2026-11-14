@@ -45,5 +45,6 @@ void y0_dispatch(y0_ctx *c, uint64_t target_va);
 void y0_trap(y0_ctx *c, uint64_t va, const char *why);
 void y0_cpuid(y0_ctx *c);
 uint64_t y0_rdtsc(y0_ctx *c);
+void y0_set_mxcsr(y0_ctx *c);
 
 #endif

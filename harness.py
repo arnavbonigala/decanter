@@ -1,3 +1,4 @@
+import collections
 import json
 import os
 import struct
@@ -23,7 +24,7 @@ GS_VA = 0x280000000
 GS_SZ = 0x10000
 SENTINEL = 0xdeadbeef00000000
 FLMASK = Y0 = 0x8d5
-SCRATCH_CMP = 4096
+SCRATCH_CMP = 0x4000
 STATE_BYTES = 18 * 8 + 16 * 16
 
 GPR_UC = [UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_RBX,
@@ -33,18 +34,84 @@ GPR_UC = [UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_RBX,
 XMM_UC = [getattr(sys.modules["unicorn.x86_const"], f"UC_X86_REG_XMM{i}") for i in range(16)]
 
 
+F32_EDGE = [0x00000000, 0x80000000, 0x3f800000, 0xbf800000, 0x7f800000, 0xff800000, 0x7fc00000,
+            0xffc00000, 0x7fa00000, 0x00000001, 0x807fffff, 0x7f7fffff, 0xff7fffff, 0x00800000,
+            0x4b000000, 0xcf000000, 0x4f000000, 0x3effffff, 0x3f000000, 0x3fc00000]
+F64_EDGE = [0x0, 0x8000000000000000, 0x3ff0000000000000, 0xbff0000000000000, 0x7ff0000000000000,
+            0xfff0000000000000, 0x7ff8000000000000, 0xfff8000000000000, 0x7ff4000000000000, 0x1,
+            0x7fefffffffffffff, 0x41e0000000000000, 0xc1e0000000000000, 0x43e0000000000000,
+            0x3fe0000000000000, 0x3ff8000000000000]
+SCRATCH_PTR_SPAN = 0x2000
+
+
+def _ptr(rng):
+    return SCRATCH_VA + (rng.randrange(SCRATCH_PTR_SPAN) & ~15)
+
+
+def _f32(rng):
+    k = rng.random()
+    if k < 0.25:
+        return rng.choice(F32_EDGE)
+    if k < 0.75:
+        return struct.unpack("<I", struct.pack("<f", rng.uniform(-1000.0, 1000.0)))[0]
+    return rng.getrandbits(32)
+
+
+def _f64(rng):
+    k = rng.random()
+    if k < 0.25:
+        return rng.choice(F64_EDGE)
+    if k < 0.75:
+        return struct.unpack("<Q", struct.pack("<d", rng.uniform(-1e6, 1e6)))[0]
+    return rng.getrandbits(64)
+
+
+def _gpr(rng, ptr_bias):
+    k = rng.random()
+    if k < ptr_bias:
+        return _ptr(rng)
+    if k < ptr_bias + (1 - ptr_bias) * 0.5:
+        return rng.choice([0, 1, 2, 3, 7, 8, 15, 16, 31, 32, 63, 64, 255, 256, 0xffffffff, 0x80000000,
+                           0x7fffffff, 0xffffffffffffffff, 0x8000000000000000, rng.randrange(1024)])
+    return rng.getrandbits(64)
+
+
+_POOL = {}
+
+
+def _slot(rng):
+    k = rng.random()
+    if k < 0.35:
+        return _ptr(rng)
+    if k < 0.6:
+        return rng.randrange(64)
+    if k < 0.7:
+        return 0
+    if k < 0.85:
+        return _f32(rng) | (_f32(rng) << 32)
+    return rng.getrandbits(64)
+
+
 def make_input(rng):
-    g = [rng.getrandbits(64) for _ in range(16)]
-    g[1] = SCRATCH_VA + 0x40
-    g[2] = SCRATCH_VA + 0x400
-    g[8] = SCRATCH_VA + 0x800
-    g[9] = SCRATCH_VA + 0xc00
+    g = [_gpr(rng, 0.7 if i in (1, 2, 8, 9) else 0.35) for i in range(16)]
     g[4] = STACK_VA + STACK_SZ // 2
-    flags = 0x202 | (rng.getrandbits(16) & FLMASK)
+    flags = 0x202 | (rng.getrandbits(16) & FLMASK & ~0x400)
+    if rng.random() < 0.05:
+        flags |= 0x400
     state = struct.pack("<16Q", *g) + struct.pack("<Q", flags) + struct.pack("<Q", 0)
-    xmm = bytes(rng.getrandbits(8) for _ in range(256))
-    scratch = bytes(rng.getrandbits(8) for _ in range(SCRATCH_CMP))
-    return state + xmm, scratch, g, flags, xmm
+    xmm = b""
+    for _ in range(16):
+        if rng.random() < 0.3:
+            xmm += struct.pack("<QQ", _f64(rng), _f64(rng))
+        else:
+            xmm += struct.pack("<4I", *[_f32(rng) for _ in range(4)])
+    pool = _POOL.get(id(rng))
+    if pool is None or pool[1] >= 64:
+        pool = [[_slot(rng) for _ in range(8192)], 0]
+        _POOL[id(rng)] = pool
+    pool[1] += 1
+    sc = struct.pack(f"<{SCRATCH_CMP // 8}Q", *rng.choices(pool[0], k=SCRATCH_CMP // 8))
+    return state + xmm, bytes(sc), g, flags, xmm
 
 
 class UcRunner:
@@ -79,8 +146,11 @@ class UcRunner:
 
 def run_unicorn_uc(uc, rva, state, scratch):
     uc.reg_write(UC_X86_REG_GS_BASE, GS_VA)
+    uc.reg_write(UC_X86_REG_FS_BASE, GS_VA)
+    uc.reg_write(UC_X86_REG_MXCSR, 0x1f80)
+    uc.reg_write(UC_X86_REG_FPCW, 0x27f)
     uc.mem_write(STACK_VA, bytes(STACK_SZ))
-    uc.mem_write(SCRATCH_VA, scratch)
+    uc.mem_write(SCRATCH_VA, scratch + bytes(SCRATCH_SZ - len(scratch)))
     g = struct.unpack_from("<16Q", state, 0)
     flags = struct.unpack_from("<Q", state, 128)[0]
     for r, v in zip(GPR_UC, g):
@@ -114,10 +184,11 @@ def parse_out(rec):
         return status, None
     s = rec[1:]
     g = list(struct.unpack_from("<16Q", s, 0))
-    flags = struct.unpack_from("<Q", s, 128)[0] & FLMASK
+    fundef = struct.unpack_from("<Q", s, 136)[0]
+    flags = struct.unpack_from("<Q", s, 128)[0] & FLMASK & ~fundef
     xmm = [s[144 + 16 * i:144 + 16 * i + 16] for i in range(16)]
     scratch = s[STATE_BYTES:STATE_BYTES + SCRATCH_CMP]
-    return 0, (g, flags, xmm, bytes(scratch))
+    return 0, (g, flags, xmm, bytes(scratch), fundef)
 
 
 GNAMES = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
@@ -147,7 +218,8 @@ def compare(uc_res, lf_res):
     hard = []
     nan = []
     ug, uf, ux, usc = uc_res
-    lg, lf, lx, lsc = lf_res
+    lg, lf, lx, lsc, fundef = lf_res
+    uf &= ~fundef
     for i in range(16):
         if ug[i] != lg[i]:
             d = f"{GNAMES[i]} uc={ug[i]:#x} lf={lg[i]:#x}"
@@ -183,6 +255,77 @@ def gen_c(funcs_src, rvas, path):
         fh.write(f"int y0_table_n={len(rvas)};\n")
 
 
+def build_driver(img_mem, srcs, rvas, tag="gen_test"):
+    img_bin = os.path.join(OUT, f"{tag}_image.bin")
+    with open(img_bin, "wb") as fh:
+        fh.write(bytes(img_mem))
+    gen = os.path.join(OUT, f"{tag}.c")
+    gen_c(srcs, rvas, gen)
+    drv = os.path.join(OUT, f"{tag}_driver")
+    r = subprocess.run(["clang", "-std=gnu11", "-O1", "-ffp-contract=off", "-I", INC, "-w",
+                        os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver.c"), gen, "-o", drv],
+                       capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError("compile failed:\n" + r.stderr[:4000])
+    return drv, img_bin
+
+
+def run_campaign(img_mem, entries, iters, rng, input_fn=None, tag="gen_test"):
+    input_fn = input_fn or make_input
+    drv, img_bin = build_driver(img_mem, [e["src"] for e in entries], [e["rva"] for e in entries], tag)
+    tot = collections.Counter()
+    ref_reasons = collections.Counter()
+    per = []
+    for e in entries:
+        rva = e["rva"]
+        runner = UcRunner(img_mem)
+        states = [input_fn(rng)[:2] for _ in range(iters)]
+        inpath = os.path.join(OUT, f"{tag}_in.bin")
+        with open(inpath, "wb") as fh:
+            fh.write(struct.pack("<IIQ", iters, SCRATCH_CMP, IMAGE_BASE + rva))
+            for st, sc in states:
+                fh.write(st + sc)
+        outpath = os.path.join(OUT, f"{tag}_out.bin")
+        subprocess.run([drv, img_bin, inpath, outpath], capture_output=True)
+        rec_sz = 1 + STATE_BYTES + SCRATCH_CMP
+        data = open(outpath, "rb").read()
+        c = collections.Counter()
+        exdiff = None
+        uc_cache = []
+        for it in range(iters):
+            status, lf_res = parse_out(data[4 + it * rec_sz:4 + (it + 1) * rec_sz])
+            uc_res, ucerr = runner.run(rva, *states[it])
+            if it < 20:
+                uc_cache.append(uc_res)
+            if status != 0 and uc_res is None:
+                c["both_faulted"] += 1
+            elif status != 0:
+                c["hard_fail"] += 1
+                exdiff = exdiff or f"lifted status={status} but reference completed"
+            elif uc_res is None:
+                c["ref_fault_lifted_ok"] += 1
+                ref_reasons[ucerr] += 1
+            else:
+                hard, nan = compare(uc_res, lf_res)
+                if hard:
+                    c["hard_fail"] += 1
+                    if exdiff is None:
+                        exdiff = hard[:4]
+                        with open(os.path.join(OUT, f"fail_{rva:x}.bin"), "wb") as fh:
+                            fh.write(states[it][0] + states[it][1])
+                elif nan:
+                    c["nan_payload_only"] += 1
+                else:
+                    c["bit_exact"] += 1
+        fresh = UcRunner(img_mem)
+        for it, prev in enumerate(uc_cache):
+            if fresh.run(rva, *states[it])[0] != prev:
+                c["ref_nondeterministic"] += 1
+        tot.update(c)
+        per.append(dict(rva=hex(rva), name=e.get("name", ""), insns=e.get("insns", 0), example=exdiff, **c))
+    return tot, ref_reasons, per
+
+
 def main(n_funcs=120, iters=2000, seed=1):
     n_funcs, iters, seed = int(n_funcs), int(iters), int(seed)
     img = Image()
@@ -193,102 +336,28 @@ def main(n_funcs=120, iters=2000, seed=1):
     leaf = json.load(open(os.path.join(OUT, "leaf_liftable.json")))
     rng = random.Random(seed)
     rng.shuffle(leaf)
-    chosen = []
-    srcs = []
-    rvas = []
+    only = os.environ.get("Y0_ONLY")
+    if only:
+        want = set(int(x, 16) for x in only.split(","))
+        leaf = [e for e in leaf if e["rva"] in want]
+    entries = []
     for e in leaf:
-        if len(chosen) >= n_funcs:
+        if len(entries) >= n_funcs:
             break
-        f = by_rva[e["rva"]]
-        src, uns, _ = fl.lift_function(f, known_starts=known)
-        if uns or "y0_dispatch" in src:
+        src, uns, n = fl.lift_function(by_rva[e["rva"]], known_starts=known)
+        if uns or "y0_dispatch" in src or src.count("f_") > 1:
             continue
-        chosen.append(e)
-        srcs.append(src)
-        rvas.append(e["rva"])
-    img_bin = os.path.join(OUT, "image.bin")
-    with open(img_bin, "wb") as fh:
-        fh.write(bytes(img.mem))
-    gen = os.path.join(OUT, "gen_test.c")
-    gen_c(srcs, rvas, gen)
-    drv = os.path.join(OUT, "driver")
-    r = subprocess.run(["clang", "-std=gnu11", "-O1", "-I", INC, "-w",
-                        os.path.join(os.path.dirname(__file__), "driver.c"), gen, "-o", drv],
-                       capture_output=True, text=True)
-    if r.returncode:
-        print("COMPILE FAIL\n", r.stderr[:4000])
-        return
-    runner = UcRunner(img.mem)
-    total_pass = total_fail = total_ucfault = total_lffault = total_nanp = 0
-    fail_funcs = []
-    per = []
-    for e in chosen:
-        rva = e["rva"]
-        ins = []
-        states = []
-        for _ in range(iters):
-            st, sc, g, fl_, xmm = make_input(rng)
-            ins.append((st, sc))
-            states.append((st, sc))
-        inpath = os.path.join(OUT, "in.bin")
-        with open(inpath, "wb") as fh:
-            fh.write(struct.pack("<IIQ", iters, SCRATCH_CMP, IMAGE_BASE + rva))
-            for st, sc in ins:
-                fh.write(st + sc)
-        outpath = os.path.join(OUT, "out.bin")
-        subprocess.run([drv, img_bin, inpath, outpath], capture_output=True)
-        rec_sz = 1 + STATE_BYTES + SCRATCH_CMP
-        data = open(outpath, "rb").read()
-        p = f = ucf = lff = nanp = 0
-        exdiff = None
-        for it in range(iters):
-            rec = data[4 + it * rec_sz:4 + (it + 1) * rec_sz]
-            status, lf_res = parse_out(rec)
-            uc_res, ucerr = runner.run(rva, states[it][0], states[it][1])
-            if status != 0:
-                if uc_res is None:
-                    p += 1
-                else:
-                    lff += 1
-                    f += 1
-                    if exdiff is None:
-                        exdiff = f"lifted-trap status={status} but uc ok"
-                continue
-            if uc_res is None:
-                ucf += 1
-                continue
-            hard, nan = compare(uc_res, lf_res)
-            if hard:
-                f += 1
-                if exdiff is None:
-                    exdiff = hard[:4]
-            elif nan:
-                nanp += 1
-            else:
-                p += 1
-        per.append({"rva": hex(rva), "insns": e["insns"], "pass": p, "fail": f,
-                    "nan_payload_only": nanp, "uc_fault": ucf, "lifted_fault_vs_ok": lff, "example": exdiff})
-        total_pass += p
-        total_fail += f
-        total_ucfault += ucf
-        total_lffault += lff
-        total_nanp += nanp
-        if f:
-            fail_funcs.append(hex(rva))
-    summary = {
-        "functions_tested": len(chosen), "iters_per_fn": iters,
-        "total_tests": len(chosen) * iters,
-        "bit_exact_pass": total_pass, "hard_fail": total_fail,
-        "nan_payload_diff_only": total_nanp,
-        "both_faulted_consistent": total_ucfault,
-        "lifted_faulted_ref_ok": total_lffault,
-        "fail_functions": fail_funcs[:50],
-    }
+        entries.append({"rva": e["rva"], "src": src, "insns": n})
+    tot, reasons, per = run_campaign(img.mem, entries, iters, rng)
+    summary = {"functions_tested": len(entries), "iters_per_fn": iters,
+               "total_tests": len(entries) * iters, **tot,
+               "ref_fault_reasons": dict(reasons.most_common(8)),
+               "fail_functions": [p["rva"] for p in per if p.get("hard_fail")][:50]}
     with open(os.path.join(OUT, "harness_results.json"), "w") as fh:
         json.dump({"summary": summary, "per_function": per}, fh, indent=1)
     print(json.dumps(summary, indent=1))
     for pf in per:
-        if pf["fail"]:
+        if pf.get("hard_fail"):
             print("FAIL", pf["rva"], pf["example"])
 
 

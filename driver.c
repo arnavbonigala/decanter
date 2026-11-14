@@ -1,5 +1,6 @@
 #include "y0ctx.h"
 #include "y0rt.h"
+#include "y0eh.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +36,12 @@ void y0_dispatch(y0_ctx *c, uint64_t target_va) {
     if (!f) _exit(43);
     f(c);
 }
+static y0_eh_frame *eh_top;
+void y0_eh_enter(y0_eh_frame *f, y0_ctx *c, uint32_t s, uint32_t e) { f->c = c; f->start = IMAGE_BASE + s; f->end = IMAGE_BASE + e; f->entry_rsp = c->rsp; f->resume = 0; f->prev = eh_top; eh_top = f; }
+void y0_eh_leave(y0_eh_frame *f) { eh_top = f->prev; }
+_Noreturn void y0_resume_at(y0_ctx *c, uint64_t va) { (void)c; (void)va; _exit(44); }
 void y0_cpuid(y0_ctx *c) { (void)c; }
+void y0_set_mxcsr(y0_ctx *c) { (void)c; }
 uint64_t y0_rdtsc(y0_ctx *c) { (void)c; return 0; }
 
 static void *map_fixed(uint64_t va, size_t sz, int prot) {
@@ -62,7 +68,7 @@ static void save_state(const y0_ctx *c, uint8_t *s) {
     g[4] = c->rsp; g[5] = c->rbp; g[6] = c->rsi; g[7] = c->rdi;
     g[8] = c->r8; g[9] = c->r9; g[10] = c->r10; g[11] = c->r11;
     g[12] = c->r12; g[13] = c->r13; g[14] = c->r14; g[15] = c->r15;
-    g[16] = c->rflags; g[17] = 0;
+    g[16] = c->rflags; g[17] = c->fundef;
     memcpy(s + STATE_WORDS * 8, c->xmm, 16 * 16);
 }
 
