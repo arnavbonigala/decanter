@@ -367,11 +367,44 @@ class Lifter:
             emit(self.wr(ops[0], insn, "(uint64_t)_p", sz))
             emit(FL + "}")
             return out
+        if m in ("rcl", "rcr"):
+            sz = self.opsz(ops[0])
+            w = sz * 8
+            cnt = self.rd(ops[1], insn) if len(ops) > 1 else "1"
+            cmask = 63 if sz == 8 else 31
+            mod = {1: 9, 2: 17, 4: 32, 8: 64}[sz]
+            emit(f"{{unsigned _m=({cnt})&{cmask};unsigned _t=_m%{mod};uint64_t _v=({self.rd(ops[0], insn, sz)})&{MASK[sz]};uint64_t _cf=(c->rflags&Y0_CF)?1:0;")
+            if m == "rcr":
+                emit(f"uint64_t _of=((_v>>{w - 1})&1)^_cf;")
+                emit(f"for(unsigned _i=0;_i<_t;_i++){{uint64_t _nc=_v&1;_v=(_v>>1)|(_cf<<{w - 1});_cf=_nc;}}")
+            else:
+                emit(f"for(unsigned _i=0;_i<_t;_i++){{uint64_t _nc=(_v>>{w - 1})&1;_v=((_v<<1)|_cf)&{MASK[sz]};_cf=_nc;}}")
+                emit(f"uint64_t _of=((_v>>{w - 1})&1)^_cf;")
+            emit("if(_m){")
+            emit(self.wr(ops[0], insn, "_v", sz))
+            emit("c->rflags=(c->rflags&~(Y0_CF|Y0_OF))|(_cf?Y0_CF:0)|((_m==1&&_of)?Y0_OF:0);")
+            emit("c->fundef=(c->fundef&~(Y0_CF|Y0_OF))|(_m!=1?Y0_OF:0);}")
+            if sz == 4 and ops[0].type == X.X86_OP_REG:
+                emit("else{" + self.wr(ops[0], insn, self.rd(ops[0], insn, 4), 4) + "}")
+            emit("}")
+            return out
+        if m == "enter":
+            if ops[1].imm != 0:
+                raise Unsupported("enter nesting level")
+            return [f"c->rsp-=8;Y0_ST(uint64_t,c->rsp,c->rbp);c->rbp=c->rsp;c->rsp-={ops[0].imm};"]
         if m in ("div", "idiv"):
             sz = self.opsz(ops[0])
             d = self.rd(ops[0], insn, sz)
             if sz == 1:
-                raise Unsupported("div8")
+                de = f"{{y0_trap(c,0x{insn.address:x}ULL,\"#DE\");return;}}"
+                if m == "div":
+                    emit(f"{{uint32_t _n=(uint32_t)(c->rax&0xffff),_d=(uint32_t)(({d})&0xff);if(!_d){de}uint32_t _q=_n/_d;if(_q>0xff){de}")
+                    emit("c->rax=(c->rax&~0xffffULL)|((uint64_t)(_n%_d)<<8)|_q;")
+                else:
+                    emit(f"{{int32_t _n=(int16_t)(c->rax&0xffff),_d=(int8_t)(({d})&0xff);if(!_d){de}int32_t _q=_n/_d;if(_q<-128||_q>127){de}")
+                    emit("c->rax=(c->rax&~0xffffULL)|((uint64_t)(uint8_t)(_n%_d)<<8)|(uint8_t)_q;")
+                emit("c->fundef=Y0_CF|Y0_OF|Y0_SF|Y0_ZF|Y0_AF|Y0_PF;}")
+                return out
             w = sz * 8
             lo = {2: "(c->rax&0xffff)", 4: "(c->rax&0xffffffff)", 8: "c->rax"}[sz]
             hi = {2: "(c->rdx&0xffff)", 4: "(c->rdx&0xffffffff)", 8: "c->rdx"}[sz]
