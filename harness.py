@@ -5,6 +5,7 @@ import struct
 import subprocess
 import sys
 import random
+import re
 
 from unicorn import *
 from unicorn.x86_const import *
@@ -345,7 +346,7 @@ def main(n_funcs=120, iters=2000, seed=1):
         if len(entries) >= n_funcs:
             break
         src, uns, n = fl.lift_function(by_rva[e["rva"]], known_starts=known)
-        if uns or "y0_dispatch" in src or src.count("f_") > 1:
+        if uns or "y0_dispatch" in src or set(re.findall(r"\bf_([0-9a-f]+)\(c\)", src)) - {f"{e['rva']:x}"}:
             continue
         entries.append({"rva": e["rva"], "src": src, "insns": n})
     tot, reasons, per = run_campaign(img.mem, entries, iters, rng)
