@@ -37,6 +37,7 @@ static pthread_mutex_t vlk = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t vt_engine[16], vt_source[29], vt_master[19];
 static uint64_t engine_obj[2];
 static int engine_running;
+static uint64_t engine_cb;
 static float ring[RING * 2];
 static volatile uint64_t ring_w, ring_r;
 static AudioUnit unit;
@@ -124,6 +125,8 @@ static void* engine_thread(void* arg) {
     for (;;) {
         if (!engine_running || ring_w - ring_r > RING - CHUNK) { usleep(2000); continue; }
         memset(buf, 0, sizeof buf);
+        uint64_t ecb = engine_cb;
+        if (ecb) { uint64_t a[1] = { ecb }; y0_guest_call(ectx, ((uint64_t*)*(uint64_t*)ecb)[0], 1, a); }
         pthread_mutex_lock(&vlk);
         for (int i = 0; i < MAXV; i++) {
             voice* v = voices[i];
@@ -150,6 +153,7 @@ static void* engine_thread(void* arg) {
             uint64_t a[3] = { cbo, run_cbs[i].arg, 0 };
             y0_guest_call(ectx, fn, run_cbs[i].which == 1 || run_cbs[i].which == 2 ? 1 : 2, a);
         }
+        if (ecb) { uint64_t a[1] = { ecb }; y0_guest_call(ectx, ((uint64_t*)*(uint64_t*)ecb)[1], 1, a); }
         for (int i = 0; i < CHUNK; i++) {
             uint64_t w = (ring_w + (uint64_t)i) % RING;
             ring[2 * w] = fmaxf(-1, fminf(1, buf[2 * i] * master_volume));
@@ -232,9 +236,9 @@ static void e_GetDeviceDetails(y0_ctx* c) {
     memcpy(d + 1052, ieee, 16);
     RET(c, 0);
 }
-static void e_Initialize(y0_ctx* c) { RET(c, 0); }
-static void e_RegisterForCallbacks(y0_ctx* c) { RET(c, 0); }
-static void e_UnregisterForCallbacks(y0_ctx* c) { }
+static void e_Initialize(y0_ctx* c) { start_output(); engine_running = 1; RET(c, 0); }
+static void e_RegisterForCallbacks(y0_ctx* c) { pthread_mutex_lock(&vlk); engine_cb = c->rdx; pthread_mutex_unlock(&vlk); RET(c, 0); }
+static void e_UnregisterForCallbacks(y0_ctx* c) { pthread_mutex_lock(&vlk); if (engine_cb == c->rdx) engine_cb = 0; pthread_mutex_unlock(&vlk); }
 static void e_CreateSourceVoice(y0_ctx* c) {
     const uint8_t* wf = (const uint8_t*)c->r8;
     voice* v = new_voice(1, vt_source);
@@ -248,7 +252,7 @@ static void e_CreateSourceVoice(y0_ctx* c) {
         memcpy(&sub, wf + 24, 2);
         v->fmt_tag = sub;
     }
-    v->callback = ARG(c, 4);
+    v->callback = ARG(c, 5);
     *(uint64_t*)c->rdx = (uint64_t)v;
     y0_log("XAudio2 source voice tag %u ch %u rate %u bits %u", v->fmt_tag, v->channels, v->rate, v->bits);
     RET(c, 0);
