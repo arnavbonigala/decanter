@@ -1,3 +1,4 @@
+#include <pthread.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include "com.h"
@@ -250,8 +251,6 @@ static void addref(com_obj* o) { if (o) __atomic_add_fetch(&o->refs, 1, __ATOMIC
 M(res_GetType) { res* r = R(com_this(c)); *(uint32_t*)c->rdx = r->buf ? 1 : com_this(c)->cls == &cls_tex3d ? 4 : 3; }
 M(res_GetDesc) { res* r = R(com_this(c)); memcpy((void*)c->rdx, r->desc, r->buf ? 24 : 44); }
 M(child_GetDevice) { addref(the_device); com_out(c->rdx, the_device); }
-M(child_GetPrivateData) { if (c->r8) *(uint32_t*)c->r8 = 0; RET(c, DXGI_ERROR_NOT_FOUND_); }
-M(child_SetPrivateData) { RET(c, HR_OK); }
 M(res_SetEvictionPriority) { }
 M(res_GetEvictionPriority) { RET(c, 0); }
 M(tex_QueryInterface) {
@@ -269,8 +268,7 @@ M(tex_QueryInterface) {
 
 static const com_method res_methods[] = {
     { "GetType", res_GetType }, { "GetDesc", res_GetDesc }, { "GetDevice", child_GetDevice },
-    { "GetPrivateData", child_GetPrivateData }, { "SetPrivateData", child_SetPrivateData },
-    { "SetPrivateDataInterface", child_SetPrivateData }, { "SetEvictionPriority", res_SetEvictionPriority },
+    { "SetEvictionPriority", res_SetEvictionPriority },
     { "GetEvictionPriority", res_GetEvictionPriority }, { "QueryInterface", tex_QueryInterface }, { NULL, NULL } };
 static const com_class cls_buffer = { "Buffer", "ID3D11Buffer", res_methods, destroy_res };
 static const com_class cls_tex2d = { "Texture2D", "ID3D11Texture2D", res_methods, destroy_res };
@@ -285,8 +283,7 @@ M(view_GetResource) {
 M(view_GetDesc) { res* r = R(com_this(c)); memcpy((void*)c->rdx, r->desc, 40); }
 static const com_method view_methods[] = {
     { "GetResource", view_GetResource }, { "GetDesc", view_GetDesc }, { "GetDevice", child_GetDevice },
-    { "GetPrivateData", child_GetPrivateData }, { "SetPrivateData", child_SetPrivateData },
-    { "SetPrivateDataInterface", child_SetPrivateData }, { NULL, NULL } };
+    { NULL, NULL } };
 static const com_class cls_view_srv = { "SRV", "ID3D11ShaderResourceView", view_methods, destroy_res };
 static const com_class cls_view_rtv = { "RTV", "ID3D11RenderTargetView", view_methods, destroy_res };
 static const com_class cls_view_dsv = { "DSV", "ID3D11DepthStencilView", view_methods, destroy_res };
@@ -294,8 +291,7 @@ static const com_class cls_view_uav = { "UAV", "ID3D11UnorderedAccessView", view
 
 M(state_GetDesc) { res* r = R(com_this(c)); memcpy((void*)c->rdx, r->desc, 264); }
 static const com_method state_methods[] = {
-    { "GetDesc", state_GetDesc }, { "GetDevice", child_GetDevice }, { "GetPrivateData", child_GetPrivateData },
-    { "SetPrivateData", child_SetPrivateData }, { "SetPrivateDataInterface", child_SetPrivateData }, { NULL, NULL } };
+    { "GetDesc", state_GetDesc }, { "GetDevice", child_GetDevice }, { NULL, NULL } };
 static const com_class cls_sampler = { "Sampler", "ID3D11SamplerState", state_methods, destroy_res };
 static const com_class cls_blend = { "Blend", "ID3D11BlendState", state_methods, destroy_res };
 static const com_class cls_depth = { "DepthStencilState", "ID3D11DepthStencilState", state_methods, destroy_res };
@@ -554,7 +550,15 @@ M(dev_CheckMultisampleQualityLevels) {
     *(uint32_t*)c->r9 = (n == 1 || [dev supportsTextureSampleCount:n]) ? 1 : 0;
     RET(c, HR_OK);
 }
-M(dev_CheckFeatureSupport) { memset((void*)c->r8, 0, (uint32_t)c->r9); RET(c, HR_OK); }
+M(dev_CheckFeatureSupport) {
+    uint32_t f = (uint32_t)c->rdx, n = (uint32_t)c->r9;
+    uint32_t* d = (uint32_t*)c->r8;
+    if (f == 2 || f == 3) { if (n >= 8) d[1] = f == 2 ? 0xffffffffu : 0x7fffu; RET(c, HR_OK); return; }
+    memset(d, 0, n);
+    if (f == 0 && n >= 8) { d[0] = 1; d[1] = 1; }
+    if (f == 4 && n >= 4) d[0] = 1;
+    RET(c, HR_OK);
+}
 M(dev_GetFeatureLevel) { RET(c, 0xb000); }
 M(dev_GetCreationFlags) { RET(c, 0); }
 M(dev_GetDeviceRemovedReason) { RET(c, HR_OK); }
@@ -570,6 +574,7 @@ M(dev_QueryInterface) {
     RET(c, HR_OK);
 }
 
+static void dev_CreateDeferredContext(y0_ctx* c);
 static const com_method dev_methods[] = {
     { "QueryInterface", dev_QueryInterface }, { "CreateBuffer", dev_CreateBuffer }, { "CreateTexture2D", dev_CreateTexture2D },
     { "CreateTexture3D", dev_CreateTexture3D }, { "CreateShaderResourceView", dev_CreateShaderResourceView },
@@ -585,8 +590,8 @@ static const com_method dev_methods[] = {
     { "GetFeatureLevel", dev_GetFeatureLevel }, { "GetCreationFlags", dev_GetCreationFlags },
     { "GetDeviceRemovedReason", dev_GetDeviceRemovedReason }, { "GetExceptionMode", dev_GetExceptionMode },
     { "SetExceptionMode", dev_SetExceptionMode }, { "GetImmediateContext", dev_GetImmediateContext },
-    { "GetPrivateData", child_GetPrivateData }, { "SetPrivateData", child_SetPrivateData },
-    { "SetPrivateDataInterface", child_SetPrivateData }, { NULL, NULL } };
+    { "CreateDeferredContext", dev_CreateDeferredContext },
+    { NULL, NULL } };
 static const com_class cls_device = { "Device", "ID3D11Device", dev_methods, NULL };
 
 typedef struct { res* buf; uint32_t stride, offset; } vb_bind;
@@ -1059,7 +1064,9 @@ M(ctx_GetType) { RET(c, 0); }
 M(ctx_GetContextFlags) { RET(c, 0); }
 M(ctx_Flush) { end_enc(); if (cmd) { [cmd commit]; cmd = nil; } st.dirty_targets = 1; }
 
+static void ctx_ExecuteCommandList(y0_ctx* c);
 static const com_method ctx_methods[] = {
+    { "ExecuteCommandList", ctx_ExecuteCommandList },
     { "ClearRenderTargetView", ctx_ClearRenderTargetView }, { "ClearDepthStencilView", ctx_ClearDepthStencilView },
     { "Map", ctx_Map }, { "Unmap", ctx_Unmap }, { "UpdateSubresource", ctx_UpdateSubresource }, { "GetDevice", ctx_GetDevice },
     { "GetData", ctx_GetData }, { "GetType", ctx_GetType }, { "GetContextFlags", ctx_GetContextFlags },
@@ -1083,11 +1090,210 @@ static const com_method ctx_methods[] = {
     { "PSGetShaderResources", ctx_PSGetShaderResources }, { NULL, NULL } };
 static const com_class cls_ctx = { "Context", "ID3D11DeviceContext", ctx_methods, NULL };
 
+typedef struct dcmd {
+    struct dcmd* next;
+    y0_hostfn fn;
+    uint64_t a[12];
+    y0_xmm x[4];
+    void* own[4];
+    int nown;
+} dcmd;
+typedef struct { dcmd* head; dcmd* tail; } dlist;
+typedef struct { com_obj* res; uint8_t* data; uint32_t size, pitch, depth; } dmap;
+typedef struct { dlist cur; dmap maps[64]; int nmaps; } dctx;
+
+static y0_hostfn ctx_fn(const char* meth) {
+    for (const com_method* m = ctx_methods; m->name; m++) if (!strcmp(m->name, meth)) return m->fn;
+    return NULL;
+}
+static void dlist_push(dlist* l, dcmd* d) { if (l->tail) l->tail->next = d; else l->head = d; l->tail = d; }
+static void dlist_free(dlist* l) {
+    for (dcmd* d = l->head; d;) { dcmd* n = d->next; for (int i = 0; i < d->nown; i++) free(d->own[i]); free(d); d = n; }
+    l->head = l->tail = NULL;
+}
+static void dcmd_own(dcmd* d, int arg, size_t size) {
+    if (!d->a[arg] || !size || d->nown >= 4) return;
+    void* p = malloc(size);
+    memcpy(p, (void*)d->a[arg], size);
+    d->own[d->nown++] = p;
+    d->a[arg] = (uint64_t)p;
+}
+static uint32_t cnt(uint64_t v) { uint32_t n = (uint32_t)v; return n > 128 ? 0 : n; }
+
+static void mapped_layout(res* r, uint32_t sub, uint32_t* pitch, uint32_t* rows) {
+    if (r->buf) { *pitch = r->bytes; *rows = 1; return; }
+    uint32_t mip = sub % (r->mips ? r->mips : 1), w = r->width >> mip, h = r->height >> mip;
+    if (!w) w = 1;
+    if (!h) h = 1;
+    uint32_t bb = block_bytes(r->format);
+    *pitch = bb ? ((w + 3) / 4) * bb : w * pixel_bytes(r->format);
+    *rows = bb ? (h + 3) / 4 : h;
+}
+
+static void replay_upload(y0_ctx* c) {
+    res* r = R((com_obj*)c->rdx);
+    const uint8_t* data = (const uint8_t*)c->r9;
+    if (!r || !data) return;
+    if (r->buf) { rename_buffer(r, 0); memcpy([r->buf contents], data, r->bytes); }
+    else blit_upload(r, (uint32_t)c->r8, data, 0, 0, NULL);
+}
+
+static void dctx_fallback(y0_ctx* c, const char* meth, int kind) {
+    dctx* dc = com_this(c)->host;
+    if (!strcmp(meth, "GetType")) { RET(c, 1); return; }
+    if (!strcmp(meth, "GetContextFlags")) { RET(c, 0); return; }
+    if (!strcmp(meth, "GetDevice")) { child_GetDevice(c); return; }
+    if (!strcmp(meth, "Map")) {
+        com_obj* o = (com_obj*)c->rdx;
+        res* r = R(o);
+        uint8_t* m = (uint8_t*)ARG(c, 5);
+        uint32_t sub = (uint32_t)c->r8, type = (uint32_t)c->r9;
+        if (!r || !m) { RET(c, E_INVALIDARG_); return; }
+        dmap* e = NULL;
+        for (int i = 0; i < dc->nmaps; i++) if (dc->maps[i].res == o) e = &dc->maps[i];
+        if (!e) {
+            if (dc->nmaps == 64) { free(dc->maps[0].data); memmove(dc->maps, dc->maps + 1, 63 * sizeof(dmap)); dc->nmaps--; }
+            e = &dc->maps[dc->nmaps++];
+            memset(e, 0, sizeof *e);
+            e->res = o;
+        }
+        uint32_t pitch, rows;
+        mapped_layout(r, sub, &pitch, &rows);
+        uint32_t size = pitch * rows;
+        if (!e->data || e->size != size || type == 4) {
+            if (!e->data || e->size != size) { free(e->data); e->data = calloc(1, (size_t)size + 64); }
+            e->size = size;
+        }
+        e->pitch = pitch;
+        e->depth = size;
+        memset(m, 0, 16);
+        memcpy(m, &e->data, 8);
+        memcpy(m + 8, &pitch, 4);
+        memcpy(m + 12, &size, 4);
+        RET(c, HR_OK);
+        return;
+    }
+    if (!strcmp(meth, "Unmap")) {
+        com_obj* o = (com_obj*)c->rdx;
+        for (int i = 0; i < dc->nmaps; i++) {
+            dmap* e = &dc->maps[i];
+            if (e->res != o) continue;
+            dcmd* d = calloc(1, sizeof *d);
+            d->fn = replay_upload;
+            d->a[1] = (uint64_t)o;
+            d->a[2] = c->r8;
+            d->a[3] = (uint64_t)e->data;
+            dcmd_own(d, 3, e->size);
+            dlist_push(&dc->cur, d);
+        }
+        return;
+    }
+    if (!strcmp(meth, "FinishCommandList")) {
+        dlist* l = calloc(1, sizeof *l);
+        *l = dc->cur;
+        dc->cur.head = dc->cur.tail = NULL;
+        static int warned;
+        if ((uint32_t)c->rdx && !warned++) fprintf(stderr, "[y0 d3d] FinishCommandList with RestoreDeferredContextState=TRUE\n");
+        extern const com_class cls_cmdlist;
+        com_out(c->r8, com_new(&cls_cmdlist, l));
+        RET(c, HR_OK);
+        return;
+    }
+    if (!strcmp(meth, "ClearState")) {
+        dcmd* d = calloc(1, sizeof *d);
+        d->fn = ctx_ClearState;
+        dlist_push(&dc->cur, d);
+        return;
+    }
+    y0_hostfn fn = ctx_fn(meth);
+    if (!fn) {
+        static int warned[512];
+        unsigned h = 0;
+        for (const char* p = meth; *p; p++) h = h * 31 + (unsigned char)*p;
+        if (!warned[h % 512]++) fprintf(stderr, "[y0 d3d] deferred context: no immediate %s to record\n", meth);
+        RET(c, kind == COM_HR ? E_NOTIMPL_ : 0);
+        return;
+    }
+    dcmd* d = calloc(1, sizeof *d);
+    d->fn = fn;
+    for (int i = 0; i < 12; i++) d->a[i] = ARG(c, i);
+    memcpy(d->x, c->xmm, sizeof d->x);
+    const char* stage = meth;
+    int set = strlen(meth) > 5 && meth[2] == 'S' && meth[3] == 'e' && meth[4] == 't';
+    if (set && (strstr(stage + 5, "ConstantBuffers") || strstr(stage + 5, "ShaderResources") || strstr(stage + 5, "Samplers")))
+        dcmd_own(d, 3, 8ull * cnt(d->a[2]));
+    else if (set && !strcmp(stage + 5, "Shader")) dcmd_own(d, 2, 8ull * cnt(d->a[3]));
+    else if (!strcmp(meth, "IASetVertexBuffers")) { dcmd_own(d, 3, 8ull * cnt(d->a[2])); dcmd_own(d, 4, 4ull * cnt(d->a[2])); dcmd_own(d, 5, 4ull * cnt(d->a[2])); }
+    else if (!strcmp(meth, "CSSetUnorderedAccessViews")) { dcmd_own(d, 3, 8ull * cnt(d->a[2])); dcmd_own(d, 4, 4ull * cnt(d->a[2])); }
+    else if (!strcmp(meth, "OMSetRenderTargets")) dcmd_own(d, 2, 8ull * cnt(d->a[1]));
+    else if (!strcmp(meth, "OMSetRenderTargetsAndUnorderedAccessViews")) { dcmd_own(d, 2, 8ull * cnt(d->a[1])); dcmd_own(d, 6, 8ull * cnt(d->a[5])); dcmd_own(d, 7, 4ull * cnt(d->a[5])); }
+    else if (!strcmp(meth, "OMSetBlendState") || !strcmp(meth, "ClearRenderTargetView") || !strncmp(meth, "ClearUnorderedAccessView", 24)) dcmd_own(d, 2, 16);
+    else if (!strcmp(meth, "RSSetViewports")) dcmd_own(d, 2, 24ull * cnt(d->a[1]));
+    else if (!strcmp(meth, "RSSetScissorRects")) dcmd_own(d, 2, 16ull * cnt(d->a[1]));
+    else if (!strcmp(meth, "CopySubresourceRegion")) dcmd_own(d, 8, 24);
+    else if (!strcmp(meth, "UpdateSubresource")) {
+        res* r = R((com_obj*)d->a[1]);
+        const uint32_t* box = (const uint32_t*)d->a[3];
+        size_t size = 0;
+        if (r && r->buf) size = box ? box[3] - box[0] : r->bytes;
+        else if (r) {
+            uint32_t pitch, rows;
+            mapped_layout(r, (uint32_t)d->a[2], &pitch, &rows);
+            uint32_t bb = block_bytes(r->format);
+            if (box) rows = bb ? (box[4] - box[1] + 3) / 4 : box[4] - box[1];
+            uint32_t slices = box ? box[5] - box[2] : 1;
+            uint32_t rp = (uint32_t)d->a[5] ? (uint32_t)d->a[5] : pitch;
+            size = slices > 1 && (uint32_t)d->a[6] ? (size_t)(uint32_t)d->a[6] * slices : (size_t)rp * rows;
+        }
+        dcmd_own(d, 3, 24);
+        dcmd_own(d, 4, size);
+    }
+    dlist_push(&dc->cur, d);
+    RET(c, kind == COM_HR ? HR_OK : 0);
+}
+static const com_class cls_dctx = { "DeferredContext", "ID3D11DeviceContext", NULL, NULL, dctx_fallback };
+
+static void cmdlist_destroy(void* host) { dlist_free(host); free(host); }
+M(cl_GetContextFlags) { RET(c, 0); }
+M(cl_GetDevice) { child_GetDevice(c); }
+static const com_method cl_methods[] = { { "GetContextFlags", cl_GetContextFlags }, { "GetDevice", cl_GetDevice }, { NULL, NULL } };
+const com_class cls_cmdlist = { "CommandList", "ID3D11CommandList", cl_methods, cmdlist_destroy };
+
+M(ctx_ExecuteCommandList) {
+    dlist* l = c->rdx ? ((com_obj*)c->rdx)->host : NULL;
+    int restore = (int)(uint32_t)c->r8;
+    __typeof__(st) saved;
+    if (restore) saved = st;
+    ctx_ClearState(c);
+    uint64_t stk[16];
+    for (dcmd* d = l ? l->head : NULL; d; d = d->next) {
+        y0_ctx r = { 0 };
+        r.rcx = c->rcx;
+        r.rdx = d->a[1];
+        r.r8 = d->a[2];
+        r.r9 = d->a[3];
+        memset(stk, 0, sizeof stk);
+        for (int i = 4; i < 12; i++) stk[1 + i] = d->a[i];
+        r.rsp = (uint64_t)stk;
+        memcpy(r.xmm, d->x, sizeof d->x);
+        r.gs_base = c->gs_base;
+        d->fn(&r);
+    }
+    if (restore) { st = saved; st.dirty_targets = 1; }
+    else ctx_ClearState(c);
+}
+M(dev_CreateDeferredContext) {
+    dctx* d = calloc(1, sizeof *d);
+    com_out(c->r8, com_new(&cls_dctx, d));
+    RET(c, HR_OK);
+}
+
 typedef struct swapc {
     CAMetalLayer* layer;
     com_obj* back;
     uint32_t w, h, format;
     uint64_t hwnd;
+    uint32_t desc1[12];
 } swapc;
 
 static com_obj* make_backbuffer(swapc* s) {
@@ -1149,6 +1355,20 @@ M(swap_ResizeBuffers) {
     s->back = make_backbuffer(s);
     RET(c, HR_OK);
 }
+M(swap_GetDesc1) {
+    swapc* s = com_this(c)->host;
+    uint32_t d[12];
+    memcpy(d, s->desc1, 48);
+    d[0] = s->w; d[1] = s->h; d[2] = s->format;
+    memcpy((void*)c->rdx, d, 48);
+    RET(c, HR_OK);
+}
+M(swap_GetFullscreenDesc) {
+    uint32_t d[5] = { 60, 1, 0, 0, 1 };
+    memcpy((void*)c->rdx, d, 20);
+    RET(c, HR_OK);
+}
+M(swap_GetHwnd) { swapc* s = com_this(c)->host; *(uint64_t*)c->rdx = s->hwnd; RET(c, HR_OK); }
 M(swap_SetFullscreenState) { RET(c, HR_OK); }
 M(swap_GetFullscreenState) { if (c->rdx) *(uint32_t*)c->rdx = 0; if (c->r8) *(uint64_t*)c->r8 = 0; RET(c, HR_OK); }
 M(swap_ResizeTarget) { RET(c, HR_OK); }
@@ -1157,9 +1377,12 @@ static const com_method swap_methods[] = {
     { "GetBuffer", swap_GetBuffer }, { "Present", swap_Present }, { "GetDesc", swap_GetDesc }, { "ResizeBuffers", swap_ResizeBuffers },
     { "SetFullscreenState", swap_SetFullscreenState }, { "GetFullscreenState", swap_GetFullscreenState },
     { "ResizeTarget", swap_ResizeTarget }, { "GetContainingOutput", swap_GetContainingOutput },
-    { "GetPrivateData", child_GetPrivateData }, { "SetPrivateData", child_SetPrivateData }, { NULL, NULL } };
-static const com_class cls_swap = { "SwapChain", "IDXGISwapChain", swap_methods, NULL };
+    { "GetDesc1", swap_GetDesc1 }, { "GetFullscreenDesc", swap_GetFullscreenDesc }, { "GetHwnd", swap_GetHwnd },
+    { "Present1", swap_Present },
+    { NULL, NULL } };
+static const com_class cls_swap = { "SwapChain", "IDXGISwapChain1", swap_methods, NULL };
 
+static void swap_create(y0_ctx* c, swapc* s, uint64_t out);
 M(fac_CreateSwapChain) {
     uint8_t* d = (uint8_t*)c->r8;
     swapc* s = calloc(1, sizeof *s);
@@ -1167,6 +1390,23 @@ M(fac_CreateSwapChain) {
     memcpy(&s->h, d + 4, 4);
     memcpy(&s->format, d + 16, 4);
     memcpy(&s->hwnd, d + 48, 8);
+    swap_create(c, s, c->r9);
+}
+M(fac_CreateSwapChainForHwnd) {
+    uint8_t* d = (uint8_t*)c->r9;
+    swapc* s = calloc(1, sizeof *s);
+    memcpy(&s->w, d, 4);
+    memcpy(&s->h, d + 4, 4);
+    memcpy(&s->format, d + 8, 4);
+    memcpy(s->desc1, d, 48);
+    s->hwnd = c->r8;
+    swap_create(c, s, ARG(c, 6));
+}
+static void swap_create(y0_ctx* c, swapc* s, uint64_t out) {
+    if (!s->desc1[0] && !s->desc1[1]) {
+        uint32_t d1[12] = { 0, 0, s->format, 0, 1, 0, 0x20, 2, 0, 0, 0, 0 };
+        memcpy(s->desc1, d1, 48);
+    }
     if (!s->w) s->w = 1280;
     if (!s->h) s->h = 720;
     s->layer = (__bridge CAMetalLayer*)y0_metal_layer(s->hwnd);
@@ -1177,7 +1417,7 @@ M(fac_CreateSwapChain) {
     s->layer.drawableSize = CGSizeMake(s->w, s->h);
     s->back = make_backbuffer(s);
     fprintf(stderr, "[y0 d3d] swapchain %ux%u format %u\n", s->w, s->h, s->format);
-    com_out(c->r9, com_new(&cls_swap, s));
+    com_out(out, com_new(&cls_swap, s));
     RET(c, HR_OK);
 }
 M(fac_EnumAdapters) {
@@ -1189,10 +1429,10 @@ M(fac_EnumAdapters) {
 M(fac_MakeWindowAssociation) { RET(c, HR_OK); }
 M(fac_IsCurrent) { RET(c, 1); }
 static const com_method fac_methods[] = {
-    { "CreateSwapChain", fac_CreateSwapChain }, { "EnumAdapters", fac_EnumAdapters }, { "EnumAdapters1", fac_EnumAdapters },
+    { "CreateSwapChain", fac_CreateSwapChain }, { "CreateSwapChainForHwnd", fac_CreateSwapChainForHwnd }, { "EnumAdapters", fac_EnumAdapters }, { "EnumAdapters1", fac_EnumAdapters },
     { "MakeWindowAssociation", fac_MakeWindowAssociation }, { "IsCurrent", fac_IsCurrent },
-    { "GetPrivateData", child_GetPrivateData }, { "SetPrivateData", child_SetPrivateData }, { NULL, NULL } };
-static const com_class cls_factory = { "Factory", "IDXGIFactory1", fac_methods, NULL };
+    { NULL, NULL } };
+static const com_class cls_factory = { "Factory", "IDXGIFactory2", fac_methods, NULL };
 
 static void adapter_desc(uint8_t* d, int v1) {
     memset(d, 0, v1 ? 312 : 304);
@@ -1217,8 +1457,7 @@ M(ad_GetParent) { addref(the_factory); com_out(c->r8, the_factory); RET(c, HR_OK
 M(ad_CheckInterfaceSupport) { if (c->r8) *(uint64_t*)c->r8 = 0x000b000000000000ull; RET(c, HR_OK); }
 static const com_method ad_methods[] = {
     { "GetDesc", ad_GetDesc }, { "GetDesc1", ad_GetDesc1 }, { "EnumOutputs", ad_EnumOutputs }, { "GetParent", ad_GetParent },
-    { "CheckInterfaceSupport", ad_CheckInterfaceSupport }, { "GetPrivateData", child_GetPrivateData },
-    { "SetPrivateData", child_SetPrivateData }, { NULL, NULL } };
+    { "CheckInterfaceSupport", ad_CheckInterfaceSupport }, { NULL, NULL } };
 static const com_class cls_adapter = { "Adapter", "IDXGIAdapter1", ad_methods, NULL };
 
 static const uint32_t out_modes[][2] = { { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 } };
@@ -1247,6 +1486,28 @@ M(out_GetDisplayModeList) {
     *n = k;
     RET(c, HR_OK);
 }
+M(out_GetDisplayModeList1) {
+    uint32_t fmt = (uint32_t)c->rdx;
+    uint32_t* n = (uint32_t*)c->r9;
+    uint8_t* list = (uint8_t*)ARG(c, 4);
+    uint32_t total = 4;
+    if (!list) { *n = total; RET(c, HR_OK); return; }
+    uint32_t k = *n < total ? *n : total;
+    for (uint32_t i = 0; i < k; i++) {
+        uint32_t m[8] = { out_modes[i][0], out_modes[i][1], 60, 1, fmt, 0, 0, 0 };
+        memcpy(list + 32 * i, m, 32);
+    }
+    *n = k;
+    RET(c, *n < total ? 0x887A0003u : HR_OK);
+}
+M(out_FindClosestMatchingMode1) {
+    uint32_t m[8] = { 1920, 1080, 60, 1, 28, 0, 0, 0 };
+    const uint32_t* want = (const uint32_t*)c->rdx;
+    if (want && want[0]) { m[0] = want[0]; m[1] = want[1]; }
+    if (want && want[4]) m[4] = want[4];
+    memcpy((void*)c->r8, m, 32);
+    RET(c, HR_OK);
+}
 M(out_FindClosestMatchingMode) {
     uint32_t m[7] = { 1920, 1080, 60, 1, 28, 0, 0 };
     const uint32_t* want = (const uint32_t*)c->rdx;
@@ -1259,8 +1520,9 @@ M(out_WaitForVBlank) { RET(c, HR_OK); }
 static const com_method out_methods[] = {
     { "GetDesc", out_GetDesc }, { "GetDisplayModeList", out_GetDisplayModeList },
     { "FindClosestMatchingMode", out_FindClosestMatchingMode }, { "WaitForVBlank", out_WaitForVBlank },
-    { "GetPrivateData", child_GetPrivateData }, { "SetPrivateData", child_SetPrivateData }, { NULL, NULL } };
-static const com_class cls_output = { "Output", "IDXGIOutput", out_methods, NULL };
+    { "GetDisplayModeList1", out_GetDisplayModeList1 }, { "FindClosestMatchingMode1", out_FindClosestMatchingMode1 },
+    { NULL, NULL } };
+static const com_class cls_output = { "Output", "IDXGIOutput1", out_methods, NULL };
 
 M(dxd_GetAdapter) { addref(the_adapter); com_out(c->rdx, the_adapter); RET(c, HR_OK); }
 M(dxd_SetGPUThreadPriority) { RET(c, HR_OK); }
@@ -1271,11 +1533,16 @@ M(dxd_QueryInterface) {
     com_out(c->r8, r);
     RET(c, HR_OK);
 }
+static uint32_t max_latency = 3;
+M(dxd_SetMaximumFrameLatency) { max_latency = (uint32_t)c->rdx ? (uint32_t)c->rdx : 3; RET(c, HR_OK); }
+M(dxd_GetMaximumFrameLatency) { if (c->rdx) *(uint32_t*)c->rdx = max_latency; RET(c, HR_OK); }
+M(dxd_GetParent) { addref(the_adapter); com_out(c->r8, the_adapter); RET(c, HR_OK); }
 static const com_method dxd_methods[] = {
-    { "QueryInterface", dxd_QueryInterface }, { "GetAdapter", dxd_GetAdapter }, { "GetParent", ad_GetParent },
+    { "QueryInterface", dxd_QueryInterface }, { "GetAdapter", dxd_GetAdapter }, { "GetParent", dxd_GetParent },
+    { "SetMaximumFrameLatency", dxd_SetMaximumFrameLatency }, { "GetMaximumFrameLatency", dxd_GetMaximumFrameLatency },
     { "SetGPUThreadPriority", dxd_SetGPUThreadPriority }, { "GetGPUThreadPriority", dxd_GetGPUThreadPriority },
-    { "GetPrivateData", child_GetPrivateData }, { "SetPrivateData", child_SetPrivateData }, { NULL, NULL } };
-static const com_class cls_dxgidev = { "DXGIDevice", "IDXGIDevice", dxd_methods, NULL };
+    { NULL, NULL } };
+static const com_class cls_dxgidev = { "DXGIDevice", "IDXGIDevice1", dxd_methods, NULL };
 
 static void init_gpu(void) {
     if (dev) return;

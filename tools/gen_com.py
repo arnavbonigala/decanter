@@ -1,13 +1,13 @@
 import re, sys, os
 
-WANT = ["IUnknown", "IDXGIObject", "IDXGIFactory", "IDXGIFactory1", "IDXGIAdapter", "IDXGIAdapter1", "IDXGIOutput",
-        "IDXGIDeviceSubObject", "IDXGISwapChain", "IDXGIDevice", "IDXGISurface", "ID3D11DeviceChild", "ID3D11Device",
+WANT = ["IUnknown", "IDXGIObject", "IDXGIFactory", "IDXGIFactory1", "IDXGIAdapter", "IDXGIAdapter1", "IDXGIOutput", "IDXGIOutput1",
+        "IDXGIDeviceSubObject", "IDXGISwapChain", "IDXGISwapChain1", "IDXGIFactory2", "IDXGIDevice", "IDXGIDevice1", "IDXGISurface", "ID3D11DeviceChild", "ID3D11Device",
         "ID3D11DeviceContext", "ID3D11Resource", "ID3D11Buffer", "ID3D11Texture1D", "ID3D11Texture2D", "ID3D11Texture3D",
         "ID3D11View", "ID3D11ShaderResourceView", "ID3D11RenderTargetView", "ID3D11DepthStencilView",
         "ID3D11UnorderedAccessView", "ID3D11VertexShader", "ID3D11PixelShader", "ID3D11GeometryShader", "ID3D11HullShader",
         "ID3D11DomainShader", "ID3D11ComputeShader", "ID3D11InputLayout", "ID3D11SamplerState", "ID3D11BlendState",
         "ID3D11DepthStencilState", "ID3D11RasterizerState", "ID3D11Asynchronous", "ID3D11Query", "ID3D11Predicate",
-        "ID3D11Counter", "ID3D11ClassLinkage", "ID3D11CommandList"]
+        "ID3D11Counter", "ID3D11ClassLinkage", "ID3D11CommandList", "IDirectInput8W", "IDirectInputDevice8W"]
 
 
 def parse(text):
@@ -32,6 +32,14 @@ def parse(text):
 
 def main(idldir, outpath):
     ifs = {"IUnknown": (None, [("QueryInterface", "HRESULT", 2), ("AddRef", "ULONG", 0), ("Release", "ULONG", 0)])}
+    ifs["IDirectInput8W"] = ("IUnknown", [(m, "HRESULT", 0) for m in ("CreateDevice", "EnumDevices", "GetDeviceStatus",
+                             "RunControlPanel", "Initialize", "FindDevice", "EnumDevicesBySemantics", "ConfigureDevices")])
+    ifs["IDirectInputDevice8W"] = ("IUnknown", [(m, "HRESULT", 0) for m in (
+        "GetCapabilities", "EnumObjects", "GetProperty", "SetProperty", "Acquire", "Unacquire", "GetDeviceState",
+        "GetDeviceData", "SetDataFormat", "SetEventNotification", "SetCooperativeLevel", "GetObjectInfo", "GetDeviceInfo",
+        "RunControlPanel", "Initialize", "CreateEffect", "EnumEffects", "GetEffectInfo", "GetForceFeedbackState",
+        "SendForceFeedbackCommand", "EnumCreatedEffectObjects", "Escape", "Poll", "SendDeviceEffect", "EnumEffectsInFile",
+        "WriteEffectToFile", "BuildActionMap", "SetActionMap", "GetImageInfo")])
     for f in sorted(os.listdir(idldir)):
         if f.endswith(".idl"):
             for k, v in parse(open(os.path.join(idldir, f)).read()).items():
