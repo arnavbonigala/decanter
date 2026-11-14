@@ -114,12 +114,62 @@ class FnLifter:
                 a += i.size
         return [seen[k] for k in sorted(seen)], set(seen)
 
+    def jt_targets(self, insns, lo, hi):
+        out = set()
+        base = self.img.base
+        for k, i in enumerate(insns):
+            if i.mnemonic != "jmp" or not i.operands or i.operands[0].type != X.X86_OP_REG:
+                continue
+            n = None
+            tab = None
+            for p in reversed(insns[max(0, k - 12):k]):
+                if tab is None and p.mnemonic in ("mov", "movsxd") and len(p.operands) == 2 and p.operands[1].type == X.X86_OP_MEM:
+                    m = p.operands[1].mem
+                    if m.index and m.scale == 4 and 0 < m.disp < self.img.size and m.base != X.X86_REG_RIP:
+                        tab = base + m.disp
+                if n is None and p.mnemonic == "cmp" and len(p.operands) == 2 and p.operands[1].type == X.X86_OP_IMM:
+                    n = p.operands[1].imm + 1
+            if tab is None:
+                continue
+            cap = n if n and 0 < n <= 4096 else 256
+            for j in range(cap):
+                try:
+                    e = int.from_bytes(self.img.code(tab + 4 * j, 4), "little")
+                except Exception:
+                    break
+                t = base + e
+                if not (lo <= t < hi):
+                    if n:
+                        continue
+                    break
+                out.add(t)
+        return out
+
+    def add_jt(self, insns, addrs, known_starts):
+        text_lo = self.img.base + self.img.text[1]
+        text_hi = text_lo + self.img.text[2]
+        span_lo = min(addrs) - 0x100000
+        span_hi = max(addrs) + 0x100000
+        for _ in range(8):
+            new = [t for t in self.jt_targets(insns, max(text_lo, span_lo), min(text_hi, span_hi)) if t not in addrs]
+            if not new:
+                break
+            for t in new:
+                more, ma = self.rd_decode(t, text_lo, text_hi, known_starts or set())
+                for i in more:
+                    if i.address not in addrs:
+                        insns.append(i)
+                        addrs.add(i.address)
+        insns.sort(key=lambda i: i.address)
+        return insns, addrs
+
     def lift_synthetic(self, start_rva, known_starts, name=None):
         text_lo = self.img.base + self.img.text[1]
         text_hi = text_lo + self.img.text[2]
         insns, addrs = self.rd_decode(self.img.base + start_rva, text_lo, text_hi, known_starts)
         if not insns:
             return None
+        insns, addrs = self.add_jt(insns, addrs, known_starts)
         return self._emit(name or f"f_{start_rva:x}", insns, addrs, known_starts, eh=False, ranges=None, entry=self.img.base + start_rva)
 
     def lift_function(self, func, name=None, known_starts=None):
@@ -132,6 +182,7 @@ class FnLifter:
             for i in self.disasm_range(b, e):
                 insns.append(i)
                 addrs.add(i.address)
+        insns, addrs = self.add_jt(insns, addrs, known_starts)
         eh = bool(func.get("unwind", {}).get("flags", 0) & 3)
         return self._emit(name, insns, addrs, known_starts, eh=eh, ranges=ranges)
 
