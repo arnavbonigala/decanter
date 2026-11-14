@@ -23,7 +23,7 @@ typedef struct hobj {
     int fd;
     pthread_mutex_t m;
     pthread_cond_t cv;
-    int manual, signaled;
+    int manual, signaled, suspended;
     long count, max;
     pthread_t owner;
     int recursion;
@@ -426,8 +426,11 @@ static void* thread_main(void* arg) {
     c->rsp -= 8;
     *(uint64_t*)c->rsp = 0;
     c->rcx = ts.param;
-    y0_dispatch(c, ts.start);
     hobj* o = hget(ts.handle);
+    pthread_mutex_lock(&o->m);
+    while (o->suspended) pthread_cond_wait(&o->cv, &o->m);
+    pthread_mutex_unlock(&o->m);
+    y0_dispatch(c, ts.start);
     pthread_mutex_lock(&o->m);
     o->exit_code = (uint32_t)c->rax;
     o->signaled = 1;
@@ -446,7 +449,7 @@ static void h_CreateThread(y0_ctx* c) {
     ts->handle = h;
     uint32_t flags = (uint32_t)ARG(c, 4);
     uint32_t* tid = (uint32_t*)ARG(c, 5);
-    if (flags & 4) y0_log("CreateThread suspended start not deferred");
+    o->suspended = (flags & 4) != 0;
     pthread_attr_t a;
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, 16 << 20);
@@ -455,7 +458,16 @@ static void h_CreateThread(y0_ctx* c) {
     if (tid) { uint64_t t; pthread_threadid_np(o->thread, &t); *tid = (uint32_t)t; }
     RET(c, h);
 }
-static void h_ResumeThread(y0_ctx* c) { RET(c, 0); }
+static void h_ResumeThread(y0_ctx* c) {
+    hobj* o = hget(c->rcx);
+    if (!o) { RET(c, 0xffffffffu); return; }
+    pthread_mutex_lock(&o->m);
+    int prev = o->suspended;
+    if (prev) o->suspended--;
+    pthread_cond_broadcast(&o->cv);
+    pthread_mutex_unlock(&o->m);
+    RET(c, (uint32_t)prev);
+}
 static void h_GetExitCodeThread(y0_ctx* c) {
     hobj* o = hget(c->rcx);
     if (!o) { RET(c, 0); return; }
