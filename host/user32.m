@@ -6,7 +6,8 @@
 #include <pthread.h>
 
 enum { WM_CREATE = 1, WM_DESTROY = 2, WM_MOVE = 3, WM_SIZE = 5, WM_ACTIVATE = 6, WM_SETFOCUS = 7, WM_KILLFOCUS = 8, WM_CLOSE = 0x10,
-       WM_QUIT = 0x12, WM_ACTIVATEAPP = 0x1c, WM_NCCREATE = 0x81, WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_CHAR = 0x102,
+       WM_QUIT = 0x12, WM_SHOWWINDOW = 0x18, WM_ACTIVATEAPP = 0x1c, WM_WINDOWPOSCHANGING = 0x46, WM_WINDOWPOSCHANGED = 0x47,
+       WM_NCACTIVATE = 0x86, WM_NCCREATE = 0x81, WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_CHAR = 0x102,
        WM_SYSKEYDOWN = 0x104, WM_SYSKEYUP = 0x105, WM_INPUT = 0xff, WM_MOUSEMOVE = 0x200, WM_LBUTTONDOWN = 0x201,
        WM_LBUTTONUP = 0x202, WM_RBUTTONDOWN = 0x204, WM_RBUTTONUP = 0x205, WM_MBUTTONDOWN = 0x207, WM_MBUTTONUP = 0x208,
        WM_MOUSEWHEEL = 0x20a };
@@ -21,7 +22,7 @@ typedef struct wnd {
     uint64_t userdata;
     int32_t style, exstyle;
     int32_t x, y, w, h;
-    int alive;
+    int alive, visible;
     uint16_t title[256];
 } wnd;
 
@@ -110,15 +111,86 @@ void y0_di_reset_keys(void);
 - (BOOL)acceptsFirstResponder { return YES; }
 @end
 
+
+static uint64_t active_hwnd;
 static int assume_active;
+
+static void smsg(y0_ctx* c, wnd* w, uint32_t msg, uint64_t wp, uint64_t lp) {
+    if (c) wsend(c, w, msg, wp, lp); else post(w->id, msg, wp, lp);
+}
+
+static void deactivate(y0_ctx* c, wnd* w) {
+    if (active_hwnd != w->id) return;
+    active_hwnd = 0;
+    smsg(c, w, WM_NCACTIVATE, 0, 0);
+    smsg(c, w, WM_ACTIVATE, 0, 0);
+    smsg(c, w, WM_ACTIVATEAPP, 0, 0);
+    smsg(c, w, WM_KILLFOCUS, 0, 0);
+    memset(keystate, 0, sizeof keystate);
+    y0_di_reset_keys();
+}
+
+static void activate(y0_ctx* c, wnd* w) {
+    if (active_hwnd == w->id) return;
+    wnd* old = wget(active_hwnd);
+    uint64_t was = active_hwnd;
+    if (old) {
+        active_hwnd = 0;
+        smsg(c, old, WM_NCACTIVATE, 0, w->id);
+        smsg(c, old, WM_ACTIVATE, 0, w->id);
+        smsg(c, old, WM_KILLFOCUS, 0, w->id);
+    }
+    active_hwnd = w->id;
+    if (!was) smsg(c, w, WM_ACTIVATEAPP, 1, 0);
+    smsg(c, w, WM_NCACTIVATE, 1, 0);
+    smsg(c, w, WM_ACTIVATE, 1, was);
+    smsg(c, w, WM_SETFOCUS, 0, was);
+}
+
+static void send_pos(y0_ctx* c, wnd* w, uint32_t msg, uint32_t flags) {
+    uint64_t wp[5] = { w->id, 0, 0, 0, 0 };
+    int32_t g[4] = { w->x, w->y, w->w, w->h };
+    memcpy((uint8_t*)wp + 16, g, 16);
+    memcpy((uint8_t*)wp + 32, &flags, 4);
+    smsg(c, w, msg, 0, (uint64_t)wp);
+}
+
+static void show_window(y0_ctx* c, wnd* w, int cmd) {
+    int was = w->visible;
+    if (cmd == 0) {
+        if (was) {
+            smsg(c, w, WM_SHOWWINDOW, 0, 0);
+            send_pos(c, w, WM_WINDOWPOSCHANGING, 0x80);
+            w->visible = 0;
+            deactivate(c, w);
+            [w->ns orderOut:nil];
+            send_pos(c, w, WM_WINDOWPOSCHANGED, 0x80);
+        }
+        return;
+    }
+    int noact = cmd == 4 || cmd == 7 || cmd == 8;
+    if (!was) {
+        smsg(c, w, WM_SHOWWINDOW, 1, 0);
+        send_pos(c, w, WM_WINDOWPOSCHANGING, 0x40);
+        w->visible = 1;
+    }
+    if (noact) {
+        [w->ns orderFront:nil];
+    } else {
+        [NSApp activateIgnoringOtherApps:YES];
+        activate(c, w);
+        [w->ns makeKeyAndOrderFront:nil];
+    }
+    if (!was) send_pos(c, w, WM_WINDOWPOSCHANGED, 0x40);
+}
 
 @interface Y0WinDelegate : NSObject <NSWindowDelegate>
 @property uint64_t hwnd;
 @end
 @implementation Y0WinDelegate
 - (BOOL)windowShouldClose:(NSWindow*)sender { post(self.hwnd, WM_CLOSE, 0, 0); return NO; }
-- (void)windowDidBecomeKey:(NSNotification*)n { post(self.hwnd, WM_ACTIVATEAPP, 1, 0); post(self.hwnd, WM_ACTIVATE, 1, 0); post(self.hwnd, WM_SETFOCUS, 0, 0); }
-- (void)windowDidResignKey:(NSNotification*)n { if (assume_active) return; post(self.hwnd, WM_ACTIVATEAPP, 0, 0); post(self.hwnd, WM_ACTIVATE, 0, 0); post(self.hwnd, WM_KILLFOCUS, 0, 0); memset(keystate, 0, sizeof keystate); y0_di_reset_keys(); }
+- (void)windowDidBecomeKey:(NSNotification*)n { wnd* w = wget(self.hwnd); if (w && w->visible) activate(pump_ctx, w); }
+- (void)windowDidResignKey:(NSNotification*)n { if (assume_active) return; wnd* w = wget(self.hwnd); if (w) deactivate(pump_ctx, w); }
 @end
 
 static void app_init(void) {
@@ -317,27 +389,29 @@ static void h_CreateWindowExW(y0_ctx* c) {
     memcpy(cs + 64, &cls, 8);
     wsend(c, o, WM_NCCREATE, 0, (uint64_t)cs);
     wsend(c, o, WM_CREATE, 0, (uint64_t)cs);
-    if (style & 0x10000000) [o->ns makeKeyAndOrderFront:nil];
+    send_pos(c, o, WM_WINDOWPOSCHANGING, 0x14);
+    send_pos(c, o, WM_WINDOWPOSCHANGED, 0x14);
+    smsg(c, o, WM_SIZE, 0, (uint64_t)(uint16_t)w | (uint64_t)(uint16_t)h << 16);
+    smsg(c, o, WM_MOVE, 0, (uint64_t)(uint16_t)x | (uint64_t)(uint16_t)y << 16);
+    if (style & 0x10000000) show_window(c, o, 5);
     RET(c, o->id);
 }
 
 static void h_ShowWindow(y0_ctx* c) {
     wnd* w = wget(c->rcx);
-    if (w) {
-        if ((uint32_t)c->rdx) { [w->ns makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; }
-        else [w->ns orderOut:nil];
-    }
-    RET(c, 1);
+    int was = w && w->visible;
+    if (w) show_window(c, w, (int)(uint32_t)c->rdx);
+    RET(c, was);
 }
 static void h_ShowWindowAsync(y0_ctx* c) { h_ShowWindow(c); }
 static void h_UpdateWindow(y0_ctx* c) { RET(c, 1); }
 static void h_DestroyWindow(y0_ctx* c) {
     wnd* w = wget(c->rcx);
-    if (w) { wsend(c, w, WM_DESTROY, 0, 0); [w->ns close]; w->alive = 0; }
+    if (w) { w->visible = 0; deactivate(c, w); wsend(c, w, WM_DESTROY, 0, 0); [w->ns close]; w->alive = 0; }
     RET(c, 1);
 }
 static void h_IsWindow(y0_ctx* c) { wnd* w = wget(c->rcx); RET(c, w && w->alive); }
-static void h_IsWindowVisible(y0_ctx* c) { wnd* w = wget(c->rcx); RET(c, w && [w->ns isVisible]); }
+static void h_IsWindowVisible(y0_ctx* c) { wnd* w = wget(c->rcx); RET(c, w && w->visible); }
 
 static void h_PeekMessageW(y0_ctx* c) {
     pump_ctx = c;
@@ -419,7 +493,8 @@ static void h_SetWindowPos(y0_ctx* c) {
     wnd* w = wget(c->rcx);
     uint32_t flags = (uint32_t)ARG(c, 6);
     if (w && !(flags & 1)) resize(w, (int32_t)c->r8, (int32_t)c->r9, (int32_t)ARG(c, 4), (int32_t)ARG(c, 5));
-    if (w && (flags & 0x40)) [w->ns makeKeyAndOrderFront:nil];
+    if (w && (flags & 0x40)) show_window(c, w, 5);
+    if (w && (flags & 0x80)) show_window(c, w, 0);
     RET(c, 1);
 }
 static void h_MoveWindow(y0_ctx* c) {
@@ -570,11 +645,11 @@ static void h_GetRawInputData(y0_ctx* c) {
     RET(c, 48);
 }
 
-static void h_GetActiveWindow(y0_ctx* c) { wnd* w = front_window(); RET(c, w ? w->id : 0); }
-static void h_GetForegroundWindow(y0_ctx* c) { wnd* w = front_window(); RET(c, w && [w->ns isKeyWindow] ? w->id : 0); }
-static void h_GetFocus(y0_ctx* c) { h_GetForegroundWindow(c); }
-static void h_SetFocus(y0_ctx* c) { RET(c, c->rcx); }
-static void h_SetForegroundWindow(y0_ctx* c) { wnd* w = wget(c->rcx); if (w) [w->ns makeKeyAndOrderFront:nil]; RET(c, 1); }
+static void h_GetActiveWindow(y0_ctx* c) { RET(c, active_hwnd); }
+static void h_GetForegroundWindow(y0_ctx* c) { RET(c, active_hwnd); }
+static void h_GetFocus(y0_ctx* c) { RET(c, active_hwnd); }
+static void h_SetFocus(y0_ctx* c) { uint64_t old = active_hwnd; wnd* w = wget(c->rcx); if (w && w->visible) show_window(c, w, 5); RET(c, old); }
+static void h_SetForegroundWindow(y0_ctx* c) { wnd* w = wget(c->rcx); if (w && w->visible) show_window(c, w, 5); RET(c, w != NULL); }
 static void h_GetDesktopWindow(y0_ctx* c) { RET(c, 0x1fffe); }
 static void h_GetParent(y0_ctx* c) { RET(c, 0); }
 static void h_EnumWindows(y0_ctx* c) { RET(c, 1); }
