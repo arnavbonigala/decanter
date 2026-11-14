@@ -57,6 +57,7 @@ class Lifter:
         self.img = img
         self.md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
         self.md.detail = True
+        self.lv = False
 
     def gpr(self, reg):
         if reg in R64:
@@ -103,7 +104,7 @@ class Lifter:
         else:
             if m.base:
                 parts.append(f"c->{R64[m.base]}" if m.base in R64 else self.rd_reg(m.base))
-            if m.index:
+            if m.index and m.index not in (X.X86_REG_RIZ, X.X86_REG_EIZ):
                 parts.append(f"({self.rd_reg(m.index)}*{m.scale})")
             if m.disp or not parts:
                 parts.append(f"(int64_t){m.disp}")
@@ -122,6 +123,8 @@ class Lifter:
             return f"0x{op.imm & 0xffffffffffffffff:x}ULL"
         if op.type == X.X86_OP_MEM:
             sz = sz or op.size
+            if self.lv:
+                return f"((uint64_t)({UT[sz]})_lv)"
             return f"Y0_LD({UT[sz]},{self.addr(op, insn)})"
         raise Unsupported("rd operand")
 
@@ -130,6 +133,8 @@ class Lifter:
             return self.wr_reg(op.reg, expr)
         if op.type == X.X86_OP_MEM:
             sz = sz or op.size
+            if self.lv:
+                return f"_lv=({UT[sz]})({expr});"
             return f"Y0_ST({UT[sz]},{self.addr(op, insn)},{expr});"
         raise Unsupported("wr operand")
 
@@ -145,34 +150,57 @@ class Lifter:
 
     def flags_logic(self, res, sz):
         return (f"c->rflags=(c->rflags&~(Y0_CF|Y0_OF|Y0_ZF|Y0_SF|Y0_PF|Y0_AF));"
-                f"{{uint64_t _r=({res})&{MASK[sz]};"
-                f"if(!_r)c->rflags|=Y0_ZF;"
-                f"if(_r>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;"
-                f"if(y0_pf(_r))c->rflags|=Y0_PF;}}")
+                f"{{uint64_t _y0f_r=({res})&{MASK[sz]};"
+                f"if(!_y0f_r)c->rflags|=Y0_ZF;"
+                f"if(_y0f_r>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;"
+                f"if(y0_pf(_y0f_r))c->rflags|=Y0_PF;}}c->fundef=Y0_AF;")
 
     def flags_add(self, a, b, sz, carry=None):
         c0 = "0" if carry is None else carry
-        return (f"{{uint64_t _a=({a})&{MASK[sz]},_b=({b})&{MASK[sz]},_c={c0};"
-                f"__uint128_t _w=(__uint128_t)_a+_b+_c;uint64_t _r=(uint64_t)_w&{MASK[sz]};"
+        return (f"{{uint64_t _y0f_a=({a})&{MASK[sz]},_y0f_b=({b})&{MASK[sz]},_y0f_c={c0};"
+                f"__uint128_t _y0f_w=(__uint128_t)_y0f_a+_y0f_b+_y0f_c;uint64_t _y0f_r=(uint64_t)_y0f_w&{MASK[sz]};"
                 f"c->rflags&=~(Y0_CF|Y0_OF|Y0_ZF|Y0_SF|Y0_PF|Y0_AF);"
-                f"if((_w>>{sz * 8})&1)c->rflags|=Y0_CF;"
-                f"if(((_a^_r)&(_b^_r))>>{sz * 8 - 1}&1)c->rflags|=Y0_OF;"
-                f"if(((_a^_b^_r)>>4)&1)c->rflags|=Y0_AF;"
-                f"if(!_r)c->rflags|=Y0_ZF;if(_r>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;"
-                f"if(y0_pf(_r))c->rflags|=Y0_PF;}}")
+                f"if((_y0f_w>>{sz * 8})&1)c->rflags|=Y0_CF;"
+                f"if(((_y0f_a^_y0f_r)&(_y0f_b^_y0f_r))>>{sz * 8 - 1}&1)c->rflags|=Y0_OF;"
+                f"if(((_y0f_a^_y0f_b^_y0f_r)>>4)&1)c->rflags|=Y0_AF;"
+                f"if(!_y0f_r)c->rflags|=Y0_ZF;if(_y0f_r>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;"
+                f"if(y0_pf(_y0f_r))c->rflags|=Y0_PF;}}c->fundef=0;")
 
     def flags_sub(self, a, b, sz, borrow=None, cmp_only=False):
         c0 = "0" if borrow is None else borrow
-        return (f"{{uint64_t _a=({a})&{MASK[sz]},_b=({b})&{MASK[sz]},_c={c0};"
-                f"__uint128_t _w=(__uint128_t)_a-_b-_c;uint64_t _r=(uint64_t)_w&{MASK[sz]};"
+        return (f"{{uint64_t _y0f_a=({a})&{MASK[sz]},_y0f_b=({b})&{MASK[sz]},_y0f_c={c0};"
+                f"__uint128_t _y0f_w=(__uint128_t)_y0f_a-_y0f_b-_y0f_c;uint64_t _y0f_r=(uint64_t)_y0f_w&{MASK[sz]};"
                 f"c->rflags&=~(Y0_CF|Y0_OF|Y0_ZF|Y0_SF|Y0_PF|Y0_AF);"
-                f"if((_w>>{sz * 8})&1)c->rflags|=Y0_CF;"
-                f"if(((_a^_b)&(_a^_r))>>{sz * 8 - 1}&1)c->rflags|=Y0_OF;"
-                f"if(((_a^_b^_r)>>4)&1)c->rflags|=Y0_AF;"
-                f"if(!_r)c->rflags|=Y0_ZF;if(_r>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;"
-                f"if(y0_pf(_r))c->rflags|=Y0_PF;}}")
+                f"if((_y0f_w>>{sz * 8})&1)c->rflags|=Y0_CF;"
+                f"if(((_y0f_a^_y0f_b)&(_y0f_a^_y0f_r))>>{sz * 8 - 1}&1)c->rflags|=Y0_OF;"
+                f"if(((_y0f_a^_y0f_b^_y0f_r)>>4)&1)c->rflags|=Y0_AF;"
+                f"if(!_y0f_r)c->rflags|=Y0_ZF;if(_y0f_r>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;"
+                f"if(y0_pf(_y0f_r))c->rflags|=Y0_PF;}}c->fundef=0;")
 
     def lift_insn(self, insn, local_labels):
+        m = insn.mnemonic.split(" ")[-1]
+        memops = [o for o in insn.operands if o.type == X.X86_OP_MEM]
+        locked = 0xF0 in insn.prefix or (m == "xchg" and memops)
+        if not (locked and memops) or m in ("xadd", "cmpxchg"):
+            return self._lift_insn(insn, local_labels)
+        mop = memops[0]
+        sz = mop.size
+        if sz not in UT:
+            raise Unsupported(f"locked {m} size {sz}")
+        t = UT[sz]
+        a = self.addr(mop, insn)
+        self.lv = True
+        try:
+            body = "".join(self._lift_insn(insn, local_labels))
+        finally:
+            self.lv = False
+        if "return" in body or "goto" in body:
+            raise Unsupported(f"locked {m} control flow")
+        return [f"{{uint64_t _la={a};if(_la&{sz - 1}){{{t} _lv=Y0_LD({t},_la);{body}Y0_ST({t},_la,_lv);}}"
+                f"else{{{t} _old=__atomic_load_n(({t}*)_la,__ATOMIC_SEQ_CST);for(;;){{{t} _lv=_old;{body}"
+                f"if(__atomic_compare_exchange_n(({t}*)_la,&_old,_lv,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST))break;}}}}}}"]
+
+    def _lift_insn(self, insn, local_labels):
         m = insn.mnemonic
         for pre in ("rep ", "repe ", "repz ", "repne ", "repnz ", "lock "):
             if m.startswith(pre):
@@ -193,9 +221,9 @@ class Lifter:
         if m == "std":
             return ["c->rflags|=Y0_DF;"]
         if m == "stc":
-            return ["c->rflags|=Y0_CF;"]
+            return ["c->rflags|=Y0_CF;c->fundef&=~Y0_CF;"]
         if m == "clc":
-            return ["c->rflags&=~Y0_CF;"]
+            return ["c->rflags&=~Y0_CF;c->fundef&=~Y0_CF;"]
         if m == "cmc":
             return ["c->rflags^=Y0_CF;"]
         if m == "mov" or m == "movabs":
@@ -226,14 +254,18 @@ class Lifter:
                 emit(self.flags_add(a, b, sz))
                 dst_store(f"({a})+({b})", sz)
             elif m == "adc":
-                emit(self.flags_add(a, b, sz, carry="(c->rflags&Y0_CF?1:0)"))
-                dst_store(f"({a})+({b})+(c->rflags&Y0_CF?1:0)", sz)
+                emit("{uint64_t _cin=(c->rflags&Y0_CF)?1:0;")
+                emit(self.flags_add(a, b, sz, carry="_cin"))
+                dst_store(f"({a})+({b})+_cin", sz)
+                emit("}")
             elif m == "sub":
                 emit(self.flags_sub(a, b, sz))
                 dst_store(f"({a})-({b})", sz)
             elif m == "sbb":
-                emit(self.flags_sub(a, b, sz, borrow="(c->rflags&Y0_CF?1:0)"))
-                dst_store(f"({a})-({b})-(c->rflags&Y0_CF?1:0)", sz)
+                emit("{uint64_t _cin=(c->rflags&Y0_CF)?1:0;")
+                emit(self.flags_sub(a, b, sz, borrow="_cin"))
+                dst_store(f"({a})-({b})-_cin", sz)
+                emit("}")
             elif m == "cmp":
                 emit(self.flags_sub(a, b, sz))
             elif m == "test":
@@ -246,9 +278,9 @@ class Lifter:
         if m in ("inc", "dec"):
             sz = self.opsz(ops[0])
             a = self.rd(ops[0], insn, sz)
-            emit(f"{{uint64_t _cf=c->rflags&Y0_CF;")
+            emit(f"{{uint64_t _cf=c->rflags&Y0_CF;uint32_t _fu=c->fundef&Y0_CF;")
             emit(self.flags_add(a, "1", sz) if m == "inc" else self.flags_sub(a, "1", sz))
-            emit("c->rflags=(c->rflags&~Y0_CF)|_cf;}")
+            emit("c->rflags=(c->rflags&~Y0_CF)|_cf;c->fundef=_fu;}")
             dst_store(f"({a}){'+' if m == 'inc' else '-'}1", sz)
             return out
         if m == "neg":
@@ -263,87 +295,99 @@ class Lifter:
             return out
         if m in ("shl", "sal", "shr", "sar"):
             sz = self.opsz(ops[0])
-            a = self.rd(ops[0], insn, sz)
+            w = sz * 8
+            a = f"(({self.rd(ops[0], insn, sz)})&{MASK[sz]})"
             cnt = self.rd(ops[1], insn) if len(ops) > 1 else "1"
             cmask = 63 if sz == 8 else 31
             if m in ("shl", "sal"):
-                expr = f"(({a})<<_n)"
-                cf = f"((({a})>>({sz * 8}-_n))&1)"
+                expr = f"(_n>={w}?0:(_a<<_n))"
+                cf = f"(_n<={w}?((_a>>({w}-_n))&1):0)"
+                of = f"(((_res>>{w - 1})&1)^(c->rflags&Y0_CF?1:0))"
             elif m == "shr":
-                expr = f"(({a})>>_n)"
-                cf = f"((({a})>>(_n-1))&1)"
+                expr = f"(_n>={w}?0:(_a>>_n))"
+                cf = f"(_n<={w}?((_a>>(_n-1))&1):0)"
+                of = f"((_a>>{w - 1})&1)"
             else:
-                expr = f"((uint64_t)((({ST[sz]})({a}))>>_n))"
-                cf = f"((({ST[sz]})({a})>>(_n-1))&1)"
-            emit(f"{{unsigned _n=({cnt})&{cmask};if(_n){{")
+                expr = f"((uint64_t)(((int64_t)({ST[sz]})_a)>>(_n>={w}?{w - 1}:_n)))"
+                cf = f"((((int64_t)({ST[sz]})_a)>>(_n>{w}?{w - 1}:_n-1))&1)"
+                of = "0"
+            emit(f"{{unsigned _n=({cnt})&{cmask};if(_n){{uint64_t _a={a};")
             emit(f"uint64_t _res=({expr})&{MASK[sz]};")
-            emit(f"c->rflags&=~(Y0_CF|Y0_ZF|Y0_SF|Y0_PF);")
+            emit(f"c->rflags&=~(Y0_CF|Y0_ZF|Y0_SF|Y0_PF|Y0_AF);")
             emit(f"if({cf})c->rflags|=Y0_CF;")
-            emit(f"if(!_res)c->rflags|=Y0_ZF;if(_res>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;if(y0_pf(_res))c->rflags|=Y0_PF;")
+            emit(f"c->rflags&=~Y0_OF;if(_n==1&&{of})c->rflags|=Y0_OF;")
+            emit(f"if(!_res)c->rflags|=Y0_ZF;if(_res>>{w - 1}&1)c->rflags|=Y0_SF;if(y0_pf(_res))c->rflags|=Y0_PF;")
+            emit(f"c->fundef=Y0_AF|(_n!=1?Y0_OF:0)|(_n>={w}&&{1 if m != 'sar' else 0}?Y0_CF:0);")
             emit(self.wr(ops[0], insn, "_res", sz))
-            emit("}}")
+            emit("}" + (f"else{{{self.wr(ops[0], insn, self.rd(ops[0], insn, 4), 4)}}}" if sz == 4 and ops[0].type == X.X86_OP_REG else "") + "}")
             return out
         if m in ("rol", "ror"):
             sz = self.opsz(ops[0])
             a = self.rd(ops[0], insn, sz)
             cnt = self.rd(ops[1], insn) if len(ops) > 1 else "1"
             w = sz * 8
+            cmask = 63 if sz == 8 else 31
             if m == "rol":
-                expr = f"((_v<<_n)|(_v>>({w}-_n)))"
+                expr = f"(_n?((_v<<_n)|(_v>>({w}-_n))):_v)"
+                cf = "(_res&1)"
+                of = f"(((_res>>{w - 1})&1)^(_res&1))"
             else:
-                expr = f"((_v>>_n)|(_v<<({w}-_n)))"
-            emit(f"{{unsigned _n=({cnt})&{w - 1};if(_n){{uint64_t _v=({a})&{MASK[sz]};uint64_t _res={expr}&{MASK[sz]};")
+                expr = f"(_n?((_v>>_n)|(_v<<({w}-_n))):_v)"
+                cf = f"((_res>>{w - 1})&1)"
+                of = f"(((_res>>{w - 1})^(_res>>{w - 2}))&1)"
+            emit(f"{{unsigned _m=({cnt})&{cmask};if(_m){{unsigned _n=_m%{w};uint64_t _v=({a})&{MASK[sz]};uint64_t _res={expr}&{MASK[sz]};")
             emit(self.wr(ops[0], insn, "_res", sz))
-            emit("}}")
+            emit(f"c->rflags&=~(Y0_CF|Y0_OF);if({cf})c->rflags|=Y0_CF;if(_m==1&&{of})c->rflags|=Y0_OF;")
+            emit(f"c->fundef=(c->fundef&~(Y0_CF|Y0_OF))|(_m!=1?Y0_OF:0);")
+            emit("}" + (f"else{{{self.wr(ops[0], insn, self.rd(ops[0], insn, 4), 4)}}}" if sz == 4 and ops[0].type == X.X86_OP_REG else "") + "}")
             return out
-        if m == "imul":
+        if m in ("imul", "mul"):
             sz = self.opsz(ops[0])
+            w = sz * 8
+            FL = "c->rflags&=~(Y0_CF|Y0_OF);if(_ov)c->rflags|=(Y0_CF|Y0_OF);c->fundef=Y0_SF|Y0_ZF|Y0_AF|Y0_PF;"
             if len(ops) == 1:
-                a = f"({ST[sz]})(c->rax&{MASK[sz]})"
-                b = f"({ST[sz]})({self.rd(ops[0], insn, sz)})"
-                if sz == 1:
-                    emit(f"c->rax=(c->rax&~0xffffULL)|((uint16_t)((int16_t)({a})*(int16_t)({b})));")
+                b = self.rd(ops[0], insn, sz)
+                if m == "imul":
+                    emit(f"{{__int128 _p=(__int128)({ST[sz]})(c->rax&{MASK[sz]})*(__int128)({ST[sz]})({b});")
+                    emit(f"int _ov=(_p!=(__int128)({ST[sz]})_p);")
                 else:
-                    emit(f"{{__int128 _p=(__int128)({a})*({b});")
-                    emit(self.wr_reg(R64[X.X86_REG_RAX] and {4: X.X86_REG_EAX, 8: X.X86_REG_RAX, 2: X.X86_REG_AX}[sz], f"(uint64_t)_p"))
-                    hreg = {2: X.X86_REG_DX, 4: X.X86_REG_EDX, 8: X.X86_REG_RDX}[sz]
-                    emit(self.wr_reg(hreg, f"(uint64_t)(_p>>{sz * 8})"))
-                    emit("}")
+                    emit(f"{{__uint128_t _p=(__uint128_t)(c->rax&{MASK[sz]})*(__uint128_t)(({b})&{MASK[sz]});")
+                    emit(f"int _ov=((_p>>{w})!=0);")
+                if sz == 1:
+                    emit("c->rax=(c->rax&~0xffffULL)|((uint64_t)_p&0xffff);")
+                else:
+                    emit(self.wr_reg({2: X.X86_REG_AX, 4: X.X86_REG_EAX, 8: X.X86_REG_RAX}[sz], "(uint64_t)_p"))
+                    emit(self.wr_reg({2: X.X86_REG_DX, 4: X.X86_REG_EDX, 8: X.X86_REG_RDX}[sz], f"(uint64_t)(_p>>{w})"))
+                emit(FL + "}")
                 return out
             a = f"({ST[sz]})({self.rd(ops[-2], insn, sz)})"
             b = f"({ST[sz]})({self.rd(ops[-1], insn, sz)})"
-            dst_store(f"({a})*({b})", sz)
-            return out
-        if m == "mul":
-            sz = self.opsz(ops[0])
-            a = f"(c->rax&{MASK[sz]})"
-            b = self.rd(ops[0], insn, sz)
-            if sz == 1:
-                emit(f"c->rax=(c->rax&~0xffffULL)|((uint16_t)(({a})*({b})));")
-            else:
-                emit(f"{{__uint128_t _p=(__uint128_t)({a})*({b});")
-                emit(self.wr_reg({2: X.X86_REG_AX, 4: X.X86_REG_EAX, 8: X.X86_REG_RAX}[sz], "(uint64_t)_p"))
-                emit(self.wr_reg({2: X.X86_REG_DX, 4: X.X86_REG_EDX, 8: X.X86_REG_RDX}[sz], f"(uint64_t)(_p>>{sz * 8})"))
-                emit("}")
+            emit(f"{{__int128 _p=(__int128)({a})*(__int128)({b});int _ov=(_p!=(__int128)({ST[sz]})_p);")
+            emit(self.wr(ops[0], insn, "(uint64_t)_p", sz))
+            emit(FL + "}")
             return out
         if m in ("div", "idiv"):
             sz = self.opsz(ops[0])
             d = self.rd(ops[0], insn, sz)
             if sz == 1:
                 raise Unsupported("div8")
+            w = sz * 8
             lo = {2: "(c->rax&0xffff)", 4: "(c->rax&0xffffffff)", 8: "c->rax"}[sz]
             hi = {2: "(c->rdx&0xffff)", 4: "(c->rdx&0xffffffff)", 8: "c->rdx"}[sz]
+            de = f"{{y0_trap(c,0x{insn.address:x}ULL,\"#DE\");return;}}"
+            uraw = f"((((__uint128_t){hi})<<{w})|(__uint128_t){lo})"
             if m == "div":
-                num = f"(((__uint128_t){hi}<<{sz * 8})|{lo})"
-                emit(f"{{__uint128_t _n={num};uint64_t _d=({d})&{MASK[sz]};if(!_d)y0_trap(c,0x{insn.address:x}ULL,\"#DE\");")
-                emit(f"uint64_t _q=(uint64_t)(_n/_d),_r=(uint64_t)(_n%_d);")
+                emit(f"{{__uint128_t _n={uraw};uint64_t _d=({d})&{MASK[sz]};if(!_d){de}")
+                emit(f"__uint128_t _qq=_n/_d;if(_qq>>{w}){de}uint64_t _q=(uint64_t)_qq,_r=(uint64_t)(_n%_d);")
             else:
-                num = f"(((__int128){hi}<<{sz * 8})|{lo})"
-                emit(f"{{__int128 _n={num};int64_t _d=({ST[sz]})({d});if(!_d)y0_trap(c,0x{insn.address:x}ULL,\"#DE\");")
-                emit(f"uint64_t _q=(uint64_t)(int64_t)(_n/_d),_r=(uint64_t)(int64_t)(_n%_d);")
+                sn = {2: "(__int128)(int32_t)(uint32_t)", 4: "(__int128)(int64_t)(uint64_t)", 8: "(__int128)"}[sz]
+                emit(f"{{__int128 _n={sn}{uraw};__int128 _d=({ST[sz]})({d});if(!_d){de}")
+                if sz == 8:
+                    emit(f"if(_d==-1&&_n==(__int128)((__uint128_t)1<<127)){de}")
+                emit(f"__int128 _qq=_n/_d;if(_qq!=(__int128)({ST[sz]})_qq){de}uint64_t _q=(uint64_t)_qq,_r=(uint64_t)(_n%_d);")
             emit(self.wr_reg({2: X.X86_REG_AX, 4: X.X86_REG_EAX, 8: X.X86_REG_RAX}[sz], "_q"))
             emit(self.wr_reg({2: X.X86_REG_DX, 4: X.X86_REG_EDX, 8: X.X86_REG_RDX}[sz], "_r"))
-            emit("}")
+            emit("c->fundef=Y0_CF|Y0_OF|Y0_SF|Y0_ZF|Y0_AF|Y0_PF;}")
             return out
         if m in ("cwde", "cdqe", "cbw"):
             if m == "cbw":
@@ -396,12 +440,65 @@ class Lifter:
             emit(self.wr(ops[1], insn, "_t", sz))
             emit("}")
             return out
+        if m == "stmxcsr":
+            return [f"Y0_ST(uint32_t,{self.addr(ops[0], insn)},c->mxcsr);"]
+        if m == "ldmxcsr":
+            return [f"c->mxcsr=Y0_LD(uint32_t,{self.addr(ops[0], insn)});y0_set_mxcsr(c);"]
+        if m == "cpuid":
+            return ["y0_cpuid(c);"]
+        if m == "rdtsc":
+            return ["{uint64_t _t=y0_rdtsc(c);c->rax=(uint32_t)_t;c->rdx=(uint32_t)(_t>>32);}"]
+        if m == "xgetbv":
+            return ["c->rax=3;c->rdx=0;"]
+        if m == "pushfq":
+            return ["c->rsp-=8;Y0_ST(uint64_t,c->rsp,c->rflags);"]
+        if m == "popfq":
+            return ["{uint64_t _v=Y0_LD(uint64_t,c->rsp);c->rsp+=8;c->rflags=(_v&0x244cd5ULL)|(c->rflags&~0x244cd5ULL)|2;c->fundef=0;}"]
+        if m == "xlatb":
+            return ["c->rax=(c->rax&~0xffULL)|Y0_LD(uint8_t,c->rbx+(c->rax&0xff));"]
+        if m == "lahf":
+            return ["c->rax=(c->rax&~0xff00ULL)|((uint64_t)((c->rflags&0xd5)|2)<<8);"]
+        if m == "sahf":
+            return ["c->rflags=(c->rflags&~0xd5ULL)|((c->rax>>8)&0xd5);c->fundef&=~(Y0_CF|Y0_PF|Y0_AF|Y0_ZF|Y0_SF);"]
+        if m in ("xadd", "cmpxchg"):
+            sz = self.opsz(ops[0])
+            ut = UT[sz]
+            mk = MASK[sz]
+            src = self.rd(ops[1], insn, sz)
+            if m == "xadd":
+                if ops[0].type == X.X86_OP_MEM:
+                    emit(f"{{uint64_t xs_=({src})&{mk};uint64_t xo_=__atomic_fetch_add(({ut}*){self.addr(ops[0], insn)},({ut})xs_,__ATOMIC_SEQ_CST);")
+                else:
+                    emit(f"{{uint64_t xs_=({src})&{mk};uint64_t xo_=({self.rd(ops[0], insn, sz)})&{mk};")
+                    emit(self.wr(ops[0], insn, "xo_+xs_", sz))
+                emit(self.flags_add("xo_", "xs_", sz))
+                emit(self.wr(ops[1], insn, "xo_", sz))
+                emit("}")
+                return out
+            acc_rd = "c->rax" if sz == 8 else f"(c->rax&{mk})"
+            if sz == 8:
+                acc_wr = "c->rax=xo_;"
+            elif sz == 4:
+                acc_wr = "c->rax=(uint32_t)xo_;"
+            else:
+                acc_wr = f"c->rax=(c->rax&~{mk})|(xo_&{mk});"
+            if ops[0].type == X.X86_OP_MEM:
+                emit(f"{{uint64_t xa_={acc_rd};{ut} xe_=({ut})xa_;int xok_=__atomic_compare_exchange_n(({ut}*){self.addr(ops[0], insn)},&xe_,({ut})(({src})&{mk}),0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);uint64_t xo_=(uint64_t)xe_;")
+            else:
+                emit(f"{{uint64_t xa_={acc_rd};uint64_t xo_=({self.rd(ops[0], insn, sz)})&{mk};int xok_=xa_==xo_;if(xok_){{")
+                emit(self.wr(ops[0], insn, f"({src})&{mk}", sz))
+                emit("}")
+            emit(self.flags_sub("xa_", "xo_", sz))
+            wb = self.wr(ops[0], insn, "xo_", sz) if ops[0].type == X.X86_OP_REG else ""
+            emit(f"if(!xok_){{{wb}{acc_wr}}}")
+            emit("}")
+            return out
         if m in ("bt", "btr", "bts", "btc"):
             sz = self.opsz(ops[0])
             a = self.rd(ops[0], insn, sz)
             b = self.rd(ops[1], insn)
             emit(f"{{unsigned _bi=({b})&{sz * 8 - 1};uint64_t _v=({a});")
-            emit(f"c->rflags=(c->rflags&~Y0_CF)|(((_v>>_bi)&1)?Y0_CF:0);")
+            emit(f"c->rflags=(c->rflags&~Y0_CF)|(((_v>>_bi)&1)?Y0_CF:0);c->fundef=(c->fundef&Y0_ZF)|Y0_OF|Y0_SF|Y0_AF|Y0_PF;")
             if m != "bt":
                 op = {"btr": "&~", "bts": "|", "btc": "^"}[m]
                 emit(self.wr(ops[0], insn, f"_v {op}(1ULL<<_bi)", sz))
@@ -419,7 +516,10 @@ class Lifter:
         if m == "leave":
             emit("c->rsp=c->rbp;{uint64_t _v=Y0_LD(uint64_t,c->rsp);c->rsp+=8;c->rbp=_v;}")
             return out
-        return self.lift_sse(insn, local_labels)
+        try:
+            return self.lift_sse(insn, local_labels)
+        except (KeyError, IndexError, AttributeError) as ex:
+            raise Unsupported(f"{m} operand form")
 
     def lift_sse(self, insn, local_labels):
         m = insn.mnemonic
@@ -543,7 +643,7 @@ class Lifter:
             emit(f"{{uint{bits}_t _a={a},_b={b};c->rflags&=~(Y0_ZF|Y0_PF|Y0_CF|Y0_SF|Y0_OF|Y0_AF);")
             emit(f"if({cmp}(_a,_b,3))c->rflags|=(Y0_ZF|Y0_PF|Y0_CF);")
             emit(f"else if({cmp}(_a,_b,1))c->rflags|=Y0_CF;")
-            emit(f"else if({cmp}(_a,_b,0))c->rflags|=Y0_ZF;}}")
+            emit(f"else if({cmp}(_a,_b,0))c->rflags|=Y0_ZF;c->fundef=0;}}")
             return out
         cvt = {
             "cvtss2si": ("si", 32, 4), "cvtsd2si": ("si", 64, 8),
@@ -631,5 +731,382 @@ class Lifter:
                     emit(f"{{__uint128_t _v=((__uint128_t)c->xmm[{XMM[ops[0].reg]}].q[1]<<64)|c->xmm[{XMM[ops[0].reg]}].q[0];_v<<={sh};c->xmm[{XMM[ops[0].reg]}].q[0]=(uint64_t)_v;c->xmm[{XMM[ops[0].reg]}].q[1]=(uint64_t)(_v>>64);}}")
                 else:
                     emit(f"{{__uint128_t _v=((__uint128_t)c->xmm[{XMM[ops[0].reg]}].q[1]<<64)|c->xmm[{XMM[ops[0].reg]}].q[0];_v>>={sh};c->xmm[{XMM[ops[0].reg]}].q[0]=(uint64_t)_v;c->xmm[{XMM[ops[0].reg]}].q[1]=(uint64_t)(_v>>64);}}")
+            return out
+        if m in ("movdqu", "lddqu"):
+            d, s = ops[0], ops[1]
+            if d.type == X.X86_OP_REG and d.reg in XMM:
+                emit(f"c->xmm[{XMM[d.reg]}]={ld_xmm_or_mem(s)};")
+            else:
+                emit(f"Y0_ST(y0_xmm,{self.addr(d, insn)},c->xmm[{XMM[s.reg]}]);")
+            return out
+        if m == "movnti":
+            emit(self.wr(ops[0], insn, self.rd(ops[1], insn, self.opsz(ops[1])), self.opsz(ops[1])))
+            return out
+        if m == "insertps":
+            imm = ops[2].imm
+            cs = (imm >> 6) & 3
+            cd = (imm >> 4) & 3
+            zmask = imm & 15
+            if ops[1].type == X.X86_OP_MEM:
+                src = f"Y0_LD(uint32_t,{self.addr(ops[1], insn)})"
+            else:
+                src = f"c->xmm[{XMM[ops[1].reg]}].d[{cs}]"
+            di = XMM[ops[0].reg]
+            emit(f"c->xmm[{di}].d[{cd}]={src};")
+            for i in range(4):
+                if zmask & (1 << i):
+                    emit(f"c->xmm[{di}].d[{i}]=0;")
+            return out
+        if m == "extractps":
+            imm = ops[2].imm & 3
+            emit(self.wr(ops[0], insn, f"c->xmm[{XMM[ops[1].reg]}].d[{imm}]", 4))
+            return out
+        if m in ("pinsrd", "pinsrq", "pinsrw", "pinsrb"):
+            lane = {"pinsrb": ("b", 16), "pinsrw": ("w", 8), "pinsrd": ("d", 4), "pinsrq": ("q", 2)}[m]
+            u, n = lane
+            w = {"pinsrb": 1, "pinsrw": 2, "pinsrd": 4, "pinsrq": 8}[m]
+            idx = ops[2].imm & (n - 1)
+            emit(f"c->xmm[{XMM[ops[0].reg]}].{u}[{idx}]={self.rd(ops[1], insn, w)};")
+            return out
+        if m in ("pextrd", "pextrq", "pextrw", "pextrb"):
+            lane = {"pextrb": ("b", 16, 1), "pextrw": ("w", 8, 2), "pextrd": ("d", 4, 4), "pextrq": ("q", 2, 8)}[m]
+            u, n, w = lane
+            idx = ops[2].imm & (n - 1)
+            emit(self.wr(ops[0], insn, f"c->xmm[{XMM[ops[1].reg]}].{u}[{idx}]", w))
+            return out
+        CMPPRED = {"eq": 0, "lt": 1, "le": 2, "unord": 3, "neq": 4, "nlt": 5, "nle": 6, "ord": 7}
+        if (m.startswith("cmp") and (m.endswith("ps") or m.endswith("ss") or m.endswith("pd") or m.endswith("sd"))
+                and (m not in ("cmpsb", "cmpsw", "cmpsd", "cmpsq") or (m == "cmpsd" and ops and ops[0].type == X.X86_OP_REG and ops[0].reg in XMM))) or m in ("cmpps", "cmpss", "cmppd"):
+            suff = m[-2:]
+            mid = m[3:-2]
+            if mid in CMPPRED:
+                pred = CMPPRED[mid]
+                immform = False
+            else:
+                pred = None
+                immform = True
+            is_d = suff in ("pd", "sd")
+            u = "q" if is_d else "d"
+            cmp = "y0_fcmp64" if is_d else "y0_fcmp32"
+            allone = "0xffffffffffffffffull" if is_d else "0xffffffffu"
+            n = (2 if is_d else 4) if suff[0] == "p" else 1
+            s = ld_xmm_or_mem(ops[1])
+            if immform:
+                pred = ops[2].imm & 7
+            emit(f"{{y0_xmm _b={s},_a=c->xmm[{XMM[ops[0].reg]}];")
+            for i in range(n):
+                emit(f"c->xmm[{XMM[ops[0].reg]}].{u}[{i}]={cmp}(_a.{u}[{i}],_b.{u}[{i}],{pred})?{allone}:0;")
+            emit("}")
+            return out
+        if m in ("blendps", "blendpd"):
+            n = 4 if m == "blendps" else 2
+            u = "d" if m == "blendps" else "q"
+            imm = ops[2].imm
+            s = ld_xmm_or_mem(ops[1])
+            emit(f"{{y0_xmm _b={s};")
+            for i in range(n):
+                if imm & (1 << i):
+                    emit(f"c->xmm[{XMM[ops[0].reg]}].{u}[{i}]=_b.{u}[{i}];")
+            emit("}")
+            return out
+        if m in ("blendvps", "blendvpd"):
+            n = 4 if m == "blendvps" else 2
+            u = "d" if m == "blendvps" else "q"
+            bits = 32 if m == "blendvps" else 64
+            s = ld_xmm_or_mem(ops[1])
+            emit(f"{{y0_xmm _b={s},_m=c->xmm[0];")
+            for i in range(n):
+                emit(f"if(_m.{u}[{i}]>>{bits - 1})c->xmm[{XMM[ops[0].reg]}].{u}[{i}]=_b.{u}[{i}];")
+            emit("}")
+            return out
+        if m in ("roundps", "roundpd", "roundss", "roundsd"):
+            is_d = m.endswith("pd") or m.endswith("sd")
+            if is_d:
+                raise Unsupported(m)
+            n = 4 if m == "roundps" else 1
+            mode = ops[2].imm
+            s = ld_xmm_or_mem(ops[1]) if n == 4 else None
+            if n == 4:
+                emit(f"{{y0_xmm _b={s};")
+                for i in range(4):
+                    emit(f"c->xmm[{XMM[ops[0].reg]}].d[{i}]=y0_round32(_b.d[{i}],{mode});")
+                emit("}")
+            else:
+                src = f"c->xmm[{XMM[ops[1].reg]}].d[0]" if ops[1].type == X.X86_OP_REG else f"Y0_LD(uint32_t,{self.addr(ops[1], insn)})"
+                emit(f"c->xmm[{XMM[ops[0].reg]}].d[0]=y0_round32({src},{mode});")
+            return out
+        PSHIFT = {"pslld": ("d", 4, "<<", 32, False), "psrld": ("d", 4, ">>", 32, False),
+                  "psrad": ("sd", 4, ">>", 32, True), "psllw": ("w", 8, "<<", 16, False),
+                  "psrlw": ("w", 8, ">>", 16, False), "psraw": ("sw", 8, ">>", 16, True),
+                  "psllq": ("q", 2, "<<", 64, False), "psrlq": ("q", 2, ">>", 64, False)}
+        if m in PSHIFT:
+            u, n, op, w, arith = PSHIFT[m]
+            if ops[1].type == X.X86_OP_IMM:
+                cnt = f"{ops[1].imm}"
+            elif ops[1].type == X.X86_OP_REG and ops[1].reg in XMM:
+                cnt = f"c->xmm[{XMM[ops[1].reg]}].q[0]"
+            else:
+                cnt = f"Y0_LD(uint64_t,{self.addr(ops[1], insn)})"
+            di = XMM[ops[0].reg]
+            emit(f"{{uint64_t _n={cnt};if(_n>{w - 1}){{")
+            if arith:
+                for i in range(n):
+                    emit(f"c->xmm[{di}].{u}[{i}]>>={w - 1};")
+            else:
+                for i in range(n):
+                    emit(f"c->xmm[{di}].{u}[{i}]=0;")
+            emit("}else{")
+            for i in range(n):
+                emit(f"c->xmm[{di}].{u}[{i}]{op}=_n;")
+            emit("}}")
+            return out
+        PINT = {"paddb": ("b", 16, "+"), "paddw": ("w", 8, "+"), "paddd": ("d", 4, "+"), "paddq": ("q", 2, "+"),
+                "psubb": ("b", 16, "-"), "psubw": ("w", 8, "-"), "psubd": ("d", 4, "-"), "psubq": ("q", 2, "-")}
+        if m in PINT:
+            u, n, op = PINT[m]
+            s = ld_xmm_or_mem(ops[1])
+            di = XMM[ops[0].reg]
+            emit(f"{{y0_xmm _b={s},_a=c->xmm[{di}];")
+            for i in range(n):
+                emit(f"c->xmm[{di}].{u}[{i}]=_a.{u}[{i}]{op}_b.{u}[{i}];")
+            emit("}")
+            return out
+        PCMP = {"pcmpeqb": ("b", "sb", 16, "=="), "pcmpeqw": ("w", "sw", 8, "=="),
+                "pcmpeqd": ("d", "sd", 4, "=="), "pcmpeqq": ("q", "sq", 2, "=="),
+                "pcmpgtb": ("b", "sb", 16, ">"), "pcmpgtw": ("w", "sw", 8, ">"),
+                "pcmpgtd": ("d", "sd", 4, ">"), "pcmpgtq": ("q", "sq", 2, ">")}
+        if m in PCMP:
+            u, su, n, op = PCMP[m]
+            allone = {"b": "0xff", "w": "0xffff", "d": "0xffffffffu", "q": "0xffffffffffffffffull"}[u]
+            s = ld_xmm_or_mem(ops[1])
+            di = XMM[ops[0].reg]
+            cu = u if op == "==" else su
+            emit(f"{{y0_xmm _b={s},_a=c->xmm[{di}];")
+            for i in range(n):
+                emit(f"c->xmm[{di}].{u}[{i}]=(_a.{cu}[{i}]{op}_b.{cu}[{i}])?{allone}:0;")
+            emit("}")
+            return out
+        PUNP = {"punpcklbw": ("b", 16, 0), "punpckhbw": ("b", 16, 8),
+                "punpcklwd": ("w", 8, 0), "punpckhwd": ("w", 8, 4),
+                "punpckldq": ("d", 4, 0), "punpckhdq": ("d", 4, 2)}
+        if m in PUNP:
+            u, n, base_i = PUNP[m]
+            half = n // 2
+            s = ld_xmm_or_mem(ops[1])
+            di = XMM[ops[0].reg]
+            emit(f"{{y0_xmm _a=c->xmm[{di}],_b={s},_r;")
+            for j in range(half):
+                emit(f"_r.{u}[{2 * j}]=_a.{u}[{base_i + j}];_r.{u}[{2 * j + 1}]=_b.{u}[{base_i + j}];")
+            emit(f"c->xmm[{di}]=_r;}}")
+            return out
+        if m in ("pshuflw", "pshufhw"):
+            imm = ops[2].imm
+            s = ld_xmm_or_mem(ops[1])
+            di = XMM[ops[0].reg]
+            emit(f"{{y0_xmm _b={s},_r=_b;")
+            if m == "pshuflw":
+                for i in range(4):
+                    emit(f"_r.w[{i}]=_b.w[{(imm >> (2 * i)) & 3}];")
+            else:
+                for i in range(4):
+                    emit(f"_r.w[{4 + i}]=_b.w[{4 + ((imm >> (2 * i)) & 3)}];")
+            emit(f"c->xmm[{di}]=_r;}}")
+            return out
+        if m == "pmovmskb":
+            emit(f"{{y0_xmm _a=c->xmm[{XMM[ops[1].reg]}];uint32_t _r=0;")
+            for i in range(16):
+                emit(f"_r|=((uint32_t)(_a.b[{i}]>>7)&1)<<{i};")
+            emit(self.wr(ops[0], insn, "_r", self.opsz(ops[0])))
+            emit("}")
+            return out
+        if m == "movddup":
+            s = ops[1]
+            di = XMM[ops[0].reg]
+            if s.type == X.X86_OP_REG:
+                emit(f"{{uint64_t _v=c->xmm[{XMM[s.reg]}].q[0];c->xmm[{di}].q[0]=_v;c->xmm[{di}].q[1]=_v;}}")
+            else:
+                emit(f"{{uint64_t _v=Y0_LD(uint64_t,{self.addr(s, insn)});c->xmm[{di}].q[0]=_v;c->xmm[{di}].q[1]=_v;}}")
+            return out
+        if m in ("movlps", "movlpd", "movhps", "movhpd"):
+            lane = 1 if m.startswith("movh") else 0
+            d, s = ops[0], ops[1]
+            if d.type == X.X86_OP_MEM:
+                emit(f"Y0_ST(uint64_t,{self.addr(d, insn)},c->xmm[{XMM[s.reg]}].q[{lane}]);")
+            else:
+                emit(f"c->xmm[{XMM[d.reg]}].q[{lane}]=Y0_LD(uint64_t,{self.addr(s, insn)});")
+            return out
+        if m in ("bsf", "bsr"):
+            sz = self.opsz(ops[0])
+            src = self.rd(ops[1], insn, sz)
+            fn = "__builtin_ctzll" if m == "bsf" else "__builtin_clzll"
+            emit(f"{{uint64_t _s=({src})&{MASK[sz]};c->rflags&=~Y0_ZF;c->fundef=Y0_CF|Y0_OF|Y0_SF|Y0_AF|Y0_PF;if(!_s){{c->rflags|=Y0_ZF;" + ({True: self.wr(ops[0], insn, self.rd(ops[0], insn, 4), 4), False: ""}[sz == 4 and ops[0].type == X.X86_OP_REG]) + "}else{")
+            if m == "bsf":
+                emit(self.wr(ops[0], insn, "__builtin_ctzll(_s)", sz))
+            else:
+                emit(self.wr(ops[0], insn, f"(63-__builtin_clzll(_s))", sz))
+            emit("}}")
+            return out
+        if m in ("popcnt",):
+            sz = self.opsz(ops[0])
+            src = self.rd(ops[1], insn, sz)
+            emit(f"{{uint64_t _s=({src})&{MASK[sz]};c->rflags&=~(Y0_CF|Y0_OF|Y0_SF|Y0_AF|Y0_PF|Y0_ZF);c->fundef=0;if(!_s)c->rflags|=Y0_ZF;")
+            emit(self.wr(ops[0], insn, "__builtin_popcountll(_s)", sz))
+            emit("}")
+            return out
+        if m in ("tzcnt", "lzcnt"):
+            sz = self.opsz(ops[0])
+            w = sz * 8
+            src = self.rd(ops[1], insn, sz)
+            if m == "tzcnt":
+                r = f"(_s?(uint64_t)__builtin_ctzll(_s):{w})"
+            else:
+                r = f"(_s?(uint64_t)(__builtin_clzll(_s)-{64 - w}):{w})"
+            emit(f"{{uint64_t _s=({src})&{MASK[sz]};uint64_t _r={r};")
+            emit("c->rflags&=~(Y0_CF|Y0_ZF);if(!_s)c->rflags|=Y0_CF;if(!_r)c->rflags|=Y0_ZF;c->fundef=Y0_OF|Y0_SF|Y0_AF|Y0_PF;")
+            emit(self.wr(ops[0], insn, "_r", sz))
+            emit("}")
+            return out
+        if m in ("cvtps2pd",):
+            s = ops[1]
+            src = f"c->xmm[{XMM[s.reg]}]" if s.type == X.X86_OP_REG else f"Y0_LD(y0_xmm,{self.addr(s, insn)})"
+            di = XMM[ops[0].reg]
+            emit(f"{{y0_xmm _b={src};c->xmm[{di}].q[0]=y0_f32to64(_b.d[0]);c->xmm[{di}].q[1]=y0_f32to64(_b.d[1]);}}")
+            return out
+        if m in ("cvtpd2ps",):
+            s = ld_xmm_or_mem(ops[1])
+            di = XMM[ops[0].reg]
+            emit(f"{{y0_xmm _b={s};c->xmm[{di}].d[0]=y0_f64to32(_b.q[0]);c->xmm[{di}].d[1]=y0_f64to32(_b.q[1]);c->xmm[{di}].q[1]=0;}}")
+            return out
+        if m in ("cvtdq2pd",):
+            s = ops[1]
+            src = f"c->xmm[{XMM[s.reg]}]" if s.type == X.X86_OP_REG else f"Y0_LD(y0_xmm,{self.addr(s, insn)})"
+            di = XMM[ops[0].reg]
+            emit(f"{{y0_xmm _b={src};c->xmm[{di}].q[0]=y0_u64((double)_b.sd[0]);c->xmm[{di}].q[1]=y0_u64((double)_b.sd[1]);}}")
+            return out
+        if m in ("cvttpd2dq", "cvtpd2dq"):
+            s = ld_xmm_or_mem(ops[1])
+            di = XMM[ops[0].reg]
+            fn = "y0_cvtt32_f64" if m == "cvttpd2dq" else "y0_cvt32_f64"
+            emit(f"{{y0_xmm _b={s};c->xmm[{di}].sd[0]={fn}(_b.q[0]);c->xmm[{di}].sd[1]={fn}(_b.q[1]);c->xmm[{di}].q[1]=0;}}")
+            return out
+        def bin_lanes(u, n, expr, src=None):
+            sx = ld_xmm_or_mem(ops[1]) if src is None else src
+            di = XMM[ops[0].reg]
+            emit(f"{{y0_xmm _a=c->xmm[{di}],_b={sx},_r;")
+            for i in range(n):
+                emit(f"_r.{u}[{i}]=" + expr.format(a=f"_a.{u}[{i}]", b=f"_b.{u}[{i}]", sa=f"_a.s{u}[{i}]", sb=f"_b.s{u}[{i}]", i=i) + ";")
+            emit(f"c->xmm[{di}]=_r;}}")
+            return out
+        SAT = {"b": (-128, 127, 0, 255), "w": (-32768, 32767, 0, 65535)}
+        for u in ("b", "w"):
+            n = 16 if u == "b" else 8
+            lo, hi, ulo, uhi = SAT[u]
+            if m == f"padds{u}":
+                return bin_lanes(u, n, f"(int)({{sa}})+(int)({{sb}})<{lo}?{lo}:(int)({{sa}})+(int)({{sb}})>{hi}?{hi}:(int)({{sa}})+(int)({{sb}})")
+            if m == f"psubs{u}":
+                return bin_lanes(u, n, f"(int)({{sa}})-(int)({{sb}})<{lo}?{lo}:(int)({{sa}})-(int)({{sb}})>{hi}?{hi}:(int)({{sa}})-(int)({{sb}})")
+            if m == f"paddus{u}":
+                return bin_lanes(u, n, f"(int)({{a}})+(int)({{b}})>{uhi}?{uhi}:(int)({{a}})+(int)({{b}})")
+            if m == f"psubus{u}":
+                return bin_lanes(u, n, f"(int)({{a}})-(int)({{b}})<0?0:(int)({{a}})-(int)({{b}})")
+            if m == f"pavg{u}":
+                return bin_lanes(u, n, "((unsigned)({a})+(unsigned)({b})+1)>>1")
+        MINMAX = {"pminub": ("b", 16, "<", False), "pmaxub": ("b", 16, ">", False),
+                  "pminsb": ("b", 16, "<", True), "pmaxsb": ("b", 16, ">", True),
+                  "pminuw": ("w", 8, "<", False), "pmaxuw": ("w", 8, ">", False),
+                  "pminsw": ("w", 8, "<", True), "pmaxsw": ("w", 8, ">", True),
+                  "pminud": ("d", 4, "<", False), "pmaxud": ("d", 4, ">", False),
+                  "pminsd": ("d", 4, "<", True), "pmaxsd": ("d", 4, ">", True)}
+        if m in MINMAX:
+            u, n, op, sg = MINMAX[m]
+            a, b = ("{sa}", "{sb}") if sg else ("{a}", "{b}")
+            return bin_lanes(u, n, f"({a}){op}({b})?({{a}}):({{b}})")
+        if m == "pmullw":
+            return bin_lanes("w", 8, "(uint16_t)((int32_t)({sa})*(int32_t)({sb}))")
+        if m == "pmulhw":
+            return bin_lanes("w", 8, "(uint16_t)(((int32_t)({sa})*(int32_t)({sb}))>>16)")
+        if m == "pmulhuw":
+            return bin_lanes("w", 8, "(uint16_t)(((uint32_t)({a})*(uint32_t)({b}))>>16)")
+        if m == "pmulld":
+            return bin_lanes("d", 4, "(uint32_t)((int64_t)({sa})*(int64_t)({sb}))")
+        if m == "pmuludq":
+            sx = ld_xmm_or_mem(ops[1])
+            di = XMM[ops[0].reg]
+            emit(f"{{y0_xmm _a=c->xmm[{di}],_b={sx};c->xmm[{di}].q[0]=(uint64_t)_a.d[0]*_b.d[0];c->xmm[{di}].q[1]=(uint64_t)_a.d[2]*_b.d[2];}}")
+            return out
+        if m == "pmaddwd":
+            sx = ld_xmm_or_mem(ops[1])
+            di = XMM[ops[0].reg]
+            emit(f"{{y0_xmm _a=c->xmm[{di}],_b={sx},_r;")
+            for i in range(4):
+                emit(f"_r.d[{i}]=(uint32_t)((int32_t)_a.sw[{2 * i}]*_b.sw[{2 * i}]+(int32_t)_a.sw[{2 * i + 1}]*_b.sw[{2 * i + 1}]);")
+            emit(f"c->xmm[{di}]=_r;}}")
+            return out
+        if m in ("pabsb", "pabsw", "pabsd"):
+            u = m[-1]
+            n = {"b": 16, "w": 8, "d": 4}[u]
+            sx = ld_xmm_or_mem(ops[1])
+            di = XMM[ops[0].reg]
+            emit(f"{{y0_xmm _b={sx},_r;")
+            for i in range(n):
+                emit(f"_r.{u}[{i}]=_b.s{u}[{i}]<0?-_b.s{u}[{i}]:_b.s{u}[{i}];")
+            emit(f"c->xmm[{di}]=_r;}}")
+            return out
+        PACK = {"packsswb": ("sw", "b", 8, -128, 127), "packuswb": ("sw", "b", 8, 0, 255),
+                "packssdw": ("sd", "w", 4, -32768, 32767), "packusdw": ("sd", "w", 4, 0, 65535)}
+        if m in PACK:
+            su, du, n, lo, hi = PACK[m]
+            sx = ld_xmm_or_mem(ops[1])
+            di = XMM[ops[0].reg]
+            emit(f"{{y0_xmm _a=c->xmm[{di}],_b={sx},_r;")
+            for i in range(n):
+                for src, k in (("_a", i), ("_b", i + n)):
+                    v = f"{src}.{su}[{i}]"
+                    emit(f"_r.{du}[{k}]=({v}<{lo}?{lo}:{v}>{hi}?{hi}:{v});")
+            emit(f"c->xmm[{di}]=_r;}}")
+            return out
+        PMOV = {"bw": ("b", "w", 8), "bd": ("b", "d", 4), "bq": ("b", "q", 2),
+                "wd": ("w", "d", 4), "wq": ("w", "q", 2), "dq": ("d", "q", 2)}
+        if (m.startswith("pmovzx") or m.startswith("pmovsx")) and m[6:] in PMOV:
+            su, du, n = PMOV[m[6:]]
+            sg = m.startswith("pmovsx")
+            if ops[1].type == X.X86_OP_MEM:
+                sx = f"Y0_LD(y0_xmm,{self.addr(ops[1], insn)})" if ops[1].size == 16 else None
+                if sx is None:
+                    emit(f"{{y0_xmm _b;_b.q[0]=0;_b.q[1]=0;memcpy(&_b,(void*){self.addr(ops[1], insn)},{ops[1].size});")
+                else:
+                    emit(f"{{y0_xmm _b={sx};")
+            else:
+                emit(f"{{y0_xmm _b=c->xmm[{XMM[ops[1].reg]}];")
+            di = XMM[ops[0].reg]
+            emit("y0_xmm _r;")
+            for i in range(n):
+                emit(f"_r.{'s' + du if sg else du}[{i}]=_b.{'s' + su if sg else su}[{i}];")
+            emit(f"c->xmm[{di}]=_r;}}")
+            return out
+        if m == "pshufb":
+            sx = ld_xmm_or_mem(ops[1])
+            di = XMM[ops[0].reg]
+            emit(f"{{y0_xmm _a=c->xmm[{di}],_b={sx},_r;")
+            for i in range(16):
+                emit(f"_r.b[{i}]=(_b.b[{i}]&0x80)?0:_a.b[_b.b[{i}]&15];")
+            emit(f"c->xmm[{di}]=_r;}}")
+            return out
+        if m == "palignr":
+            sx = ld_xmm_or_mem(ops[1])
+            di = XMM[ops[0].reg]
+            imm = ops[2].imm
+            emit(f"{{y0_xmm _a=c->xmm[{di}],_b={sx},_r;uint8_t _t[32];memcpy(_t,&_b,16);memcpy(_t+16,&_a,16);")
+            for i in range(16):
+                k = i + imm
+                emit(f"_r.b[{i}]={'_t[%d]' % k if k < 32 else '0'};")
+            emit(f"c->xmm[{di}]=_r;}}")
+            return out
+        if m in ("movhlps", "movlhps"):
+            di, si = XMM[ops[0].reg], XMM[ops[1].reg]
+            if m == "movhlps":
+                emit(f"c->xmm[{di}].q[0]=c->xmm[{si}].q[1];")
+            else:
+                emit(f"c->xmm[{di}].q[1]=c->xmm[{si}].q[0];")
             return out
         raise Unsupported(m)

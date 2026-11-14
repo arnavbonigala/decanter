@@ -1,10 +1,13 @@
+import re
+
 import capstone
 from capstone import x86_const as X
 
 from lift import Lifter, Unsupported, CC
 
-CFLOW = set(["jmp", "je", "jne", "jz", "jnz", "ja", "jae", "jb", "jbe", "jg", "jge",
+CFLOW = set(["loop", "loope", "loopne", "jmp", "je", "jne", "jz", "jnz", "ja", "jae", "jb", "jbe", "jg", "jge",
              "jl", "jle", "js", "jns", "jo", "jno", "jp", "jnp", "jcxz", "jecxz", "jrcxz"])
+TERM = {"ret", "retn", "retf", "jmp", "ud2", "int3", "hlt", "iretd", "iretq"}
 JCC = {"je": "e", "jz": "e", "jne": "ne", "jnz": "ne", "ja": "a", "jae": "ae", "jb": "b",
        "jbe": "be", "jg": "g", "jge": "ge", "jl": "l", "jle": "le", "js": "s", "jns": "ns",
        "jo": "o", "jno": "no", "jp": "p", "jnp": "np"}
@@ -28,7 +31,8 @@ class FnLifter:
         while off < len(code):
             got = list(self.md.disasm(code[off:], base + off, count=1))
             if not got:
-                raise Unsupported(f"undecodable @0x{base + off:x}")
+                off += 1
+                continue
             i = got[0]
             out.append(i)
             off += i.size
@@ -49,7 +53,7 @@ class FnLifter:
         return m, rep
 
     def lift_string(self, insn, w, rep):
-        m = insn.mnemonic
+        m = self.str_op(insn)[0]
         out = []
         emit = out.append
         ut = {1: "uint8_t", 2: "uint16_t", 4: "uint32_t", 8: "uint64_t"}[w]
@@ -65,7 +69,18 @@ class FnLifter:
             body.append(self.lift.wr_reg({1: X.X86_REG_AL, 2: X.X86_REG_AX, 4: X.X86_REG_EAX, 8: X.X86_REG_RAX}[w], "_v"))
             body.append("}")
         elif m.startswith("scas") or m.startswith("cmps"):
-            raise Unsupported(f"string {m} (flags/rep)")
+            areg = {1: "(c->rax&0xff)", 2: "(c->rax&0xffff)", 4: "(c->rax&0xffffffff)", 8: "c->rax"}[w]
+            if m.startswith("scas"):
+                body.append(self.lift.flags_sub(areg, f"Y0_LD({ut},c->rdi)", w) + f"c->rdi+={step};")
+            else:
+                body.append(self.lift.flags_sub(f"Y0_LD({ut},c->rsi)", f"Y0_LD({ut},c->rdi)", w) + f"c->rsi+={step};c->rdi+={step};")
+            bodys = "".join(body)
+            if rep:
+                stop = "if(!(c->rflags&Y0_ZF))break;" if rep == "rep" else "if(c->rflags&Y0_ZF)break;"
+                emit(f"while(c->rcx){{{bodys}c->rcx--;{stop}}}")
+            else:
+                emit(bodys)
+            return out
         bodys = "".join(body)
         if rep:
             emit(f"while(c->rcx){{{bodys}c->rcx--;}}")
@@ -105,7 +120,7 @@ class FnLifter:
         insns, addrs = self.rd_decode(self.img.base + start_rva, text_lo, text_hi, known_starts)
         if not insns:
             return None
-        return self._emit(name or f"f_{start_rva:x}", insns, addrs, known_starts)
+        return self._emit(name or f"f_{start_rva:x}", insns, addrs, known_starts, eh=False, ranges=None, entry=self.img.base + start_rva)
 
     def lift_function(self, func, name=None, known_starts=None):
         ranges = [(func["start"], func["end"])] + func.get("chunks", [])
@@ -117,17 +132,50 @@ class FnLifter:
             for i in self.disasm_range(b, e):
                 insns.append(i)
                 addrs.add(i.address)
-        return self._emit(name, insns, addrs, known_starts)
+        eh = bool(func.get("unwind", {}).get("flags", 0) & 3)
+        return self._emit(name, insns, addrs, known_starts, eh=eh, ranges=ranges)
 
-    def _emit(self, name, insns, addrs, known_starts):
-        targets = set()
+    def calls_rtlunwind(self, insns):
+        for i in insns:
+            if i.mnemonic in ("call", "jmp") and i.operands and i.operands[0].type == X.X86_OP_MEM and i.operands[0].mem.base == X.X86_REG_RIP:
+                slot = i.address + i.size + i.operands[0].mem.disp
+                if self.img.imports.get(slot, ("", ""))[1] == "RtlUnwindEx":
+                    return True
+        return False
+
+    def eh_wrap(self, body_lines, addrs, lo, hi):
+        body = "\n".join(body_lines[1:-1])
+        body = re.sub(r"((?:f_[0-9a-f]+\(c\)|y0_dispatch\([^;]*\)|y0_trap\([^;]*\)));return;", r"y0_eh_leave(&_eh);\1;@RET@", body)
+        body = body.replace("return;", "y0_eh_leave(&_eh);return;").replace("@RET@", "return;")
+        cases = "".join(f"case 0x{a:x}ULL:goto L_{a:x};" for a in sorted(addrs))
+        pro = (f"y0_eh_frame _eh;y0_eh_enter(&_eh,c,0x{lo:x}u,0x{hi:x}u);"
+               f"if(setjmp(_eh.jb)){{switch(_eh.resume){{{cases}default:y0_eh_leave(&_eh);y0_trap(c,_eh.resume,\"bad resume\");return;}}}}")
+        return "\n".join([body_lines[0], pro, body, "}"])
+
+    def tail(self, tgt, known_starts):
+        trva = tgt - self.img.base
+        if known_starts is not None and trva in known_starts:
+            return f"f_{trva:x}(c);return;"
+        return f"y0_dispatch(c,0x{tgt:x}ULL);return;"
+
+    def _emit(self, name, insns, addrs, known_starts, eh=False, ranges=None, entry=None):
+        has_ijmp = any(i.mnemonic == "jmp" and i.operands and i.operands[0].type != X.X86_OP_IMM for i in insns)
+        eh = eh or self.calls_rtlunwind(insns)
+        targets = set(addrs) if (has_ijmp or eh) else set()
         for i in insns:
             if i.mnemonic in CFLOW and i.operands and i.operands[0].type == X.X86_OP_IMM:
                 targets.add(i.operands[0].imm)
         lines = [f"void {name}(y0_ctx* c){{"]
+        if entry is not None and insns and insns[0].address != entry:
+            targets.add(entry)
+            lines.append(f"goto L_{entry:x};")
         unsupported = []
         base = self.img.base
+        prev = None
         for idx, i in enumerate(insns):
+            if prev is not None and prev.mnemonic.split(" ")[-1] not in TERM and prev.address + prev.size not in addrs:
+                lines.append(self.tail(prev.address + prev.size, known_starts))
+            prev = i
             if i.address in targets:
                 lines.append(f"L_{i.address:x}:;")
             m = i.mnemonic
@@ -136,8 +184,9 @@ class FnLifter:
                     op = i.operands[0]
                     if op.type != X.X86_OP_IMM:
                         if m == "jmp":
-                            tgt = self.lift.addr(op, i) if op.type == X.X86_OP_MEM else self.lift.rd_reg(op.reg)
-                            lines.append(f"y0_dispatch(c,{tgt});return;")
+                            tgt = f"Y0_LD(uint64_t,{self.lift.addr(op, i)})" if op.type == X.X86_OP_MEM else self.lift.rd_reg(op.reg)
+                            cases = "".join(f"case 0x{a:x}ULL:goto L_{a:x};" for a in sorted(addrs))
+                            lines.append(f"{{uint64_t _t={tgt};switch(_t){{{cases}default:y0_dispatch(c,_t);return;}}}}")
                             continue
                         raise Unsupported(f"indirect {m}")
                     tgt = op.imm
@@ -145,17 +194,19 @@ class FnLifter:
                         if tgt in addrs:
                             lines.append(f"goto L_{tgt:x};")
                         else:
-                            lines.append(f"c->rsp-=8;Y0_ST(uint64_t,c->rsp,0x{i.address + i.size:x}ULL);y0_dispatch(c,0x{tgt:x}ULL);c->rsp+=8;return;")
+                            lines.append(self.tail(tgt, known_starts))
                         continue
+                    br = f"goto L_{tgt:x};" if tgt in addrs else self.tail(tgt, known_starts)
                     if m in ("jrcxz", "jecxz", "jcxz"):
                         reg = {"jrcxz": "c->rcx", "jecxz": "(c->rcx&0xffffffff)", "jcxz": "(c->rcx&0xffff)"}[m]
-                        lines.append(f"if(!({reg})){{goto L_{tgt:x};}}")
+                        lines.append(f"if(!({reg})){{{br}}}")
+                        continue
+                    if m in ("loop", "loope", "loopne"):
+                        cond = {"loop": "", "loope": "&&(c->rflags&Y0_ZF)", "loopne": "&&!(c->rflags&Y0_ZF)"}[m]
+                        lines.append(f"c->rcx--;if(c->rcx{cond}){{{br}}}")
                         continue
                     cc = JCC[m]
-                    if tgt in addrs:
-                        lines.append(f"{{uint64_t F=c->rflags;if({CC[cc]})goto L_{tgt:x};}}")
-                    else:
-                        lines.append(f"{{uint64_t F=c->rflags;if({CC[cc]}){{c->rsp-=8;Y0_ST(uint64_t,c->rsp,0x{i.address + i.size:x}ULL);y0_dispatch(c,0x{tgt:x}ULL);c->rsp+=8;return;}}}}")
+                    lines.append(f"{{uint64_t F=c->rflags;if({CC[cc]}){{{br}}}}}")
                     continue
                 if m == "call":
                     op = i.operands[0]
@@ -173,7 +224,8 @@ class FnLifter:
                         lines.append(f"y0_dispatch(c,Y0_LD(uint64_t,{self.lift.addr(op, i)}));")
                     continue
                 base_m, rep = self.str_op(i)
-                if base_m in REP_STR and len(i.operands) == 0 and (base_m.startswith("movs") or base_m.startswith("stos") or base_m.startswith("lods")):
+                is_xmm = any(o.type == X.X86_OP_REG and "xmm" in i.reg_name(o.reg) for o in i.operands)
+                if base_m in REP_STR and not (is_xmm and base_m in ("movsd", "cmpsd")):
                     for ln in self.lift_string(i, REP_STR[base_m], rep):
                         lines.append(ln)
                     continue
@@ -182,8 +234,23 @@ class FnLifter:
             except Unsupported as ex:
                 unsupported.append((i.address, m, ex.what))
                 lines.append(f"y0_trap(c,0x{i.address:x}ULL,\"unsupported:{m}\");return;")
+        if prev is not None and prev.mnemonic.split(" ")[-1] not in TERM and prev.address + prev.size not in addrs:
+            lines.append(self.tail(prev.address + prev.size, known_starts))
         lines.append("}")
-        return "\n".join(lines), unsupported, len(insns)
+        if eh:
+            base_ = self.img.base
+            if ranges:
+                lo, hi = min(b for b, e in ranges), max(e for b, e in ranges)
+            else:
+                lo, hi = min(addrs) - base_, max(addrs) - base_ + 16
+            body = self.eh_wrap(lines, addrs, lo, hi)
+        else:
+            body = "\n".join(lines)
+        defined = set(re.findall(r"^L_([0-9a-f]+):;", body, re.M))
+        used = set(re.findall(r"goto L_([0-9a-f]+);", body))
+        if used - defined:
+            raise Unsupported(f"undefined labels {sorted(used - defined)[:3]}")
+        return body, unsupported, len(insns)
 
     def can_lift(self, func):
         try:
