@@ -801,8 +801,9 @@ static uint64_t module_for(const char* name) {
     snprintf(stem, sizeof stem, "%s", low);
     char* dot = strchr(stem, '.');
     if (dot) *dot = 0;
-    for (size_t k = 0; k < n; k++)
-        if (!strcasecmp(ex[k].dll, stem)) {
+    int com_dll = !strcmp(stem, "xaudio2_7");
+    for (size_t k = 0; k < n || com_dll; k++)
+        if (com_dll || !strcasecmp(ex[k].dll, stem)) {
             if (!fake_module[0]) {
                 fake_module[0] = 'M';
                 fake_module[1] = 'Z';
@@ -841,8 +842,8 @@ static void h_GetProcAddress(y0_ctx* c) {
     last_error = 127;
     RET(c, 0);
 }
-static void h_LoadLibraryA(y0_ctx* c) { y0_log("LoadLibraryA(%s)", (const char*)c->rcx); last_error = 126; RET(c, 0); }
-static void h_LoadLibraryW(y0_ctx* c) { char b[512]; w2u((const uint16_t*)c->rcx, b, sizeof b); y0_log("LoadLibraryW(%s)", b); last_error = 126; RET(c, 0); }
+static void h_LoadLibraryA(y0_ctx* c) { y0_log("LoadLibraryA(%s)", (const char*)c->rcx); RET(c, module_for((const char*)c->rcx)); }
+static void h_LoadLibraryW(y0_ctx* c) { char b[512]; w2u((const uint16_t*)c->rcx, b, sizeof b); y0_log("LoadLibraryW(%s)", b); RET(c, module_for(b)); }
 static void h_LoadLibraryExW(y0_ctx* c) { h_LoadLibraryW(c); }
 static void h_FreeLibrary(y0_ctx* c) { RET(c, 1); }
 
