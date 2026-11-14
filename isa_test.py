@@ -61,6 +61,14 @@ def snippets(target_va):
             s.append(f"{op} {a}, {b}")
             s.append(f"{op} {a}, 13")
             s.append(f"{op} {PTR[sz]} ptr [rcx+56], 5")
+    for op in ("rcl", "rcr"):
+        for sz, (a, *_r) in SZ_REGS.items():
+            for cnt in ("1", "3", "cl", "8", "9", "16", "17", "31", "0"):
+                s.append(f"{op} {a}, {cnt}")
+            s.append(f"{op} {PTR[sz]} ptr [rcx+32], cl")
+    s += ["div sil", "idiv sil", "div byte ptr [rcx+9]", "idiv byte ptr [rcx+9]",
+          "movzx eax, ax\nand eax, 0x3fff\nor esi, 0x41\ndiv sil", "movsx eax, al\nor esi, 3\nidiv sil",
+          "push rbp\nmov rbp, rsp\nenter 0x40, 0\nmov rax, rsp\nleave\npop rbp"]
     for op in ("bt", "bts", "btr", "btc"):
         for sz, r in ((2, "si"), (4, "esi"), (8, "rsi")):
             pre = f"and esi, 0x3ff\nsub {r}, 0x200\n"
