@@ -110,13 +110,15 @@ void y0_di_reset_keys(void);
 - (BOOL)acceptsFirstResponder { return YES; }
 @end
 
+static int assume_active;
+
 @interface Y0WinDelegate : NSObject <NSWindowDelegate>
 @property uint64_t hwnd;
 @end
 @implementation Y0WinDelegate
 - (BOOL)windowShouldClose:(NSWindow*)sender { post(self.hwnd, WM_CLOSE, 0, 0); return NO; }
 - (void)windowDidBecomeKey:(NSNotification*)n { post(self.hwnd, WM_ACTIVATEAPP, 1, 0); post(self.hwnd, WM_ACTIVATE, 1, 0); post(self.hwnd, WM_SETFOCUS, 0, 0); }
-- (void)windowDidResignKey:(NSNotification*)n { post(self.hwnd, WM_ACTIVATEAPP, 0, 0); post(self.hwnd, WM_ACTIVATE, 0, 0); post(self.hwnd, WM_KILLFOCUS, 0, 0); memset(keystate, 0, sizeof keystate); y0_di_reset_keys(); }
+- (void)windowDidResignKey:(NSNotification*)n { if (assume_active) return; post(self.hwnd, WM_ACTIVATEAPP, 0, 0); post(self.hwnd, WM_ACTIVATE, 0, 0); post(self.hwnd, WM_KILLFOCUS, 0, 0); memset(keystate, 0, sizeof keystate); y0_di_reset_keys(); }
 @end
 
 static void app_init(void) {
@@ -126,6 +128,7 @@ static void app_init(void) {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [NSApp finishLaunching];
+    assume_active = getenv("Y0_ASSUME_ACTIVE") != NULL;
     [NSApp activateIgnoringOtherApps:YES];
 }
 
