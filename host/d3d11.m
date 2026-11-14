@@ -33,6 +33,7 @@ typedef struct isgn { char name[32]; uint32_t index, reg, comp; } isgn;
 
 typedef struct res {
     int kind;
+    uint32_t sid;
     id<MTLTexture> tex;
     id<MTLTexture> view_tex;
     id<MTLBuffer> buf;
@@ -43,7 +44,7 @@ typedef struct res {
     uint32_t width, height, mips, array;
     uint32_t bytes;
     uint8_t* staging;
-    uint32_t staging_sub;
+    uint32_t staging_sub, staging_type;
     struct res* target;
     uint8_t* blob;
     uint32_t blob_len;
@@ -448,6 +449,8 @@ static void parse_isgn(res* r) {
 
 static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len) {
     res* r = new_res(K_SHADER);
+    static uint32_t next_sid;
+    r->sid = ++next_sid;
     if (code && len) { r->blob = malloc(len); memcpy(r->blob, code, len); r->blob_len = (uint32_t)len; }
     if (cls == &cls_vs || cls == &cls_ps) {
         y0_shader_out so;
@@ -463,6 +466,12 @@ static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len
             r->sampler_mask = so.sampler_mask;
             r->msl = so.msl;
             snprintf(r->entry, sizeof r->entry, "%s", so.entry);
+            if (getenv("Y0_DUMP_SHADERS")) {
+                char path[128];
+                snprintf(path, sizeof path, "/tmp/y0dump/%s_%u.metal", cls == &cls_vs ? "vs" : "ps", r->sid);
+                FILE* f = fopen(path, "w");
+                if (f) { fputs(so.msl, f); fclose(f); }
+            }
         }
         if (cls == &cls_vs) parse_isgn(r);
     }
@@ -630,9 +639,10 @@ static struct {
     id<MTLTexture> enc_rt[8];
     id<MTLTexture> enc_ds;
     int dirty_targets;
+    uint64_t gs, hs;
 } st;
 
-static unsigned long long draw_count, pso_count, skip_noenc, skip_pso, skip_scissor, bind_dummy_tex, bind_zero_cb, bind_dummy_samp, n_exec, n_replayed, n_copy_skip, n_dispatch, n_copy;
+static unsigned long long n_readback, skip_stage, draw_count, pso_count, skip_noenc, skip_pso, skip_scissor, bind_dummy_tex, bind_zero_cb, bind_dummy_samp, n_exec, n_replayed, n_copy_skip, n_dispatch, n_copy;
 
 static void open_pass(void) {
     if (enc && !st.dirty_targets) return;
@@ -762,6 +772,7 @@ static int link_shaders(res* vs, res* ps, id<MTLFunction>* vfn, id<MTLFunction>*
     return 1;
 }
 
+static MTLBlendFactor blend_factor(uint32_t d);
 static id<MTLRenderPipelineState> get_pso(void) {
     if (!st.vs || !st.vs->fn) return nil;
     NSMutableString* key = [NSMutableString stringWithFormat:@"%llu/%llu/%llu", st.vs->id, st.ps ? st.ps->id : 0, st.layout ? st.layout->id : 0];
@@ -812,11 +823,11 @@ static id<MTLRenderPipelineState> get_pso(void) {
         if (!b) continue;
         const uint32_t* rt = b + 2 + 8 * (b[1] ? i : 0);
         ca.blendingEnabled = rt[0] != 0;
-        ca.sourceRGBBlendFactor = (MTLBlendFactor)(rt[1] == 14 ? 11 : rt[1] == 15 ? 12 : rt[1] >= 16 ? rt[1] - 1 : rt[1] - 1);
-        ca.destinationRGBBlendFactor = (MTLBlendFactor)(rt[2] == 14 ? 11 : rt[2] == 15 ? 12 : rt[2] >= 16 ? rt[2] - 1 : rt[2] - 1);
+        ca.sourceRGBBlendFactor = blend_factor(rt[1]);
+        ca.destinationRGBBlendFactor = blend_factor(rt[2]);
         ca.rgbBlendOperation = (MTLBlendOperation)(rt[3] - 1);
-        ca.sourceAlphaBlendFactor = (MTLBlendFactor)(rt[4] == 14 ? 13 : rt[4] == 15 ? 14 : rt[4] >= 16 ? rt[4] - 1 : rt[4] - 1);
-        ca.destinationAlphaBlendFactor = (MTLBlendFactor)(rt[5] == 14 ? 13 : rt[5] == 15 ? 14 : rt[5] >= 16 ? rt[5] - 1 : rt[5] - 1);
+        ca.sourceAlphaBlendFactor = blend_factor(rt[4]);
+        ca.destinationAlphaBlendFactor = blend_factor(rt[5]);
         ca.alphaBlendOperation = (MTLBlendOperation)(rt[6] - 1);
         uint8_t wm = (uint8_t)rt[7];
         ca.writeMask = ((wm & 1) ? MTLColorWriteMaskRed : 0) | ((wm & 2) ? MTLColorWriteMaskGreen : 0) | ((wm & 4) ? MTLColorWriteMaskBlue : 0) | ((wm & 8) ? MTLColorWriteMaskAlpha : 0);
@@ -877,11 +888,52 @@ static id<MTLDepthStencilState> get_dss(void) {
     return s;
 }
 
+static MTLBlendFactor blend_factor(uint32_t d) {
+    static const MTLBlendFactor t[20] = {
+        MTLBlendFactorZero, MTLBlendFactorZero, MTLBlendFactorOne, MTLBlendFactorSourceColor, MTLBlendFactorOneMinusSourceColor,
+        MTLBlendFactorSourceAlpha, MTLBlendFactorOneMinusSourceAlpha, MTLBlendFactorDestinationAlpha, MTLBlendFactorOneMinusDestinationAlpha,
+        MTLBlendFactorDestinationColor, MTLBlendFactorOneMinusDestinationColor, MTLBlendFactorSourceAlphaSaturated, MTLBlendFactorZero,
+        MTLBlendFactorZero, MTLBlendFactorBlendColor, MTLBlendFactorOneMinusBlendColor, MTLBlendFactorSource1Color,
+        MTLBlendFactorOneMinusSource1Color, MTLBlendFactorSource1Alpha, MTLBlendFactorOneMinusSource1Alpha };
+    return d < 20 ? t[d] : MTLBlendFactorOne;
+}
+static int drawlog;
+static void dump_after_draw(void);
+static uint32_t cur_count;
+static int ps_skipped(uint32_t sid) {
+    static char* list = (char*)-1;
+    if (list == (char*)-1) list = getenv("Y0_SKIP_PS");
+    if (!list || !sid) return 0;
+    static double t0, after = -1;
+    if (after < 0) { const char* e = getenv("Y0_SKIP_AFTER"); after = e ? atof(e) : 0; t0 = CACurrentMediaTime(); }
+    if (CACurrentMediaTime() - t0 < after) return 0;
+    char key[16];
+    snprintf(key, sizeof key, ",%u,", sid);
+    char buf[512];
+    snprintf(buf, sizeof buf, ",%s,", list);
+    return strstr(buf, key) != NULL;
+}
 static int prepare_draw(void) {
+    if (st.ps && ps_skipped(st.ps->sid)) return 0;
     open_pass();
     if (!enc) { skip_noenc++; return 0; }
     id<MTLRenderPipelineState> p = get_pso();
     if (!p) { skip_pso++; return 0; }
+    if (st.gs || st.hs) { skip_stage++; return 0; }
+    if (drawlog) {
+        const uint32_t* rs0 = st.raster ? st.raster->desc : NULL;
+        id<MTLTexture> t = st.enc_rt[0] ? st.enc_rt[0] : st.enc_ds;
+        fprintf(stderr, "[y0 draw] vs=%u ps=%u n=%u topo=%u rt=%lux%lu fmt=%lu nrt=%d ds=%d blend=%p depth=%p cull=%u vp=%.0f,%.0f,%.0f,%.0f\n",
+                st.vs ? st.vs->sid : 0, st.ps ? st.ps->sid : 0, cur_count, st.topology, (unsigned long)t.width, (unsigned long)t.height,
+                (unsigned long)(st.enc_rt[0] ? st.enc_rt[0].pixelFormat : 0), st.enc_rt[1] != nil, st.enc_ds != nil, (void*)st.blend, (void*)st.depth,
+                rs0 ? rs0[1] : 3, st.viewport[0], st.viewport[1], st.viewport[2], st.viewport[3]);
+        if (st.ps) for (int i = 0; i < 32; i++) {
+            if (!(st.ps->srv_mask & (1u << i))) continue;
+            res* v = st.srv[1][i];
+            id<MTLTexture> vt = v ? v->view_tex : nil;
+            fprintf(stderr, "[y0 draw]   t%d %lux%lu mtlfmt=%lu type=%lu swz=%08x\n", i, (unsigned long)vt.width, (unsigned long)vt.height, (unsigned long)vt.pixelFormat, (unsigned long)vt.textureType, vt ? *(uint32_t*)&(MTLTextureSwizzleChannels){ vt.swizzle.red, vt.swizzle.green, vt.swizzle.blue, vt.swizzle.alpha } : 0);
+        }
+    }
     [enc setRenderPipelineState:p];
     [enc setDepthStencilState:get_dss()];
     [enc setStencilReferenceValue:st.stencil_ref];
@@ -952,21 +1004,50 @@ static MTLPrimitiveType prim(void) {
 
 M(ctx_Draw) {
     draw_count++;
+    cur_count = (uint32_t)c->rdx;
     if (!prepare_draw()) return;
     [enc drawPrimitives:prim() vertexStart:(uint32_t)c->r8 vertexCount:(uint32_t)c->rdx];
+    dump_after_draw();
 }
 M(ctx_DrawInstanced) {
     draw_count++;
+    cur_count = (uint32_t)c->rdx;
     if (!prepare_draw()) return;
     [enc drawPrimitives:prim() vertexStart:(uint32_t)c->r9 vertexCount:(uint32_t)c->rdx instanceCount:(uint32_t)c->r8 baseInstance:(uint32_t)ARG(c, 4)];
+    dump_after_draw();
+}
+static void dump_after_draw(void) {
+    static int every = -1, k;
+    if (every < 0) { const char* e = getenv("Y0_DUMP_EVERY"); every = e ? atoi(e) : 0; }
+    if (!drawlog || !every) return;
+    k++;
+    id<MTLTexture> t = st.enc_rt[0];
+    if (k % every || !t || t.pixelFormat != MTLPixelFormatBGRA8Unorm || t.sampleCount != 1) return;
+    end_enc();
+    st.dirty_targets = 1;
+    if (cmd) { [cmd commit]; cmd = nil; }
+    NSUInteger w = t.width, h = t.height;
+    id<MTLBuffer> tmp = [dev newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    [bl copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:tmp destinationOffset:0 destinationBytesPerRow:w * 4 destinationBytesPerImage:w * h * 4];
+    [bl endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    char path[256];
+    snprintf(path, sizeof path, "/tmp/y0dump/d%04d_%lux%lu.bgra", k, (unsigned long)w, (unsigned long)h);
+    FILE* f = fopen(path, "wb");
+    if (f) { fwrite([tmp contents], 1, w * h * 4, f); fclose(f); }
 }
 static void draw_indexed(uint32_t count, uint32_t first, int32_t base, uint32_t inst, uint32_t first_inst) {
     draw_count++;
+    cur_count = count;
     if (!st.ib || !st.ib->buf || !prepare_draw()) return;
     int wide = st.ib_format == 42;
     NSUInteger off = st.ib_offset + (NSUInteger)first * (wide ? 4 : 2);
     [enc drawIndexedPrimitives:prim() indexCount:count indexType:wide ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16 indexBuffer:st.ib->buf
              indexBufferOffset:off instanceCount:inst baseVertex:base baseInstance:first_inst];
+    dump_after_draw();
 }
 M(ctx_DrawIndexed) { draw_indexed((uint32_t)c->rdx, (uint32_t)c->r8, (int32_t)c->r9, 1, 0); }
 M(ctx_DrawIndexedInstanced) { draw_indexed((uint32_t)c->rdx, (uint32_t)c->r9, (int32_t)ARG(c, 4), (uint32_t)c->r8, (uint32_t)ARG(c, 5)); }
@@ -1030,6 +1111,8 @@ M(ctx_OMSetDepthStencilState) { st.depth = R((com_obj*)c->rdx); st.stencil_ref =
 M(ctx_RSSetState) { st.raster = R((com_obj*)c->rdx); }
 M(ctx_RSSetViewports) { if ((uint32_t)c->rdx && c->r8) memcpy(st.viewport, (void*)c->r8, 24); }
 M(ctx_RSSetScissorRects) { if ((uint32_t)c->rdx && c->r8) memcpy(st.scissor, (void*)c->r8, 16); }
+M(ctx_GSSetShader) { st.gs = c->rdx; }
+M(ctx_HSSetShader) { st.hs = c->rdx; }
 M(ctx_ClearState) { for (int i = 0; i < 8; i++) st.enc_rt[i] = nil; st.enc_ds = nil; memset((void*)&st, 0, sizeof st); st.dirty_targets = 1; }
 
 M(ctx_ClearRenderTargetView) {
@@ -1041,6 +1124,23 @@ M(ctx_ClearDepthStencilView) {
     float d;
     memcpy(&d, &c->xmm[3].f[0], 4);
     if (v && v->view_tex) clear_texture(v->view_tex, NULL, 1, d, (uint8_t)ARG(c, 4), (uint32_t)c->r8);
+}
+static int mtl_is_depth(MTLPixelFormat f) {
+    return f == MTLPixelFormatDepth32Float || f == MTLPixelFormatDepth16Unorm || f == MTLPixelFormatDepth32Float_Stencil8 || f == MTLPixelFormatStencil8;
+}
+static void readback(res* r, uint32_t sub, uint32_t mip, uint32_t w, uint32_t h, uint32_t pitch, uint32_t rows) {
+    end_enc();
+    if (cmd) { [cmd commit]; cmd = nil; }
+    id<MTLBuffer> tmp = [dev newBufferWithLength:(NSUInteger)pitch * rows options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    [bl copyFromTexture:r->tex sourceSlice:sub / r->mips sourceLevel:mip sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
+               toBuffer:tmp destinationOffset:0 destinationBytesPerRow:pitch destinationBytesPerImage:(NSUInteger)pitch * rows];
+    [bl endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    memcpy(r->staging, [tmp contents], (size_t)pitch * rows);
+    n_readback++;
 }
 M(ctx_Map) {
     res* r = R((com_obj*)c->rdx);
@@ -1065,6 +1165,8 @@ M(ctx_Map) {
         free(r->staging);
         r->staging = calloc(1, (size_t)pitch * rows + 64);
         r->staging_sub = sub;
+        r->staging_type = type;
+        if ((type == 1 || type == 3) && !mtl_is_depth(r->tex.pixelFormat)) readback(r, sub, mip, w, h, pitch, rows);
         memcpy(m, &r->staging, 8);
         uint32_t depth = pitch * rows;
         memcpy(m + 8, &pitch, 4);
@@ -1075,7 +1177,7 @@ M(ctx_Map) {
 M(ctx_Unmap) {
     res* r = R((com_obj*)c->rdx);
     if (r && r->tex && r->staging) {
-        blit_upload(r, r->staging_sub, r->staging, 0, 0, NULL);
+        if (r->staging_type != 1) blit_upload(r, r->staging_sub, r->staging, 0, 0, NULL);
         free(r->staging);
         r->staging = NULL;
     }
@@ -1170,8 +1272,8 @@ static const com_method ctx_methods[] = {
     { "DrawIndexedInstanced", ctx_DrawIndexedInstanced }, { "Begin", ctx_Ignore }, { "End", ctx_Ignore }, { "Flush", ctx_Flush },
     { "ClearState", ctx_ClearState }, { "IASetInputLayout", ctx_IASetInputLayout }, { "IASetVertexBuffers", ctx_IASetVertexBuffers },
     { "IASetIndexBuffer", ctx_IASetIndexBuffer }, { "IASetPrimitiveTopology", ctx_IASetPrimitiveTopology },
-    { "VSSetShader", ctx_VSSetShader }, { "PSSetShader", ctx_PSSetShader }, { "GSSetShader", ctx_Ignore },
-    { "HSSetShader", ctx_Ignore }, { "DSSetShader", ctx_Ignore }, { "CSSetShader", ctx_Ignore },
+    { "VSSetShader", ctx_VSSetShader }, { "PSSetShader", ctx_PSSetShader }, { "GSSetShader", ctx_GSSetShader },
+    { "HSSetShader", ctx_HSSetShader }, { "DSSetShader", ctx_Ignore }, { "CSSetShader", ctx_Ignore },
     { "HSSetConstantBuffers", ctx_Ignore }, { "HSSetShaderResources", ctx_Ignore }, { "HSSetSamplers", ctx_Ignore },
     { "DSSetConstantBuffers", ctx_Ignore }, { "DSSetShaderResources", ctx_Ignore }, { "DSSetSamplers", ctx_Ignore },
     { "VSSetConstantBuffers", ctx_VSSetConstantBuffers }, { "PSSetConstantBuffers", ctx_PSSetConstantBuffers },
@@ -1426,8 +1528,12 @@ M(swap_Present) {
         st.dirty_targets = 1;
     }
     static uint64_t frames;
+    static double t0, logat = -1;
+    if (logat < 0) { const char* e = getenv("Y0_DRAWLOG_AT"); logat = e ? atof(e) : 0; t0 = CACurrentMediaTime(); }
+    if (drawlog) { drawlog = 0; fprintf(stderr, "[y0 draw] end of frame %llu\n", (unsigned long long)frames); logat = 0; }
+    else if (logat > 0 && CACurrentMediaTime() - t0 >= logat) { drawlog = 1; fprintf(stderr, "[y0 draw] begin frame %llu\n", (unsigned long long)frames + 1); }
     if (++frames % 120 == 1)
-        fprintf(stderr, "[y0 d3d] present #%llu, %llu draws, %llu pipelines; skipped noenc %llu pso %llu scissor %llu; dummy tex %llu samp %llu zero cb %llu; exec %llu replayed %llu; copies %llu skipped %llu; dispatch %llu\n", (unsigned long long)frames, draw_count, pso_count, skip_noenc, skip_pso, skip_scissor, bind_dummy_tex, bind_dummy_samp, bind_zero_cb, n_exec, n_replayed, n_copy, n_copy_skip, n_dispatch);
+        fprintf(stderr, "[y0 d3d] present #%llu, %llu draws, %llu pipelines; skipped noenc %llu pso %llu scissor %llu; dummy tex %llu samp %llu zero cb %llu; exec %llu replayed %llu; copies %llu skipped %llu; dispatch %llu; gs/hs skipped %llu; readbacks %llu\n", (unsigned long long)frames, draw_count, pso_count, skip_noenc, skip_pso, skip_scissor, bind_dummy_tex, bind_dummy_samp, bind_zero_cb, n_exec, n_replayed, n_copy, n_copy_skip, n_dispatch, skip_stage, n_readback);
     RET(c, HR_OK);
 }
 M(swap_GetDesc) {
