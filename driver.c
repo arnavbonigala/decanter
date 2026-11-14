@@ -106,6 +106,7 @@ int main(int argc, char **argv) {
         long recoff = 4 + (long)it * rec;
         pid_t pid = fork();
         if (pid == 0) {
+            alarm(2);
             map_fixed(SCRATCH_VA, SCRATCH_SZ, PROT_READ | PROT_WRITE);
             map_fixed(STACK_VA, STACK_SZ, PROT_READ | PROT_WRITE);
             map_fixed(GS_VA, GS_SZ, PROT_READ | PROT_WRITE);

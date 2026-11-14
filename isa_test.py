@@ -257,7 +257,7 @@ def main(iters=400, seed=5):
             continue
         entries.append({"rva": rva, "src": src, "insns": n, "name": t.replace("\n", "; ")})
     synth = [("inc eax\nadd eax, esi\nret\n", "lea rcx, [rcx+8]\nxor eax, edi\njmp {back}"),
-             ("cmp eax, 5\njb {fwd}\nsub eax, 7\nret\nnop\n", "imul eax, esi\njmp {back}"),
+             ("cmp eax, 5\njb {fwd}\nsub eax, 7\nret\nnop\n", "imul eax, esi\nor eax, 8\njmp {back}"),
              ("mov dword ptr [rcx+4], eax\nret\n", "add eax, 3\ntest esi, esi\njne {back}\nadd eax, 9\njmp {back}")]
     if not os.environ.get("Y0_ISA_ONLY"):
         sbase = base_rva + SLOT * len(blobs)
