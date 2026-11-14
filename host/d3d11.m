@@ -5,55 +5,100 @@
 
 void* y0_metal_layer(uint64_t hwnd);
 
+typedef struct {
+    char* msl;
+    char entry[64];
+    int stage;
+    uint32_t cb_mask, srv_mask, sampler_mask;
+} y0_shader_out;
+int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out);
+
 static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
+static id<MTLCommandBuffer> cmd;
+static id<MTLRenderCommandEncoder> enc;
+static NSMutableDictionary* pso_cache;
+static NSMutableDictionary* dss_cache;
+static id<MTLBuffer> zero_buf;
+static id<MTLTexture> dummy_tex;
+static id<MTLSamplerState> dummy_samp;
 
-enum { K_TEX, K_BUF, K_VIEW, K_STATE, K_SHADER, K_MISC };
+#define VB_BASE 16
+#define ZERO_VB 30
+
+enum { K_TEX, K_BUF, K_VIEW, K_STATE, K_SHADER };
+
+typedef struct isgn { char name[32]; uint32_t index, reg, comp; } isgn;
 
 typedef struct res {
     int kind;
     id<MTLTexture> tex;
+    id<MTLTexture> view_tex;
     id<MTLBuffer> buf;
-    uint32_t desc[16];
+    id<MTLFunction> fn;
+    id<MTLSamplerState> samp;
+    uint32_t desc[80];
     uint32_t format;
     uint32_t width, height, mips, array;
     uint32_t bytes;
     uint8_t* staging;
+    uint32_t staging_sub;
     struct res* target;
     uint8_t* blob;
     uint32_t blob_len;
+    isgn sig[32];
+    int nsig;
+    uint32_t cb_mask, srv_mask, sampler_mask;
+    uint64_t id;
 } res;
 
+static uint64_t next_id = 1;
 static res* R(com_obj* o) { return o ? (res*)o->host : NULL; }
 
 static MTLPixelFormat mtl_format(uint32_t f, int depth) {
     switch (f) {
-    case 2: return MTLPixelFormatRGBA32Float;
-    case 10: return MTLPixelFormatRGBA16Float;
+    case 1: case 2: return MTLPixelFormatRGBA32Float;
+    case 3: return MTLPixelFormatRGBA32Uint;
+    case 4: return MTLPixelFormatRGBA32Sint;
+    case 9: case 10: return MTLPixelFormatRGBA16Float;
     case 11: return MTLPixelFormatRGBA16Unorm;
-    case 9: case 13: return MTLPixelFormatRGBA16Uint;
-    case 16: return MTLPixelFormatRG32Float;
-    case 19: case 20: return MTLPixelFormatDepth32Float_Stencil8;
+    case 12: return MTLPixelFormatRGBA16Uint;
+    case 13: return MTLPixelFormatRGBA16Snorm;
+    case 14: return MTLPixelFormatRGBA16Sint;
+    case 15: case 16: return MTLPixelFormatRG32Float;
+    case 17: return MTLPixelFormatRG32Uint;
+    case 19: case 20: case 21: case 22: return MTLPixelFormatDepth32Float_Stencil8;
     case 23: case 24: return MTLPixelFormatRGB10A2Unorm;
+    case 25: return MTLPixelFormatRGB10A2Uint;
     case 26: return MTLPixelFormatRG11B10Float;
     case 27: case 28: return MTLPixelFormatRGBA8Unorm;
     case 29: return MTLPixelFormatRGBA8Unorm_sRGB;
     case 30: return MTLPixelFormatRGBA8Uint;
+    case 31: return MTLPixelFormatRGBA8Snorm;
+    case 32: return MTLPixelFormatRGBA8Sint;
     case 33: case 34: return MTLPixelFormatRG16Float;
     case 35: return MTLPixelFormatRG16Unorm;
+    case 36: return MTLPixelFormatRG16Uint;
+    case 37: return MTLPixelFormatRG16Snorm;
+    case 38: return MTLPixelFormatRG16Sint;
     case 39: return depth ? MTLPixelFormatDepth32Float : MTLPixelFormatR32Float;
     case 40: return MTLPixelFormatDepth32Float;
     case 41: return MTLPixelFormatR32Float;
     case 42: return MTLPixelFormatR32Uint;
-    case 44: case 45: return MTLPixelFormatDepth32Float_Stencil8;
-    case 46: return MTLPixelFormatR32Float;
+    case 43: return MTLPixelFormatR32Sint;
+    case 44: case 45: case 46: case 47: return MTLPixelFormatDepth32Float_Stencil8;
     case 48: case 49: return MTLPixelFormatRG8Unorm;
+    case 50: return MTLPixelFormatRG8Uint;
+    case 51: return MTLPixelFormatRG8Snorm;
     case 53: case 54: return MTLPixelFormatR16Float;
     case 55: return MTLPixelFormatDepth16Unorm;
     case 56: return depth ? MTLPixelFormatDepth16Unorm : MTLPixelFormatR16Unorm;
     case 57: return MTLPixelFormatR16Uint;
+    case 58: return MTLPixelFormatR16Snorm;
+    case 59: return MTLPixelFormatR16Sint;
     case 60: case 61: return MTLPixelFormatR8Unorm;
     case 62: return MTLPixelFormatR8Uint;
+    case 63: return MTLPixelFormatR8Snorm;
     case 65: return MTLPixelFormatA8Unorm;
     case 70: case 71: return MTLPixelFormatBC1_RGBA;
     case 72: return MTLPixelFormatBC1_RGBA_sRGB;
@@ -62,8 +107,11 @@ static MTLPixelFormat mtl_format(uint32_t f, int depth) {
     case 76: case 77: return MTLPixelFormatBC3_RGBA;
     case 78: return MTLPixelFormatBC3_RGBA_sRGB;
     case 79: case 80: return MTLPixelFormatBC4_RUnorm;
+    case 81: return MTLPixelFormatBC4_RSnorm;
     case 82: case 83: return MTLPixelFormatBC5_RGUnorm;
+    case 84: return MTLPixelFormatBC5_RGSnorm;
     case 85: return MTLPixelFormatB5G6R5Unorm;
+    case 86: return MTLPixelFormatBGR5A1Unorm;
     case 87: case 88: case 90: return MTLPixelFormatBGRA8Unorm;
     case 91: case 93: return MTLPixelFormatBGRA8Unorm_sRGB;
     case 94: case 95: return MTLPixelFormatBC6H_RGBUfloat;
@@ -74,6 +122,10 @@ static MTLPixelFormat mtl_format(uint32_t f, int depth) {
     }
 }
 
+static int is_depth_format(MTLPixelFormat p) {
+    return p == MTLPixelFormatDepth32Float_Stencil8 || p == MTLPixelFormatDepth32Float || p == MTLPixelFormatDepth16Unorm;
+}
+
 static uint32_t block_bytes(uint32_t f) {
     if ((f >= 70 && f <= 72) || (f >= 79 && f <= 81)) return 8;
     if ((f >= 73 && f <= 78) || (f >= 82 && f <= 84) || (f >= 94 && f <= 99)) return 16;
@@ -81,52 +133,107 @@ static uint32_t block_bytes(uint32_t f) {
 }
 
 static uint32_t pixel_bytes(uint32_t f) {
+    if (f >= 1 && f <= 4) return 16;
+    if (f >= 5 && f <= 8) return 12;
+    if (f >= 9 && f <= 22) return 8;
+    if (f >= 48 && f <= 59) return 2;
+    if (f == 85 || f == 86) return 2;
+    if (f >= 60 && f <= 65) return 1;
+    return 4;
+}
+
+static MTLVertexFormat vtx_format(uint32_t f) {
     switch (f) {
-    case 2: return 16;
-    case 9: case 10: case 11: case 13: case 16: case 19: case 20: return 8;
-    case 53: case 54: case 55: case 56: case 57: case 48: case 49: case 85: return 2;
-    case 60: case 61: case 62: case 65: return 1;
+    case 2: return MTLVertexFormatFloat4;
+    case 3: return MTLVertexFormatUInt4;
+    case 4: return MTLVertexFormatInt4;
+    case 6: return MTLVertexFormatFloat3;
+    case 7: return MTLVertexFormatUInt3;
+    case 8: return MTLVertexFormatInt3;
+    case 10: return MTLVertexFormatHalf4;
+    case 11: return MTLVertexFormatUShort4Normalized;
+    case 12: return MTLVertexFormatUShort4;
+    case 13: return MTLVertexFormatShort4Normalized;
+    case 14: return MTLVertexFormatShort4;
+    case 16: return MTLVertexFormatFloat2;
+    case 17: return MTLVertexFormatUInt2;
+    case 18: return MTLVertexFormatInt2;
+    case 24: return MTLVertexFormatUInt1010102Normalized;
+    case 28: return MTLVertexFormatUChar4Normalized;
+    case 30: return MTLVertexFormatUChar4;
+    case 31: return MTLVertexFormatChar4Normalized;
+    case 32: return MTLVertexFormatChar4;
+    case 34: return MTLVertexFormatHalf2;
+    case 35: return MTLVertexFormatUShort2Normalized;
+    case 36: return MTLVertexFormatUShort2;
+    case 37: return MTLVertexFormatShort2Normalized;
+    case 38: return MTLVertexFormatShort2;
+    case 41: return MTLVertexFormatFloat;
+    case 42: return MTLVertexFormatUInt;
+    case 43: return MTLVertexFormatInt;
+    case 49: return MTLVertexFormatUChar2Normalized;
+    case 54: return MTLVertexFormatHalf;
+    case 87: return MTLVertexFormatUChar4Normalized_BGRA;
+    default: return MTLVertexFormatInvalid;
+    }
+}
+
+static uint32_t vtx_size(uint32_t f) {
+    switch (vtx_format(f)) {
+    case MTLVertexFormatFloat4: case MTLVertexFormatUInt4: case MTLVertexFormatInt4: return 16;
+    case MTLVertexFormatFloat3: case MTLVertexFormatUInt3: case MTLVertexFormatInt3: return 12;
+    case MTLVertexFormatFloat2: case MTLVertexFormatUInt2: case MTLVertexFormatInt2: case MTLVertexFormatHalf4:
+    case MTLVertexFormatUShort4Normalized: case MTLVertexFormatUShort4: case MTLVertexFormatShort4Normalized: case MTLVertexFormatShort4: return 8;
+    case MTLVertexFormatUChar2Normalized: case MTLVertexFormatHalf: return 2;
     default: return 4;
     }
 }
 
-static void upload(res* r, uint32_t sub, const uint8_t* data, uint32_t pitch, uint32_t slice, const uint32_t* box) {
-    if (r->buf) {
-        uint32_t off = box ? box[0] : 0, len = box ? box[3] - box[0] : r->bytes;
-        memcpy((uint8_t*)[r->buf contents] + off, data, len);
-        return;
-    }
+static void begin_cmd(void) { if (!cmd) cmd = [queue commandBuffer]; }
+static void end_enc(void) { if (enc) { [enc endEncoding]; enc = nil; } }
+
+static void blit_upload(res* r, uint32_t sub, const uint8_t* data, uint32_t pitch, uint32_t slice, const uint32_t* box) {
     if (!r->tex) return;
     uint32_t mip = sub % r->mips, layer = sub / r->mips;
     uint32_t w = r->width >> mip, h = r->height >> mip;
     if (!w) w = 1;
     if (!h) h = 1;
-    MTLRegion reg = MTLRegionMake2D(0, 0, w, h);
-    if (box) reg = MTLRegionMake2D(box[0], box[1], box[3] - box[0], box[4] - box[1]);
+    MTLOrigin o = MTLOriginMake(0, 0, 0);
+    MTLSize sz = MTLSizeMake(w, h, 1);
+    if (box) { o = MTLOriginMake(box[0], box[1], 0); sz = MTLSizeMake(box[3] - box[0], box[4] - box[1], 1); }
     uint32_t bb = block_bytes(r->format);
-    if (bb) {
-        if (reg.size.width < 4) reg.size.width = reg.origin.x == 0 && w < 4 ? w : reg.size.width;
-        if (!pitch) pitch = ((reg.size.width + 3) / 4) * bb;
-    } else if (!pitch) pitch = (uint32_t)reg.size.width * pixel_bytes(r->format);
-    MTLPixelFormat pf = r->tex.pixelFormat;
-    if (pf == MTLPixelFormatDepth32Float_Stencil8 || pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth16Unorm) return;
-    [r->tex replaceRegion:reg mipmapLevel:mip slice:layer withBytes:data bytesPerRow:pitch bytesPerImage:slice];
+    uint32_t rows = bb ? (uint32_t)(sz.height + 3) / 4 : (uint32_t)sz.height;
+    if (!pitch) pitch = bb ? (uint32_t)((sz.width + 3) / 4) * bb : (uint32_t)sz.width * pixel_bytes(r->format);
+    if (is_depth_format(r->tex.pixelFormat)) return;
+    size_t n = (size_t)pitch * rows;
+    id<MTLBuffer> st = [dev newBufferWithBytes:data length:n options:MTLResourceStorageModeShared];
+    begin_cmd();
+    end_enc();
+    id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
+    [bl copyFromBuffer:st sourceOffset:0 sourceBytesPerRow:pitch sourceBytesPerImage:n sourceSize:sz toTexture:r->tex
+      destinationSlice:layer destinationLevel:mip destinationOrigin:o];
+    [bl endEncoding];
+}
+
+static void rename_buffer(res* r, int keep) {
+    id<MTLBuffer> nb = [dev newBufferWithLength:r->bytes ? r->bytes : 16 options:MTLResourceStorageModeShared];
+    if (keep && r->buf) memcpy([nb contents], [r->buf contents], r->bytes);
+    r->buf = nb;
 }
 
 static void destroy_res(void* h) {
     res* r = h;
     free(r->staging);
     free(r->blob);
-    r->tex = nil;
-    r->buf = nil;
+    r->tex = nil; r->view_tex = nil; r->buf = nil; r->fn = nil; r->samp = nil;
     free(r);
 }
 
-static res* new_res(int kind) { res* r = calloc(1, sizeof *r); r->kind = kind; return r; }
+static res* new_res(int kind) { res* r = calloc(1, sizeof *r); r->kind = kind; r->id = next_id++; return r; }
 
 #define M(n) static void n(y0_ctx* c)
 
-static const com_class cls_buffer, cls_tex2d, cls_view_srv, cls_view_rtv, cls_view_dsv, cls_view_uav, cls_vs, cls_ps,
+static const com_class cls_buffer, cls_tex2d, cls_tex3d, cls_view_srv, cls_view_rtv, cls_view_dsv, cls_view_uav, cls_vs, cls_ps,
     cls_gs, cls_cs, cls_hs, cls_ds, cls_layout, cls_query, cls_ctx, cls_device, cls_dxgidev, cls_adapter, cls_output, cls_factory,
     cls_swap, cls_sampler, cls_blend, cls_depth, cls_raster;
 
@@ -138,13 +245,11 @@ static com_obj* the_adapter;
 static com_obj* the_output;
 
 static uint32_t iid0(uint64_t p) { return p ? *(uint32_t*)p : 0; }
+static void addref(com_obj* o) { if (o) __atomic_add_fetch(&o->refs, 1, __ATOMIC_ACQ_REL); }
 
-M(res_GetType) { res* r = R(com_this(c)); *(uint32_t*)c->rdx = r->buf ? 1 : 3; }
-M(res_GetDesc) {
-    res* r = R(com_this(c));
-    memcpy((void*)c->rdx, r->desc, r->buf ? 24 : 44);
-}
-M(child_GetDevice) { __atomic_add_fetch(&the_device->refs, 1, __ATOMIC_ACQ_REL); com_out(c->rdx, the_device); }
+M(res_GetType) { res* r = R(com_this(c)); *(uint32_t*)c->rdx = r->buf ? 1 : com_this(c)->cls == &cls_tex3d ? 4 : 3; }
+M(res_GetDesc) { res* r = R(com_this(c)); memcpy((void*)c->rdx, r->desc, r->buf ? 24 : 44); }
+M(child_GetDevice) { addref(the_device); com_out(c->rdx, the_device); }
 M(child_GetPrivateData) { if (c->r8) *(uint32_t*)c->r8 = 0; RET(c, DXGI_ERROR_NOT_FOUND_); }
 M(child_SetPrivateData) { RET(c, HR_OK); }
 M(res_SetEvictionPriority) { }
@@ -152,8 +257,8 @@ M(res_GetEvictionPriority) { RET(c, 0); }
 M(tex_QueryInterface) {
     com_obj* o = com_this(c);
     uint32_t g = iid0(c->rdx);
-    if (g == 0x6f15aaf2 || g == 0xdc8e63f3 || g == 0x00000000 || g == 0x1841e5c8 || g == 0xcafcb56c) {
-        __atomic_add_fetch(&o->refs, 1, __ATOMIC_ACQ_REL);
+    if (g == 0x6f15aaf2 || g == 0xdc8e63f3 || g == 0x1841e5c8 || g == 0xcafcb56c || g == 0x48570b85 || g == 0x00000000) {
+        addref(o);
         com_out(c->r8, o);
         RET(c, HR_OK);
         return;
@@ -173,11 +278,11 @@ static const com_class cls_tex3d = { "Texture3D", "ID3D11Texture3D", res_methods
 
 M(view_GetResource) {
     res* r = R(com_this(c));
-    com_obj* t = r->desc[15] ? *(com_obj**)&r->desc[12] : NULL;
-    if (t) __atomic_add_fetch(&t->refs, 1, __ATOMIC_ACQ_REL);
+    com_obj* t = r->desc[79] ? *(com_obj**)&r->desc[76] : NULL;
+    addref(t);
     com_out(c->rdx, t);
 }
-M(view_GetDesc) { res* r = R(com_this(c)); memcpy((void*)c->rdx, r->desc, 24); }
+M(view_GetDesc) { res* r = R(com_this(c)); memcpy((void*)c->rdx, r->desc, 40); }
 static const com_method view_methods[] = {
     { "GetResource", view_GetResource }, { "GetDesc", view_GetDesc }, { "GetDevice", child_GetDevice },
     { "GetPrivateData", child_GetPrivateData }, { "SetPrivateData", child_SetPrivateData },
@@ -187,7 +292,7 @@ static const com_class cls_view_rtv = { "RTV", "ID3D11RenderTargetView", view_me
 static const com_class cls_view_dsv = { "DSV", "ID3D11DepthStencilView", view_methods, destroy_res };
 static const com_class cls_view_uav = { "UAV", "ID3D11UnorderedAccessView", view_methods, destroy_res };
 
-M(state_GetDesc) { res* r = R(com_this(c)); memcpy((void*)c->rdx, r->desc, 64); }
+M(state_GetDesc) { res* r = R(com_this(c)); memcpy((void*)c->rdx, r->desc, 264); }
 static const com_method state_methods[] = {
     { "GetDesc", state_GetDesc }, { "GetDevice", child_GetDevice }, { "GetPrivateData", child_GetPrivateData },
     { "SetPrivateData", child_SetPrivateData }, { "SetPrivateDataInterface", child_SetPrivateData }, { NULL, NULL } };
@@ -219,7 +324,7 @@ static com_obj* make_tex2d(const uint32_t* desc, const uint8_t* init) {
     r->width = desc[0];
     r->height = desc[1];
     r->mips = desc[2];
-    r->array = desc[3];
+    r->array = desc[3] ? desc[3] : 1;
     r->format = desc[4];
     uint32_t bind = desc[8];
     int depth = (bind & 0x40) != 0;
@@ -233,32 +338,34 @@ static com_obj* make_tex2d(const uint32_t* desc, const uint8_t* init) {
     if (pf == MTLPixelFormatInvalid) { fprintf(stderr, "[y0 d3d] unsupported texture format %u\n", r->format); pf = MTLPixelFormatRGBA8Unorm; }
     MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:r->width height:r->height mipmapped:r->mips > 1];
     td.mipmapLevelCount = r->mips;
-    if (r->array > 1) { td.textureType = (desc[10] & 4) && r->array == 6 ? MTLTextureTypeCube : MTLTextureType2DArray; td.arrayLength = td.textureType == MTLTextureTypeCube ? 1 : r->array; }
-    if (desc[5] > 1) { td.textureType = MTLTextureType2DMultisample; td.sampleCount = desc[5]; td.mipmapLevelCount = 1; }
-    td.usage = MTLTextureUsageShaderRead | ((bind & 0xa0) ? MTLTextureUsageRenderTarget : 0) | ((bind & 0x80) ? MTLTextureUsageShaderWrite : 0) | ((bind & 0x60) ? MTLTextureUsageRenderTarget : 0);
-    td.storageMode = depth || (bind & 0x20) || desc[5] > 1 ? MTLStorageModePrivate : MTLStorageModeShared;
+    if (r->array > 1) {
+        int cube = (desc[10] & 4) && r->array % 6 == 0;
+        td.textureType = cube ? (r->array == 6 ? MTLTextureTypeCube : MTLTextureTypeCubeArray) : MTLTextureType2DArray;
+        td.arrayLength = cube ? r->array / 6 : r->array;
+    }
+    if (desc[5] > 1) { td.textureType = MTLTextureType2DMultisample; td.sampleCount = desc[5]; td.mipmapLevelCount = 1; r->mips = 1; }
+    td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView | ((bind & 0x60) ? MTLTextureUsageRenderTarget : 0) | ((bind & 0x80) ? MTLTextureUsageShaderWrite : 0);
+    td.storageMode = MTLStorageModePrivate;
     r->tex = [dev newTextureWithDescriptor:td];
     if (init)
         for (uint32_t s = 0; s < r->mips * r->array; s++) {
             const uint8_t* sd = init + 16 * s;
-            if (*(uint64_t*)sd) upload(r, s, *(const uint8_t**)sd, *(uint32_t*)(sd + 8), *(uint32_t*)(sd + 12), NULL);
+            if (*(uint64_t*)sd) blit_upload(r, s, *(const uint8_t**)sd, *(uint32_t*)(sd + 8), *(uint32_t*)(sd + 12), NULL);
         }
     return com_new(&cls_tex2d, r);
 }
 
-static void fix_create_buffer(y0_ctx* c) {
-    const uint32_t* desc = (const uint32_t*)c->rdx;
-    const uint8_t* init = (const uint8_t*)c->r8;
+M(dev_CreateBuffer) {
     if (!c->r9) { RET(c, 1); return; }
-    com_out(c->r9, make_buffer(desc, init));
+    com_out(c->r9, make_buffer((const uint32_t*)c->rdx, (const uint8_t*)c->r8));
     RET(c, HR_OK);
 }
-static void dev_CreateTexture2D(y0_ctx* c) {
+M(dev_CreateTexture2D) {
     if (!c->r9) { RET(c, 1); return; }
     com_out(c->r9, make_tex2d((const uint32_t*)c->rdx, (const uint8_t*)c->r8));
     RET(c, HR_OK);
 }
-static void dev_CreateTexture3D(y0_ctx* c) {
+M(dev_CreateTexture3D) {
     if (!c->r9) { RET(c, 1); return; }
     const uint32_t* d = (const uint32_t*)c->rdx;
     res* r = new_res(K_TEX);
@@ -269,51 +376,173 @@ static void dev_CreateTexture3D(y0_ctx* c) {
     td.pixelFormat = mtl_format(r->format, 0);
     if (td.pixelFormat == MTLPixelFormatInvalid) td.pixelFormat = MTLPixelFormatRGBA8Unorm;
     td.width = d[0]; td.height = d[1]; td.depth = d[2]; td.mipmapLevelCount = r->mips;
+    td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
     r->tex = [dev newTextureWithDescriptor:td];
+    const uint8_t* init = (const uint8_t*)c->r8;
+    if (init && *(uint64_t*)init) {
+        uint32_t pitch = *(uint32_t*)(init + 8), slice = *(uint32_t*)(init + 12);
+        [r->tex replaceRegion:MTLRegionMake3D(0, 0, 0, d[0], d[1], d[2]) mipmapLevel:0 slice:0 withBytes:*(void**)init bytesPerRow:pitch bytesPerImage:slice];
+    }
     com_out(c->r9, com_new(&cls_tex3d, r));
     RET(c, HR_OK);
 }
 
-static com_obj* make_view(const com_class* cls, com_obj* target, const void* desc) {
+static com_obj* make_view(const com_class* cls, com_obj* target, const uint32_t* desc) {
     res* v = new_res(K_VIEW);
-    if (desc) memcpy(v->desc, desc, 24);
-    else if (target) { v->desc[0] = R(target)->format; v->desc[1] = 4; }
-    memcpy(&v->desc[12], &target, 8);
-    v->desc[15] = 1;
-    v->target = R(target);
-    if (target) __atomic_add_fetch(&target->refs, 1, __ATOMIC_ACQ_REL);
+    res* t = R(target);
+    if (desc) memcpy(v->desc, desc, 40);
+    else if (t) v->desc[0] = t->format;
+    memcpy(&v->desc[76], &target, 8);
+    v->desc[79] = 1;
+    v->target = t;
+    addref(target);
+    if (t && t->tex) {
+        uint32_t f = v->desc[0];
+        MTLPixelFormat pf = mtl_format(f, cls == &cls_view_dsv);
+        v->view_tex = t->tex;
+        if (cls == &cls_view_srv && pf != MTLPixelFormatInvalid && pf != t->tex.pixelFormat && !is_depth_format(t->tex.pixelFormat))
+            v->view_tex = [t->tex newTextureViewWithPixelFormat:pf];
+        if ((cls == &cls_view_rtv || cls == &cls_view_dsv) && desc) {
+            int dsv = cls == &cls_view_dsv;
+            uint32_t dim = desc[1], mip = desc[dsv ? 3 : 2], first = desc[dsv ? 4 : 3];
+            int single = dsv ? dim == 3 : dim == 4;
+            int arr = dsv ? dim == 4 : dim == 5;
+            if (single && t->tex.mipmapLevelCount > 1 && t->tex.textureType == MTLTextureType2D)
+                v->view_tex = [t->tex newTextureViewWithPixelFormat:t->tex.pixelFormat textureType:MTLTextureType2D levels:NSMakeRange(mip, 1) slices:NSMakeRange(0, 1)];
+            else if (arr && t->tex.textureType != MTLTextureType2D)
+                v->view_tex = [t->tex newTextureViewWithPixelFormat:t->tex.pixelFormat textureType:MTLTextureType2D levels:NSMakeRange(mip, 1) slices:NSMakeRange(first, 1)];
+        }
+    }
     return com_new(cls, v);
 }
-M(dev_CreateShaderResourceView) { com_out(c->r9, make_view(&cls_view_srv, (com_obj*)c->rdx, (void*)c->r8)); RET(c, HR_OK); }
-M(dev_CreateRenderTargetView) { com_out(c->r9, make_view(&cls_view_rtv, (com_obj*)c->rdx, (void*)c->r8)); RET(c, HR_OK); }
-M(dev_CreateDepthStencilView) { com_out(c->r9, make_view(&cls_view_dsv, (com_obj*)c->rdx, (void*)c->r8)); RET(c, HR_OK); }
-M(dev_CreateUnorderedAccessView) { com_out(c->r9, make_view(&cls_view_uav, (com_obj*)c->rdx, (void*)c->r8)); RET(c, HR_OK); }
+M(dev_CreateShaderResourceView) { com_out(c->r9, make_view(&cls_view_srv, (com_obj*)c->rdx, (const uint32_t*)c->r8)); RET(c, HR_OK); }
+M(dev_CreateRenderTargetView) { com_out(c->r9, make_view(&cls_view_rtv, (com_obj*)c->rdx, (const uint32_t*)c->r8)); RET(c, HR_OK); }
+M(dev_CreateDepthStencilView) { com_out(c->r9, make_view(&cls_view_dsv, (com_obj*)c->rdx, (const uint32_t*)c->r8)); RET(c, HR_OK); }
+M(dev_CreateUnorderedAccessView) { com_out(c->r9, make_view(&cls_view_uav, (com_obj*)c->rdx, (const uint32_t*)c->r8)); RET(c, HR_OK); }
 
-static com_obj* make_blob_obj(const com_class* cls, const void* code, uint64_t len) {
+static void parse_isgn(res* r) {
+    const uint8_t* b = r->blob;
+    if (!b || r->blob_len < 32 || memcmp(b, "DXBC", 4)) return;
+    uint32_t nch = *(const uint32_t*)(b + 28);
+    for (uint32_t k = 0; k < nch; k++) {
+        uint32_t off = *(const uint32_t*)(b + 32 + 4 * k);
+        if (memcmp(b + off, "ISGN", 4)) continue;
+        const uint8_t* ch = b + off + 8;
+        uint32_t n = *(const uint32_t*)ch;
+        for (uint32_t i = 0; i < n && r->nsig < 32; i++) {
+            const uint32_t* e = (const uint32_t*)(ch + 8 + 24 * i);
+            isgn* s = &r->sig[r->nsig++];
+            snprintf(s->name, sizeof s->name, "%s", (const char*)(ch + e[0]));
+            s->index = e[1];
+            s->comp = e[3];
+            s->reg = e[4];
+            if (e[2] != 0) r->nsig--;
+        }
+    }
+}
+
+static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len) {
     res* r = new_res(K_SHADER);
     if (code && len) { r->blob = malloc(len); memcpy(r->blob, code, len); r->blob_len = (uint32_t)len; }
+    if (cls == &cls_vs || cls == &cls_ps) {
+        y0_shader_out so;
+        if (y0_translate_shader(code, len, &so) == 0) {
+            NSError* err = nil;
+            MTLCompileOptions* o = [MTLCompileOptions new];
+            o.languageVersion = MTLLanguageVersion2_3;
+            id<MTLLibrary> lib = [dev newLibraryWithSource:@(so.msl) options:o error:&err];
+            if (lib) r->fn = [lib newFunctionWithName:@(so.entry)];
+            else fprintf(stderr, "[y0 d3d] MSL compile error: %s\n", [[err localizedDescription] UTF8String]);
+            r->cb_mask = so.cb_mask;
+            r->srv_mask = so.srv_mask;
+            r->sampler_mask = so.sampler_mask;
+            free(so.msl);
+        }
+        if (cls == &cls_vs) parse_isgn(r);
+    }
     return com_new(cls, r);
 }
-M(dev_CreateVertexShader) { com_out(ARG(c, 4), make_blob_obj(&cls_vs, (void*)c->rdx, c->r8)); RET(c, HR_OK); }
-M(dev_CreatePixelShader) { com_out(ARG(c, 4), make_blob_obj(&cls_ps, (void*)c->rdx, c->r8)); RET(c, HR_OK); }
-M(dev_CreateGeometryShader) { com_out(ARG(c, 4), make_blob_obj(&cls_gs, (void*)c->rdx, c->r8)); RET(c, HR_OK); }
-M(dev_CreateComputeShader) { com_out(ARG(c, 4), make_blob_obj(&cls_cs, (void*)c->rdx, c->r8)); RET(c, HR_OK); }
-M(dev_CreateHullShader) { com_out(ARG(c, 4), make_blob_obj(&cls_hs, (void*)c->rdx, c->r8)); RET(c, HR_OK); }
-M(dev_CreateDomainShader) { com_out(ARG(c, 4), make_blob_obj(&cls_ds, (void*)c->rdx, c->r8)); RET(c, HR_OK); }
+M(dev_CreateVertexShader) { com_out(ARG(c, 4), make_shader(&cls_vs, (void*)c->rdx, c->r8)); RET(c, HR_OK); }
+M(dev_CreatePixelShader) { com_out(ARG(c, 4), make_shader(&cls_ps, (void*)c->rdx, c->r8)); RET(c, HR_OK); }
+M(dev_CreateGeometryShader) { com_out(ARG(c, 4), make_shader(&cls_gs, (void*)c->rdx, c->r8)); RET(c, HR_OK); }
+M(dev_CreateComputeShader) { com_out(ARG(c, 4), make_shader(&cls_cs, (void*)c->rdx, c->r8)); RET(c, HR_OK); }
+M(dev_CreateHullShader) { com_out(ARG(c, 4), make_shader(&cls_hs, (void*)c->rdx, c->r8)); RET(c, HR_OK); }
+M(dev_CreateDomainShader) { com_out(ARG(c, 4), make_shader(&cls_ds, (void*)c->rdx, c->r8)); RET(c, HR_OK); }
+
+typedef struct { char name[32]; uint32_t index, format, slot, offset, inst; } layout_el;
+
 M(dev_CreateInputLayout) {
-    com_obj* o = make_blob_obj(&cls_layout, (void*)c->rdx, (uint64_t)(uint32_t)c->r8 * 32);
-    com_out(ARG(c, 5), o);
+    res* r = new_res(K_STATE);
+    uint32_t n = (uint32_t)c->r8;
+    const uint8_t* src = (const uint8_t*)c->rdx;
+    layout_el* els = calloc(n ? n : 1, sizeof *els);
+    uint32_t next_off[16] = { 0 };
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t* e = src + 32 * i;
+        snprintf(els[i].name, sizeof els[i].name, "%s", *(const char**)e);
+        els[i].index = *(const uint32_t*)(e + 8);
+        els[i].format = *(const uint32_t*)(e + 12);
+        els[i].slot = *(const uint32_t*)(e + 16) & 15;
+        els[i].offset = *(const uint32_t*)(e + 20);
+        els[i].inst = *(const uint32_t*)(e + 24);
+        if (els[i].offset == 0xffffffffu) els[i].offset = next_off[els[i].slot];
+        next_off[els[i].slot] = els[i].offset + vtx_size(els[i].format);
+    }
+    r->blob = (uint8_t*)els;
+    r->blob_len = n;
+    com_out(ARG(c, 5), com_new(&cls_layout, r));
     RET(c, HR_OK);
 }
+
 static com_obj* make_state(const com_class* cls, const void* desc, size_t n) {
     res* r = new_res(K_STATE);
-    if (desc) memcpy(r->desc, desc, n > 64 ? 64 : n);
+    if (desc) memcpy(r->desc, desc, n);
     return com_new(cls, r);
 }
-M(dev_CreateBlendState) { com_out(c->r8, make_state(&cls_blend, (void*)c->rdx, 64)); RET(c, HR_OK); }
+
+static MTLSamplerAddressMode addr_mode(uint32_t a) {
+    switch (a) {
+    case 1: return MTLSamplerAddressModeRepeat;
+    case 2: return MTLSamplerAddressModeMirrorRepeat;
+    case 4: return MTLSamplerAddressModeClampToBorderColor;
+    case 5: return MTLSamplerAddressModeMirrorClampToEdge;
+    default: return MTLSamplerAddressModeClampToEdge;
+    }
+}
+
+M(dev_CreateSamplerState) {
+    const uint32_t* d = (const uint32_t*)c->rdx;
+    com_obj* o = make_state(&cls_sampler, d, 52);
+    res* r = R(o);
+    MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
+    uint32_t f = d[0];
+    sd.mipFilter = (f & 0x1) ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNearest;
+    sd.magFilter = (f & 0x4) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+    sd.minFilter = (f & 0x10) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+    if ((f & 0x55) == 0x55 || (f & 0x40)) {
+        sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
+        sd.mipFilter = MTLSamplerMipFilterLinear;
+        sd.maxAnisotropy = d[5] ? (d[5] > 16 ? 16 : d[5]) : 1;
+    }
+    sd.sAddressMode = addr_mode(d[1]);
+    sd.tAddressMode = addr_mode(d[2]);
+    sd.rAddressMode = addr_mode(d[3]);
+    if (f & 0x80) sd.compareFunction = (MTLCompareFunction)(d[6] ? d[6] - 1 : 7);
+    float lod[2];
+    memcpy(lod, d + 11, 8);
+    sd.lodMinClamp = lod[0] < 0 ? 0 : lod[0];
+    sd.lodMaxClamp = lod[1];
+    float border[4];
+    memcpy(border, d + 7, 16);
+    sd.borderColor = border[3] == 0 ? MTLSamplerBorderColorTransparentBlack : border[0] == 0 ? MTLSamplerBorderColorOpaqueBlack : MTLSamplerBorderColorOpaqueWhite;
+    sd.supportArgumentBuffers = NO;
+    r->samp = [dev newSamplerStateWithDescriptor:sd];
+    com_out(c->r8, o);
+    RET(c, HR_OK);
+}
+M(dev_CreateBlendState) { com_out(c->r8, make_state(&cls_blend, (void*)c->rdx, 264)); RET(c, HR_OK); }
 M(dev_CreateDepthStencilState) { com_out(c->r8, make_state(&cls_depth, (void*)c->rdx, 52)); RET(c, HR_OK); }
 M(dev_CreateRasterizerState) { com_out(c->r8, make_state(&cls_raster, (void*)c->rdx, 40)); RET(c, HR_OK); }
-M(dev_CreateSamplerState) { com_out(c->r8, make_state(&cls_sampler, (void*)c->rdx, 52)); RET(c, HR_OK); }
 M(dev_CreateQuery) { com_out(c->r8, make_state(&cls_query, (void*)c->rdx, 8)); RET(c, HR_OK); }
 M(dev_CheckFormatSupport) {
     MTLPixelFormat f = mtl_format((uint32_t)c->rdx, 0);
@@ -331,18 +560,18 @@ M(dev_GetCreationFlags) { RET(c, 0); }
 M(dev_GetDeviceRemovedReason) { RET(c, HR_OK); }
 M(dev_GetExceptionMode) { RET(c, 0); }
 M(dev_SetExceptionMode) { RET(c, HR_OK); }
-M(dev_GetImmediateContext) { __atomic_add_fetch(&the_ctx->refs, 1, __ATOMIC_ACQ_REL); com_out(c->rdx, the_ctx); }
+M(dev_GetImmediateContext) { addref(the_ctx); com_out(c->rdx, the_ctx); }
 M(dev_QueryInterface) {
     uint32_t g = iid0(c->rdx);
     com_obj* r = g == 0x54ec77fa || g == 0x77db970f || g == 0x05008617 ? the_dxgidev : g == 0xdb6f6ddb || g == 0 ? the_device : NULL;
     if (!r) { y0_log("Device QI %08x unsupported", g); com_out(c->r8, NULL); RET(c, E_NOINTERFACE_); return; }
-    __atomic_add_fetch(&r->refs, 1, __ATOMIC_ACQ_REL);
+    addref(r);
     com_out(c->r8, r);
     RET(c, HR_OK);
 }
 
 static const com_method dev_methods[] = {
-    { "QueryInterface", dev_QueryInterface }, { "CreateBuffer", fix_create_buffer }, { "CreateTexture2D", dev_CreateTexture2D },
+    { "QueryInterface", dev_QueryInterface }, { "CreateBuffer", dev_CreateBuffer }, { "CreateTexture2D", dev_CreateTexture2D },
     { "CreateTexture3D", dev_CreateTexture3D }, { "CreateShaderResourceView", dev_CreateShaderResourceView },
     { "CreateRenderTargetView", dev_CreateRenderTargetView }, { "CreateDepthStencilView", dev_CreateDepthStencilView },
     { "CreateUnorderedAccessView", dev_CreateUnorderedAccessView }, { "CreateVertexShader", dev_CreateVertexShader },
@@ -360,8 +589,73 @@ static const com_method dev_methods[] = {
     { "SetPrivateDataInterface", child_SetPrivateData }, { NULL, NULL } };
 static const com_class cls_device = { "Device", "ID3D11Device", dev_methods, NULL };
 
+typedef struct { res* buf; uint32_t stride, offset; } vb_bind;
+
+static struct {
+    res* layout;
+    vb_bind vb[16];
+    res* ib;
+    uint32_t ib_format, ib_offset;
+    uint32_t topology;
+    res* vs;
+    res* ps;
+    res* cb[2][16];
+    uint32_t cb_first[2][16];
+    res* srv[2][32];
+    res* samp[2][16];
+    res* rtv[8];
+    res* dsv;
+    res* blend;
+    float blend_factor[4];
+    res* depth;
+    uint32_t stencil_ref;
+    res* raster;
+    float viewport[6];
+    int32_t scissor[4];
+    id<MTLTexture> enc_rt[8];
+    id<MTLTexture> enc_ds;
+    int dirty_targets;
+} st;
+
+static unsigned long long draw_count, pso_count;
+
+static void open_pass(void) {
+    if (enc && !st.dirty_targets) return;
+    end_enc();
+    begin_cmd();
+    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    int any = 0;
+    for (int i = 0; i < 8; i++) {
+        id<MTLTexture> t = st.rtv[i] ? st.rtv[i]->view_tex : nil;
+        st.enc_rt[i] = t;
+        if (!t) continue;
+        any = 1;
+        rp.colorAttachments[i].texture = t;
+        rp.colorAttachments[i].loadAction = MTLLoadActionLoad;
+        rp.colorAttachments[i].storeAction = MTLStoreActionStore;
+    }
+    id<MTLTexture> ds = st.dsv ? st.dsv->view_tex : nil;
+    st.enc_ds = ds;
+    if (ds) {
+        any = 1;
+        rp.depthAttachment.texture = ds;
+        rp.depthAttachment.loadAction = MTLLoadActionLoad;
+        rp.depthAttachment.storeAction = MTLStoreActionStore;
+        if (ds.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
+            rp.stencilAttachment.texture = ds;
+            rp.stencilAttachment.loadAction = MTLLoadActionLoad;
+            rp.stencilAttachment.storeAction = MTLStoreActionStore;
+        }
+    }
+    if (!any) return;
+    enc = [cmd renderCommandEncoderWithDescriptor:rp];
+    st.dirty_targets = 0;
+}
+
 static void clear_texture(id<MTLTexture> t, const float* rgba, int depth, float d, uint8_t s, uint32_t flags) {
     if (!t) return;
+    end_enc();
+    begin_cmd();
     MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
     if (depth) {
         rp.depthAttachment.texture = t;
@@ -380,35 +674,289 @@ static void clear_texture(id<MTLTexture> t, const float* rgba, int depth, float 
         rp.colorAttachments[0].clearColor = MTLClearColorMake(rgba[0], rgba[1], rgba[2], rgba[3]);
         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     }
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    [[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
-    [cb commit];
+    [[cmd renderCommandEncoderWithDescriptor:rp] endEncoding];
+    st.dirty_targets = 1;
 }
+
+static id<MTLRenderPipelineState> get_pso(void) {
+    if (!st.vs || !st.vs->fn) return nil;
+    NSMutableString* key = [NSMutableString stringWithFormat:@"%llu/%llu/%llu", st.vs->id, st.ps ? st.ps->id : 0, st.layout ? st.layout->id : 0];
+    for (int i = 0; i < 16; i++) if (st.vb[i].buf) [key appendFormat:@"/v%d:%u", i, st.vb[i].stride];
+    for (int i = 0; i < 8; i++) [key appendFormat:@"/%lu", (unsigned long)(st.enc_rt[i] ? st.enc_rt[i].pixelFormat : 0)];
+    [key appendFormat:@"/d%lu", (unsigned long)(st.enc_ds ? st.enc_ds.pixelFormat : 0)];
+    if (st.blend) for (int i = 0; i < 66; i++) [key appendFormat:@"%x,", st.blend->desc[i]];
+    uint32_t samples = st.enc_rt[0] ? (uint32_t)st.enc_rt[0].sampleCount : st.enc_ds ? (uint32_t)st.enc_ds.sampleCount : 1;
+    [key appendFormat:@"/s%u", samples];
+    id<MTLRenderPipelineState> p = pso_cache[key];
+    if (p) return p;
+    MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
+    pd.vertexFunction = st.vs->fn;
+    pd.fragmentFunction = st.ps ? st.ps->fn : nil;
+    pd.rasterSampleCount = samples;
+    MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
+    layout_el* els = st.layout ? (layout_el*)st.layout->blob : NULL;
+    uint32_t nels = st.layout ? st.layout->blob_len : 0;
+    int need_zero = 0;
+    for (int i = 0; i < st.vs->nsig; i++) {
+        isgn* s = &st.vs->sig[i];
+        layout_el* m = NULL;
+        for (uint32_t k = 0; k < nels; k++) if (!strcasecmp(els[k].name, s->name) && els[k].index == s->index) { m = &els[k]; break; }
+        MTLVertexAttributeDescriptor* a = vd.attributes[s->reg];
+        if (m && vtx_format(m->format) != MTLVertexFormatInvalid) {
+            a.format = vtx_format(m->format);
+            a.offset = m->offset;
+            a.bufferIndex = VB_BASE + m->slot;
+            MTLVertexBufferLayoutDescriptor* l = vd.layouts[VB_BASE + m->slot];
+            l.stride = st.vb[m->slot].stride ? st.vb[m->slot].stride : 16;
+            l.stepFunction = m->inst ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionPerVertex;
+            l.stepRate = 1;
+        } else {
+            a.format = s->comp == 1 ? MTLVertexFormatUInt4 : s->comp == 2 ? MTLVertexFormatInt4 : MTLVertexFormatFloat4;
+            a.offset = 0;
+            a.bufferIndex = ZERO_VB;
+            need_zero = 1;
+        }
+    }
+    if (need_zero) { vd.layouts[ZERO_VB].stride = 16; vd.layouts[ZERO_VB].stepFunction = MTLVertexStepFunctionConstant; vd.layouts[ZERO_VB].stepRate = 0; }
+    pd.vertexDescriptor = vd;
+    const uint32_t* b = st.blend ? st.blend->desc : NULL;
+    for (int i = 0; i < 8; i++) {
+        if (!st.enc_rt[i]) continue;
+        MTLRenderPipelineColorAttachmentDescriptor* ca = pd.colorAttachments[i];
+        ca.pixelFormat = st.enc_rt[i].pixelFormat;
+        if (!b) continue;
+        const uint32_t* rt = b + 2 + 8 * (b[1] ? i : 0);
+        ca.blendingEnabled = rt[0] != 0;
+        ca.sourceRGBBlendFactor = (MTLBlendFactor)(rt[1] == 14 ? 11 : rt[1] == 15 ? 12 : rt[1] >= 16 ? rt[1] - 1 : rt[1] - 1);
+        ca.destinationRGBBlendFactor = (MTLBlendFactor)(rt[2] == 14 ? 11 : rt[2] == 15 ? 12 : rt[2] >= 16 ? rt[2] - 1 : rt[2] - 1);
+        ca.rgbBlendOperation = (MTLBlendOperation)(rt[3] - 1);
+        ca.sourceAlphaBlendFactor = (MTLBlendFactor)(rt[4] == 14 ? 13 : rt[4] == 15 ? 14 : rt[4] >= 16 ? rt[4] - 1 : rt[4] - 1);
+        ca.destinationAlphaBlendFactor = (MTLBlendFactor)(rt[5] == 14 ? 13 : rt[5] == 15 ? 14 : rt[5] >= 16 ? rt[5] - 1 : rt[5] - 1);
+        ca.alphaBlendOperation = (MTLBlendOperation)(rt[6] - 1);
+        uint8_t wm = (uint8_t)rt[7];
+        ca.writeMask = ((wm & 1) ? MTLColorWriteMaskRed : 0) | ((wm & 2) ? MTLColorWriteMaskGreen : 0) | ((wm & 4) ? MTLColorWriteMaskBlue : 0) | ((wm & 8) ? MTLColorWriteMaskAlpha : 0);
+    }
+    if (b) pd.alphaToCoverageEnabled = b[0] != 0;
+    if (st.enc_ds) {
+        pd.depthAttachmentPixelFormat = st.enc_ds.pixelFormat;
+        if (st.enc_ds.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) pd.stencilAttachmentPixelFormat = st.enc_ds.pixelFormat;
+    }
+    NSError* err = nil;
+    p = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
+    if (!p) { fprintf(stderr, "[y0 d3d] pipeline error: %s\n", [[err localizedDescription] UTF8String]); return nil; }
+    pso_cache[key] = p;
+    pso_count++;
+    return p;
+}
+
+static id<MTLDepthStencilState> get_dss(void) {
+    uint32_t def[13] = { 1, 1, 2, 0, 0xffff, 1, 1, 1, 8, 1, 1, 1, 8 };
+    const uint32_t* d = st.depth ? st.depth->desc : def;
+    NSMutableString* key = [NSMutableString string];
+    for (int i = 0; i < 13; i++) [key appendFormat:@"%x,", d[i]];
+    id<MTLDepthStencilState> s = dss_cache[key];
+    if (s) return s;
+    MTLDepthStencilDescriptor* dd = [MTLDepthStencilDescriptor new];
+    dd.depthCompareFunction = d[0] ? (MTLCompareFunction)(d[2] - 1) : MTLCompareFunctionAlways;
+    dd.depthWriteEnabled = d[0] && d[1];
+    if (d[3]) {
+        uint8_t rm = (uint8_t)d[4], wm = (uint8_t)(d[4] >> 8);
+        MTLStencilDescriptor* f = [MTLStencilDescriptor new];
+        f.stencilFailureOperation = (MTLStencilOperation)(d[5] - 1);
+        f.depthFailureOperation = (MTLStencilOperation)(d[6] - 1);
+        f.depthStencilPassOperation = (MTLStencilOperation)(d[7] - 1);
+        f.stencilCompareFunction = (MTLCompareFunction)(d[8] - 1);
+        f.readMask = rm;
+        f.writeMask = wm;
+        MTLStencilDescriptor* bk = [MTLStencilDescriptor new];
+        bk.stencilFailureOperation = (MTLStencilOperation)(d[9] - 1);
+        bk.depthFailureOperation = (MTLStencilOperation)(d[10] - 1);
+        bk.depthStencilPassOperation = (MTLStencilOperation)(d[11] - 1);
+        bk.stencilCompareFunction = (MTLCompareFunction)(d[12] - 1);
+        bk.readMask = rm;
+        bk.writeMask = wm;
+        dd.frontFaceStencil = f;
+        dd.backFaceStencil = bk;
+    }
+    s = [dev newDepthStencilStateWithDescriptor:dd];
+    dss_cache[key] = s;
+    return s;
+}
+
+static int prepare_draw(void) {
+    open_pass();
+    if (!enc) return 0;
+    id<MTLRenderPipelineState> p = get_pso();
+    if (!p) return 0;
+    [enc setRenderPipelineState:p];
+    [enc setDepthStencilState:get_dss()];
+    [enc setStencilReferenceValue:st.stencil_ref];
+    [enc setBlendColorRed:st.blend_factor[0] green:st.blend_factor[1] blue:st.blend_factor[2] alpha:st.blend_factor[3]];
+    const uint32_t* rs = st.raster ? st.raster->desc : NULL;
+    uint32_t cull = rs ? rs[1] : 3;
+    [enc setCullMode:(MTLCullMode)(cull - 1)];
+    [enc setFrontFacingWinding:rs && rs[2] ? MTLWindingCounterClockwise : MTLWindingClockwise];
+    [enc setTriangleFillMode:rs && rs[0] == 2 ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
+    if (rs) {
+        float clamp, slope;
+        memcpy(&clamp, rs + 4, 4);
+        memcpy(&slope, rs + 5, 4);
+        [enc setDepthBias:(float)(int32_t)rs[3] slopeScale:slope clamp:clamp];
+        [enc setDepthClipMode:rs[6] ? MTLDepthClipModeClip : MTLDepthClipModeClamp];
+    }
+    id<MTLTexture> t0 = st.enc_rt[0] ? st.enc_rt[0] : st.enc_ds;
+    double tw = t0.width, th = t0.height;
+    MTLViewport vp = { st.viewport[0], st.viewport[1], st.viewport[2], st.viewport[3], st.viewport[4], st.viewport[5] };
+    if (vp.width <= 0 || vp.height <= 0) vp = (MTLViewport){ 0, 0, tw, th, 0, 1 };
+    [enc setViewport:vp];
+    MTLScissorRect sc = { 0, 0, (NSUInteger)tw, (NSUInteger)th };
+    if (rs && rs[7]) {
+        int32_t x0 = st.scissor[0] < 0 ? 0 : st.scissor[0], y0 = st.scissor[1] < 0 ? 0 : st.scissor[1];
+        int32_t x1 = st.scissor[2] > tw ? (int32_t)tw : st.scissor[2], y1 = st.scissor[3] > th ? (int32_t)th : st.scissor[3];
+        if (x1 <= x0 || y1 <= y0) return 0;
+        sc = (MTLScissorRect){ (NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0) };
+    }
+    [enc setScissorRect:sc];
+    for (int i = 0; i < 16; i++)
+        if (st.vb[i].buf && st.vb[i].buf->buf) [enc setVertexBuffer:st.vb[i].buf->buf offset:st.vb[i].offset atIndex:VB_BASE + i];
+    [enc setVertexBuffer:zero_buf offset:0 atIndex:ZERO_VB];
+    for (int s = 0; s < 2; s++) {
+        res* sh = s == 0 ? st.vs : st.ps;
+        if (!sh) continue;
+        for (int i = 0; i < 16; i++) {
+            if (!(sh->cb_mask & (1u << i))) continue;
+            id<MTLBuffer> b = st.cb[s][i] && st.cb[s][i]->buf ? st.cb[s][i]->buf : zero_buf;
+            NSUInteger off = (NSUInteger)st.cb_first[s][i] * 16;
+            if (s == 0) [enc setVertexBuffer:b offset:off atIndex:i]; else [enc setFragmentBuffer:b offset:off atIndex:i];
+        }
+        for (int i = 0; i < 32; i++) {
+            if (!(sh->srv_mask & (1u << i))) continue;
+            id<MTLTexture> t = st.srv[s][i] && st.srv[s][i]->view_tex ? st.srv[s][i]->view_tex : dummy_tex;
+            if (s == 0) [enc setVertexTexture:t atIndex:i]; else [enc setFragmentTexture:t atIndex:i];
+        }
+        for (int i = 0; i < 16; i++) {
+            if (!(sh->sampler_mask & (1u << i))) continue;
+            id<MTLSamplerState> sp = st.samp[s][i] && st.samp[s][i]->samp ? st.samp[s][i]->samp : dummy_samp;
+            if (s == 0) [enc setVertexSamplerState:sp atIndex:i]; else [enc setFragmentSamplerState:sp atIndex:i];
+        }
+    }
+    return 1;
+}
+
+static MTLPrimitiveType prim(void) {
+    switch (st.topology) {
+    case 1: return MTLPrimitiveTypePoint;
+    case 2: return MTLPrimitiveTypeLine;
+    case 3: return MTLPrimitiveTypeLineStrip;
+    case 5: return MTLPrimitiveTypeTriangleStrip;
+    default: return MTLPrimitiveTypeTriangle;
+    }
+}
+
+M(ctx_Draw) {
+    draw_count++;
+    if (!prepare_draw()) return;
+    [enc drawPrimitives:prim() vertexStart:(uint32_t)c->r8 vertexCount:(uint32_t)c->rdx];
+}
+M(ctx_DrawInstanced) {
+    draw_count++;
+    if (!prepare_draw()) return;
+    [enc drawPrimitives:prim() vertexStart:(uint32_t)c->r9 vertexCount:(uint32_t)c->rdx instanceCount:(uint32_t)c->r8 baseInstance:(uint32_t)ARG(c, 4)];
+}
+static void draw_indexed(uint32_t count, uint32_t first, int32_t base, uint32_t inst, uint32_t first_inst) {
+    draw_count++;
+    if (!st.ib || !st.ib->buf || !prepare_draw()) return;
+    int wide = st.ib_format == 42;
+    NSUInteger off = st.ib_offset + (NSUInteger)first * (wide ? 4 : 2);
+    [enc drawIndexedPrimitives:prim() indexCount:count indexType:wide ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16 indexBuffer:st.ib->buf
+             indexBufferOffset:off instanceCount:inst baseVertex:base baseInstance:first_inst];
+}
+M(ctx_DrawIndexed) { draw_indexed((uint32_t)c->rdx, (uint32_t)c->r8, (int32_t)c->r9, 1, 0); }
+M(ctx_DrawIndexedInstanced) { draw_indexed((uint32_t)c->rdx, (uint32_t)c->r9, (int32_t)ARG(c, 4), (uint32_t)c->r8, (uint32_t)ARG(c, 5)); }
+
+M(ctx_IASetInputLayout) { st.layout = R((com_obj*)c->rdx); }
+M(ctx_IASetVertexBuffers) {
+    uint32_t first = (uint32_t)c->rdx, n = (uint32_t)c->r8;
+    uint64_t* bufs = (uint64_t*)c->r9;
+    uint32_t* strides = (uint32_t*)ARG(c, 4);
+    uint32_t* offs = (uint32_t*)ARG(c, 5);
+    for (uint32_t i = 0; i < n && first + i < 16; i++) {
+        st.vb[first + i].buf = bufs ? R((com_obj*)bufs[i]) : NULL;
+        st.vb[first + i].stride = strides ? strides[i] : 0;
+        st.vb[first + i].offset = offs ? offs[i] : 0;
+    }
+}
+M(ctx_IASetIndexBuffer) { st.ib = R((com_obj*)c->rdx); st.ib_format = (uint32_t)c->r8; st.ib_offset = (uint32_t)c->r9; }
+M(ctx_IASetPrimitiveTopology) { st.topology = (uint32_t)c->rdx; }
+M(ctx_VSSetShader) { st.vs = R((com_obj*)c->rdx); }
+M(ctx_PSSetShader) { st.ps = R((com_obj*)c->rdx); }
+M(ctx_Ignore) { }
+static void set_cbs(int s, y0_ctx* c) {
+    uint32_t first = (uint32_t)c->rdx, n = (uint32_t)c->r8;
+    uint64_t* b = (uint64_t*)c->r9;
+    for (uint32_t i = 0; i < n && first + i < 16; i++) { st.cb[s][first + i] = b ? R((com_obj*)b[i]) : NULL; st.cb_first[s][first + i] = 0; }
+}
+static void set_srvs(int s, y0_ctx* c) {
+    uint32_t first = (uint32_t)c->rdx, n = (uint32_t)c->r8;
+    uint64_t* b = (uint64_t*)c->r9;
+    for (uint32_t i = 0; i < n && first + i < 32; i++) st.srv[s][first + i] = b ? R((com_obj*)b[i]) : NULL;
+}
+static void set_samps(int s, y0_ctx* c) {
+    uint32_t first = (uint32_t)c->rdx, n = (uint32_t)c->r8;
+    uint64_t* b = (uint64_t*)c->r9;
+    for (uint32_t i = 0; i < n && first + i < 16; i++) st.samp[s][first + i] = b ? R((com_obj*)b[i]) : NULL;
+}
+M(ctx_VSSetConstantBuffers) { set_cbs(0, c); }
+M(ctx_PSSetConstantBuffers) { set_cbs(1, c); }
+M(ctx_VSSetShaderResources) { set_srvs(0, c); }
+M(ctx_PSSetShaderResources) { set_srvs(1, c); }
+M(ctx_VSSetSamplers) { set_samps(0, c); }
+M(ctx_PSSetSamplers) { set_samps(1, c); }
+static void get_list(uint64_t out, uint32_t first, uint32_t n, res** arr, uint32_t max) {
+    (void)arr;
+    for (uint32_t i = 0; i < n && first + i < max; i++) ((uint64_t*)out)[i] = 0;
+}
+M(ctx_PSGetShaderResources) { get_list(c->r9, (uint32_t)c->rdx, (uint32_t)c->r8, st.srv[1], 32); }
+M(ctx_OMSetRenderTargets) {
+    uint32_t n = (uint32_t)c->rdx;
+    uint64_t* r = (uint64_t*)c->r8;
+    for (int i = 0; i < 8; i++) st.rtv[i] = (r && (uint32_t)i < n) ? R((com_obj*)r[i]) : NULL;
+    st.dsv = R((com_obj*)c->r9);
+    st.dirty_targets = 1;
+}
+M(ctx_OMSetBlendState) {
+    st.blend = R((com_obj*)c->rdx);
+    const float* f = (const float*)c->r8;
+    for (int i = 0; i < 4; i++) st.blend_factor[i] = f ? f[i] : 1.0f;
+}
+M(ctx_OMSetDepthStencilState) { st.depth = R((com_obj*)c->rdx); st.stencil_ref = (uint32_t)c->r8; }
+M(ctx_RSSetState) { st.raster = R((com_obj*)c->rdx); }
+M(ctx_RSSetViewports) { if ((uint32_t)c->rdx && c->r8) memcpy(st.viewport, (void*)c->r8, 24); }
+M(ctx_RSSetScissorRects) { if ((uint32_t)c->rdx && c->r8) memcpy(st.scissor, (void*)c->r8, 16); }
+M(ctx_ClearState) { for (int i = 0; i < 8; i++) st.enc_rt[i] = nil; st.enc_ds = nil; memset((void*)&st, 0, sizeof st); st.dirty_targets = 1; }
 
 M(ctx_ClearRenderTargetView) {
     res* v = R((com_obj*)c->rdx);
-    if (v && v->target) clear_texture(v->target->tex, (const float*)c->r8, 0, 0, 0, 0);
+    if (v && v->view_tex) clear_texture(v->view_tex, (const float*)c->r8, 0, 0, 0, 0);
 }
 M(ctx_ClearDepthStencilView) {
     res* v = R((com_obj*)c->rdx);
     float d;
-    uint32_t bits = (uint32_t)c->r9;
     memcpy(&d, &c->xmm[3].f[0], 4);
-    if (v && v->target) clear_texture(v->target->tex, NULL, 1, d, (uint8_t)ARG(c, 4), (uint32_t)c->r8);
-    (void)bits;
+    if (v && v->view_tex) clear_texture(v->view_tex, NULL, 1, d, (uint8_t)ARG(c, 4), (uint32_t)c->r8);
 }
 M(ctx_Map) {
-    com_obj* o = (com_obj*)c->rdx;
-    res* r = R(o);
+    res* r = R((com_obj*)c->rdx);
+    uint32_t type = (uint32_t)c->r9;
     uint8_t* m = (uint8_t*)ARG(c, 5);
     if (!r || !m) { RET(c, E_INVALIDARG_); return; }
     memset(m, 0, 16);
     if (r->buf) {
+        if (type == 4) rename_buffer(r, 0);
         void* p = [r->buf contents];
         memcpy(m, &p, 8);
-        uint32_t len = r->bytes;
-        memcpy(m + 8, &len, 4);
-        memcpy(m + 12, &len, 4);
+        memcpy(m + 8, &r->bytes, 4);
+        memcpy(m + 12, &r->bytes, 4);
     } else if (r->tex) {
         uint32_t sub = (uint32_t)c->r8, mip = sub % r->mips;
         uint32_t w = r->width >> mip, h = r->height >> mip;
@@ -419,7 +967,7 @@ M(ctx_Map) {
         uint32_t rows = bb ? (h + 3) / 4 : h;
         free(r->staging);
         r->staging = calloc(1, (size_t)pitch * rows + 64);
-        r->desc[14] = sub;
+        r->staging_sub = sub;
         memcpy(m, &r->staging, 8);
         uint32_t depth = pitch * rows;
         memcpy(m + 8, &pitch, 4);
@@ -430,46 +978,109 @@ M(ctx_Map) {
 M(ctx_Unmap) {
     res* r = R((com_obj*)c->rdx);
     if (r && r->tex && r->staging) {
-        uint32_t sub = r->desc[14], mip = sub % r->mips;
-        uint32_t w = r->width >> mip;
-        if (!w) w = 1;
-        uint32_t bb = block_bytes(r->format);
-        upload(r, sub, r->staging, bb ? ((w + 3) / 4) * bb : w * pixel_bytes(r->format), 0, NULL);
+        blit_upload(r, r->staging_sub, r->staging, 0, 0, NULL);
         free(r->staging);
         r->staging = NULL;
     }
 }
 M(ctx_UpdateSubresource) {
     res* r = R((com_obj*)c->rdx);
-    if (r) upload(r, (uint32_t)c->r8, (const uint8_t*)ARG(c, 4), (uint32_t)ARG(c, 5), (uint32_t)ARG(c, 6), (const uint32_t*)c->r9);
+    const uint32_t* box = (const uint32_t*)c->r9;
+    const uint8_t* data = (const uint8_t*)ARG(c, 4);
+    if (!r || !data) return;
+    if (r->buf) {
+        rename_buffer(r, 1);
+        uint32_t off = box ? box[0] : 0, len = box ? box[3] - box[0] : r->bytes;
+        memcpy((uint8_t*)[r->buf contents] + off, data, len);
+    } else blit_upload(r, (uint32_t)c->r8, data, (uint32_t)ARG(c, 5), (uint32_t)ARG(c, 6), box);
+}
+M(ctx_CopyResource) {
+    res* d = R((com_obj*)c->rdx);
+    res* s = R((com_obj*)c->r8);
+    if (!d || !s) return;
+    if (d->buf && s->buf) { memcpy([d->buf contents], [s->buf contents], d->bytes < s->bytes ? d->bytes : s->bytes); return; }
+    if (!d->tex || !s->tex) return;
+    end_enc();
+    begin_cmd();
+    id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
+    if (d->tex.pixelFormat == s->tex.pixelFormat && d->tex.width == s->tex.width && d->tex.height == s->tex.height && d->tex.sampleCount == s->tex.sampleCount)
+        [bl copyFromTexture:s->tex toTexture:d->tex];
+    [bl endEncoding];
+}
+M(ctx_CopySubresourceRegion) {
+    res* d = R((com_obj*)c->rdx);
+    res* s = R((com_obj*)ARG(c, 5));
+    if (!d || !s || !d->tex || !s->tex || d->tex.pixelFormat != s->tex.pixelFormat) return;
+    uint32_t dsub = (uint32_t)c->r8, ssub = (uint32_t)ARG(c, 6);
+    const uint32_t* box = (const uint32_t*)ARG(c, 7);
+    uint32_t smip = ssub % s->mips, sl = ssub / s->mips, dmip = dsub % d->mips, dl = dsub / d->mips;
+    uint32_t w = (uint32_t)s->tex.width >> smip, h = (uint32_t)s->tex.height >> smip;
+    MTLOrigin so = MTLOriginMake(0, 0, 0);
+    MTLSize sz = MTLSizeMake(w ? w : 1, h ? h : 1, 1);
+    if (box) { so = MTLOriginMake(box[0], box[1], 0); sz = MTLSizeMake(box[3] - box[0], box[4] - box[1], 1); }
+    end_enc();
+    begin_cmd();
+    id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
+    [bl copyFromTexture:s->tex sourceSlice:sl sourceLevel:smip sourceOrigin:so sourceSize:sz toTexture:d->tex destinationSlice:dl
+       destinationLevel:dmip destinationOrigin:MTLOriginMake((uint32_t)c->r9, (uint32_t)ARG(c, 4), 0)];
+    [bl endEncoding];
+}
+M(ctx_ResolveSubresource) {
+    res* d = R((com_obj*)c->rdx);
+    res* s = R((com_obj*)c->r9);
+    if (!d || !s || !d->tex || !s->tex) return;
+    end_enc();
+    begin_cmd();
+    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = s->tex;
+    rp.colorAttachments[0].resolveTexture = d->tex;
+    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    rp.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+    [[cmd renderCommandEncoderWithDescriptor:rp] endEncoding];
+}
+M(ctx_GenerateMips) {
+    res* v = R((com_obj*)c->rdx);
+    if (!v || !v->target || !v->target->tex || v->target->tex.mipmapLevelCount < 2) return;
+    end_enc();
+    begin_cmd();
+    id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
+    [bl generateMipmapsForTexture:v->target->tex];
+    [bl endEncoding];
 }
 M(ctx_GetDevice) { child_GetDevice(c); }
-M(ctx_Nop) { }
-M(ctx_GetData) { if (ARG(c, 2) && (uint32_t)c->r9 >= 8) memset((void*)c->r8, 0, (uint32_t)c->r9); if (c->r8 && (uint32_t)c->r9 >= 4) *(uint32_t*)c->r8 = 1; RET(c, HR_OK); }
+M(ctx_GetData) {
+    if (c->r8 && (uint32_t)c->r9) {
+        memset((void*)c->r8, 0, (uint32_t)c->r9);
+        if ((uint32_t)c->r9 >= 4) *(uint32_t*)c->r8 = 1;
+    }
+    RET(c, HR_OK);
+}
 M(ctx_GetType) { RET(c, 0); }
 M(ctx_GetContextFlags) { RET(c, 0); }
-
-static unsigned long long draw_count;
-M(ctx_Draw) { draw_count++; }
+M(ctx_Flush) { end_enc(); if (cmd) { [cmd commit]; cmd = nil; } st.dirty_targets = 1; }
 
 static const com_method ctx_methods[] = {
     { "ClearRenderTargetView", ctx_ClearRenderTargetView }, { "ClearDepthStencilView", ctx_ClearDepthStencilView },
     { "Map", ctx_Map }, { "Unmap", ctx_Unmap }, { "UpdateSubresource", ctx_UpdateSubresource }, { "GetDevice", ctx_GetDevice },
     { "GetData", ctx_GetData }, { "GetType", ctx_GetType }, { "GetContextFlags", ctx_GetContextFlags },
-    { "Draw", ctx_Draw }, { "DrawIndexed", ctx_Draw }, { "DrawInstanced", ctx_Draw }, { "DrawIndexedInstanced", ctx_Draw },
-    { "Begin", ctx_Nop }, { "End", ctx_Nop }, { "Flush", ctx_Nop }, { "ClearState", ctx_Nop },
-    { "IASetInputLayout", ctx_Nop }, { "IASetVertexBuffers", ctx_Nop }, { "IASetIndexBuffer", ctx_Nop },
-    { "IASetPrimitiveTopology", ctx_Nop }, { "VSSetShader", ctx_Nop }, { "PSSetShader", ctx_Nop }, { "GSSetShader", ctx_Nop },
-    { "HSSetShader", ctx_Nop }, { "DSSetShader", ctx_Nop }, { "CSSetShader", ctx_Nop }, { "VSSetConstantBuffers", ctx_Nop },
-    { "PSSetConstantBuffers", ctx_Nop }, { "GSSetConstantBuffers", ctx_Nop }, { "CSSetConstantBuffers", ctx_Nop },
-    { "VSSetShaderResources", ctx_Nop }, { "PSSetShaderResources", ctx_Nop }, { "GSSetShaderResources", ctx_Nop },
-    { "CSSetShaderResources", ctx_Nop }, { "VSSetSamplers", ctx_Nop }, { "PSSetSamplers", ctx_Nop }, { "GSSetSamplers", ctx_Nop },
-    { "CSSetSamplers", ctx_Nop }, { "CSSetUnorderedAccessViews", ctx_Nop }, { "OMSetRenderTargets", ctx_Nop },
-    { "OMSetRenderTargetsAndUnorderedAccessViews", ctx_Nop }, { "OMSetBlendState", ctx_Nop },
-    { "OMSetDepthStencilState", ctx_Nop }, { "RSSetState", ctx_Nop }, { "RSSetViewports", ctx_Nop },
-    { "RSSetScissorRects", ctx_Nop }, { "SetPredication", ctx_Nop }, { "Dispatch", ctx_Nop }, { "CopyResource", ctx_Nop },
-    { "CopySubresourceRegion", ctx_Nop }, { "ResolveSubresource", ctx_Nop }, { "GenerateMips", ctx_Nop },
-    { "PSGetShaderResources", ctx_Nop }, { NULL, NULL } };
+    { "Draw", ctx_Draw }, { "DrawIndexed", ctx_DrawIndexed }, { "DrawInstanced", ctx_DrawInstanced },
+    { "DrawIndexedInstanced", ctx_DrawIndexedInstanced }, { "Begin", ctx_Ignore }, { "End", ctx_Ignore }, { "Flush", ctx_Flush },
+    { "ClearState", ctx_ClearState }, { "IASetInputLayout", ctx_IASetInputLayout }, { "IASetVertexBuffers", ctx_IASetVertexBuffers },
+    { "IASetIndexBuffer", ctx_IASetIndexBuffer }, { "IASetPrimitiveTopology", ctx_IASetPrimitiveTopology },
+    { "VSSetShader", ctx_VSSetShader }, { "PSSetShader", ctx_PSSetShader }, { "GSSetShader", ctx_Ignore },
+    { "HSSetShader", ctx_Ignore }, { "DSSetShader", ctx_Ignore }, { "CSSetShader", ctx_Ignore },
+    { "VSSetConstantBuffers", ctx_VSSetConstantBuffers }, { "PSSetConstantBuffers", ctx_PSSetConstantBuffers },
+    { "GSSetConstantBuffers", ctx_Ignore }, { "CSSetConstantBuffers", ctx_Ignore },
+    { "VSSetShaderResources", ctx_VSSetShaderResources }, { "PSSetShaderResources", ctx_PSSetShaderResources },
+    { "GSSetShaderResources", ctx_Ignore }, { "CSSetShaderResources", ctx_Ignore }, { "VSSetSamplers", ctx_VSSetSamplers },
+    { "PSSetSamplers", ctx_PSSetSamplers }, { "GSSetSamplers", ctx_Ignore }, { "CSSetSamplers", ctx_Ignore },
+    { "CSSetUnorderedAccessViews", ctx_Ignore }, { "OMSetRenderTargets", ctx_OMSetRenderTargets },
+    { "OMSetRenderTargetsAndUnorderedAccessViews", ctx_OMSetRenderTargets }, { "OMSetBlendState", ctx_OMSetBlendState },
+    { "OMSetDepthStencilState", ctx_OMSetDepthStencilState }, { "RSSetState", ctx_RSSetState },
+    { "RSSetViewports", ctx_RSSetViewports }, { "RSSetScissorRects", ctx_RSSetScissorRects }, { "SetPredication", ctx_Ignore },
+    { "Dispatch", ctx_Ignore }, { "CopyResource", ctx_CopyResource }, { "CopySubresourceRegion", ctx_CopySubresourceRegion },
+    { "ResolveSubresource", ctx_ResolveSubresource }, { "GenerateMips", ctx_GenerateMips },
+    { "PSGetShaderResources", ctx_PSGetShaderResources }, { NULL, NULL } };
 static const com_class cls_ctx = { "Context", "ID3D11DeviceContext", ctx_methods, NULL };
 
 typedef struct swapc {
@@ -486,27 +1097,31 @@ static com_obj* make_backbuffer(swapc* s) {
 
 M(swap_GetBuffer) {
     swapc* s = com_this(c)->host;
-    __atomic_add_fetch(&s->back->refs, 1, __ATOMIC_ACQ_REL);
+    addref(s->back);
     com_out(ARG(c, 3), s->back);
     RET(c, HR_OK);
 }
 M(swap_Present) {
     swapc* s = com_this(c)->host;
     @autoreleasepool {
+        end_enc();
+        begin_cmd();
         id<CAMetalDrawable> d = [s->layer nextDrawable];
         res* b = R(s->back);
         if (d && b->tex) {
-            id<MTLCommandBuffer> cb = [queue commandBuffer];
-            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+            id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
             if (d.texture.width == b->tex.width && d.texture.height == b->tex.height && d.texture.pixelFormat == b->tex.pixelFormat)
                 [bl copyFromTexture:b->tex toTexture:d.texture];
             [bl endEncoding];
-            [cb presentDrawable:d];
-            [cb commit];
+            [cmd presentDrawable:d];
         }
+        [cmd commit];
+        cmd = nil;
+        st.dirty_targets = 1;
     }
     static uint64_t frames;
-    if (++frames % 120 == 1) fprintf(stderr, "[y0 d3d] present #%llu, %llu draws so far\n", (unsigned long long)frames, draw_count);
+    if (++frames % 120 == 1)
+        fprintf(stderr, "[y0 d3d] present #%llu, %llu draws, %llu pipelines\n", (unsigned long long)frames, draw_count, pso_count);
     RET(c, HR_OK);
 }
 M(swap_GetDesc) {
@@ -515,9 +1130,8 @@ M(swap_GetDesc) {
     memset(d, 0, 72);
     uint32_t v[] = { s->w, s->h, 60, 1, s->format };
     memcpy(d, v, 20);
-    uint32_t one = 1;
+    uint32_t one = 1, usage = 0x20, count = 2;
     memcpy(d + 28, &one, 4);
-    uint32_t usage = 0x20, count = 2;
     memcpy(d + 36, &usage, 4);
     memcpy(d + 40, &count, 4);
     memcpy(d + 48, &s->hwnd, 8);
@@ -538,7 +1152,7 @@ M(swap_ResizeBuffers) {
 M(swap_SetFullscreenState) { RET(c, HR_OK); }
 M(swap_GetFullscreenState) { if (c->rdx) *(uint32_t*)c->rdx = 0; if (c->r8) *(uint64_t*)c->r8 = 0; RET(c, HR_OK); }
 M(swap_ResizeTarget) { RET(c, HR_OK); }
-M(swap_GetContainingOutput) { __atomic_add_fetch(&the_output->refs, 1, __ATOMIC_ACQ_REL); com_out(c->rdx, the_output); RET(c, HR_OK); }
+M(swap_GetContainingOutput) { addref(the_output); com_out(c->rdx, the_output); RET(c, HR_OK); }
 static const com_method swap_methods[] = {
     { "GetBuffer", swap_GetBuffer }, { "Present", swap_Present }, { "GetDesc", swap_GetDesc }, { "ResizeBuffers", swap_ResizeBuffers },
     { "SetFullscreenState", swap_SetFullscreenState }, { "GetFullscreenState", swap_GetFullscreenState },
@@ -568,7 +1182,7 @@ M(fac_CreateSwapChain) {
 }
 M(fac_EnumAdapters) {
     if ((uint32_t)c->rdx > 0) { com_out(c->r8, NULL); RET(c, DXGI_ERROR_NOT_FOUND_); return; }
-    __atomic_add_fetch(&the_adapter->refs, 1, __ATOMIC_ACQ_REL);
+    addref(the_adapter);
     com_out(c->r8, the_adapter);
     RET(c, HR_OK);
 }
@@ -584,25 +1198,22 @@ static void adapter_desc(uint8_t* d, int v1) {
     memset(d, 0, v1 ? 312 : 304);
     const char* name = "Apple M3 (y0host Metal)";
     for (int i = 0; name[i]; i++) ((uint16_t*)d)[i] = (uint16_t)name[i];
-    uint32_t vendor = 0x106b, device = 0x1, sub = 0, rev = 0;
+    uint32_t vendor = 0x106b, device = 0x1;
     memcpy(d + 256, &vendor, 4);
     memcpy(d + 260, &device, 4);
-    memcpy(d + 264, &sub, 4);
-    memcpy(d + 268, &rev, 4);
-    uint64_t vram = (uint64_t)[dev recommendedMaxWorkingSetSize], sys = 0, shared = 8ull << 30;
+    uint64_t vram = (uint64_t)[dev recommendedMaxWorkingSetSize], shared = 8ull << 30;
     memcpy(d + 272, &vram, 8);
-    memcpy(d + 280, &sys, 8);
     memcpy(d + 288, &shared, 8);
 }
 M(ad_GetDesc) { adapter_desc((uint8_t*)c->rdx, 0); RET(c, HR_OK); }
 M(ad_GetDesc1) { adapter_desc((uint8_t*)c->rdx, 1); RET(c, HR_OK); }
 M(ad_EnumOutputs) {
     if ((uint32_t)c->rdx > 0) { com_out(c->r8, NULL); RET(c, DXGI_ERROR_NOT_FOUND_); return; }
-    __atomic_add_fetch(&the_output->refs, 1, __ATOMIC_ACQ_REL);
+    addref(the_output);
     com_out(c->r8, the_output);
     RET(c, HR_OK);
 }
-M(ad_GetParent) { __atomic_add_fetch(&the_factory->refs, 1, __ATOMIC_ACQ_REL); com_out(c->r8, the_factory); RET(c, HR_OK); }
+M(ad_GetParent) { addref(the_factory); com_out(c->r8, the_factory); RET(c, HR_OK); }
 M(ad_CheckInterfaceSupport) { if (c->r8) *(uint64_t*)c->r8 = 0x000b000000000000ull; RET(c, HR_OK); }
 static const com_method ad_methods[] = {
     { "GetDesc", ad_GetDesc }, { "GetDesc1", ad_GetDesc1 }, { "EnumOutputs", ad_EnumOutputs }, { "GetParent", ad_GetParent },
@@ -651,13 +1262,12 @@ static const com_method out_methods[] = {
     { "GetPrivateData", child_GetPrivateData }, { "SetPrivateData", child_SetPrivateData }, { NULL, NULL } };
 static const com_class cls_output = { "Output", "IDXGIOutput", out_methods, NULL };
 
-M(dxd_GetAdapter) { __atomic_add_fetch(&the_adapter->refs, 1, __ATOMIC_ACQ_REL); com_out(c->rdx, the_adapter); RET(c, HR_OK); }
+M(dxd_GetAdapter) { addref(the_adapter); com_out(c->rdx, the_adapter); RET(c, HR_OK); }
 M(dxd_SetGPUThreadPriority) { RET(c, HR_OK); }
 M(dxd_GetGPUThreadPriority) { *(int32_t*)c->rdx = 0; RET(c, HR_OK); }
 M(dxd_QueryInterface) {
-    uint32_t g = iid0(c->rdx);
-    com_obj* r = g == 0xdb6f6ddb ? the_device : the_dxgidev;
-    __atomic_add_fetch(&r->refs, 1, __ATOMIC_ACQ_REL);
+    com_obj* r = iid0(c->rdx) == 0xdb6f6ddb ? the_device : the_dxgidev;
+    addref(r);
     com_out(c->r8, r);
     RET(c, HR_OK);
 }
@@ -671,6 +1281,14 @@ static void init_gpu(void) {
     if (dev) return;
     dev = MTLCreateSystemDefaultDevice();
     queue = [dev newCommandQueue];
+    pso_cache = [NSMutableDictionary new];
+    dss_cache = [NSMutableDictionary new];
+    zero_buf = [dev newBufferWithLength:65536 options:MTLResourceStorageModeShared];
+    MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:1 height:1 mipmapped:NO];
+    dummy_tex = [dev newTextureWithDescriptor:td];
+    uint32_t black = 0;
+    [dummy_tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&black bytesPerRow:4];
+    dummy_samp = [dev newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
     the_factory = com_new(&cls_factory, NULL);
     the_adapter = com_new(&cls_adapter, NULL);
     the_output = com_new(&cls_output, NULL);
@@ -679,7 +1297,7 @@ static void init_gpu(void) {
 
 static void h_CreateDXGIFactory1(y0_ctx* c) {
     init_gpu();
-    __atomic_add_fetch(&the_factory->refs, 1, __ATOMIC_ACQ_REL);
+    addref(the_factory);
     com_out(c->rdx, the_factory);
     RET(c, HR_OK);
 }
@@ -692,9 +1310,9 @@ static void h_D3D11CreateDevice(y0_ctx* c) {
         the_dxgidev = com_new(&cls_dxgidev, NULL);
     }
     uint64_t ppdev = ARG(c, 7), pfl = ARG(c, 8), ppctx = ARG(c, 9);
-    if (ppdev) { __atomic_add_fetch(&the_device->refs, 1, __ATOMIC_ACQ_REL); com_out(ppdev, the_device); }
+    if (ppdev) { addref(the_device); com_out(ppdev, the_device); }
     if (pfl) *(uint32_t*)pfl = 0xb000;
-    if (ppctx) { __atomic_add_fetch(&the_ctx->refs, 1, __ATOMIC_ACQ_REL); com_out(ppctx, the_ctx); }
+    if (ppctx) { addref(the_ctx); com_out(ppctx, the_ctx); }
     fprintf(stderr, "[y0 d3d] D3D11CreateDevice ok (feature level 11_0 on Metal)\n");
     RET(c, HR_OK);
 }
