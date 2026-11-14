@@ -74,6 +74,33 @@ static uint8_t vk_from_mac(unsigned short k) {
     return k < 128 ? map[k] : 0;
 }
 
+static uint16_t vk_scan(uint8_t vk) {
+    static uint16_t t[256];
+    if (!t['A']) {
+        const char* letters = "\x1e\x30\x2e\x20\x12\x21\x22\x23\x17\x24\x25\x26\x32\x31\x18\x19\x10\x13\x1f\x14\x16\x2f\x11\x2d\x15\x2c";
+        for (int i = 0; i < 26; i++) t['A' + i] = (uint8_t)letters[i];
+        t['0'] = 0x0b;
+        for (int i = 1; i <= 9; i++) t['0' + i] = (uint16_t)(1 + i);
+        static const uint16_t pairs[][2] = {
+            { 0x08, 0x0e }, { 0x09, 0x0f }, { 0x0d, 0x1c }, { 0x10, 0x2a }, { 0x11, 0x1d }, { 0x12, 0x38 }, { 0x14, 0x3a },
+            { 0x1b, 0x01 }, { 0x20, 0x39 }, { 0x21, 0x149 }, { 0x22, 0x151 }, { 0x23, 0x14f }, { 0x24, 0x147 }, { 0x25, 0x14b },
+            { 0x26, 0x148 }, { 0x27, 0x14d }, { 0x28, 0x150 }, { 0x2d, 0x152 }, { 0x2e, 0x153 }, { 0x5b, 0x15b }, { 0x60, 0x52 },
+            { 0x61, 0x4f }, { 0x62, 0x50 }, { 0x63, 0x51 }, { 0x64, 0x4b }, { 0x65, 0x4c }, { 0x66, 0x4d }, { 0x67, 0x47 },
+            { 0x68, 0x48 }, { 0x69, 0x49 }, { 0x6a, 0x37 }, { 0x6b, 0x4e }, { 0x6d, 0x4a }, { 0x6e, 0x53 }, { 0x6f, 0x135 },
+            { 0x70, 0x3b }, { 0x71, 0x3c }, { 0x72, 0x3d }, { 0x73, 0x3e }, { 0x74, 0x3f }, { 0x75, 0x40 }, { 0x76, 0x41 },
+            { 0x77, 0x42 }, { 0x78, 0x43 }, { 0x79, 0x44 }, { 0x7a, 0x57 }, { 0x7b, 0x58 }, { 0x7c, 0x64 }, { 0x7d, 0x65 },
+            { 0x7e, 0x66 }, { 0x90, 0x145 }, { 0xba, 0x27 }, { 0xbb, 0x0d }, { 0xbc, 0x33 }, { 0xbd, 0x0c }, { 0xbe, 0x34 },
+            { 0xbf, 0x35 }, { 0xc0, 0x29 }, { 0xdb, 0x1a }, { 0xdc, 0x2b }, { 0xdd, 0x1b }, { 0xde, 0x28 } };
+        for (size_t i = 0; i < sizeof pairs / sizeof *pairs; i++) t[pairs[i][0]] = pairs[i][1];
+    }
+    return t[vk];
+}
+static uint8_t dik_of(uint16_t sc) { return (uint8_t)((sc & 0x7f) | (sc & 0x100 ? 0x80 : 0)); }
+static uint64_t key_lparam(uint16_t sc) { return 1 | (uint64_t)(sc & 0xff) << 16 | (sc & 0x100 ? 1ull << 24 : 0); }
+void y0_di_mouse(uint32_t ofs, int32_t v);
+void y0_di_key(uint8_t dik, int down);
+void y0_di_reset_keys(void);
+
 @interface Y0View : NSView
 @end
 @implementation Y0View
@@ -88,7 +115,7 @@ static uint8_t vk_from_mac(unsigned short k) {
 @implementation Y0WinDelegate
 - (BOOL)windowShouldClose:(NSWindow*)sender { post(self.hwnd, WM_CLOSE, 0, 0); return NO; }
 - (void)windowDidBecomeKey:(NSNotification*)n { post(self.hwnd, WM_ACTIVATEAPP, 1, 0); post(self.hwnd, WM_ACTIVATE, 1, 0); post(self.hwnd, WM_SETFOCUS, 0, 0); }
-- (void)windowDidResignKey:(NSNotification*)n { post(self.hwnd, WM_ACTIVATEAPP, 0, 0); post(self.hwnd, WM_ACTIVATE, 0, 0); post(self.hwnd, WM_KILLFOCUS, 0, 0); memset(keystate, 0, sizeof keystate); }
+- (void)windowDidResignKey:(NSNotification*)n { post(self.hwnd, WM_ACTIVATEAPP, 0, 0); post(self.hwnd, WM_ACTIVATE, 0, 0); post(self.hwnd, WM_KILLFOCUS, 0, 0); memset(keystate, 0, sizeof keystate); y0_di_reset_keys(); }
 @end
 
 static void app_init(void) {
@@ -122,8 +149,10 @@ static void translate(NSEvent* e) {
         uint8_t vk = vk_from_mac([e keyCode]);
         if (!vk) break;
         int down = [e type] == NSEventTypeKeyDown;
-        uint64_t lp = 1 | (uint64_t)([e keyCode] & 0xff) << 16 | (down ? ([e isARepeat] ? 1ull << 30 : 0) : 3ull << 30);
+        uint16_t sc = vk_scan(vk);
+        uint64_t lp = key_lparam(sc) | (down ? ([e isARepeat] ? 1ull << 30 : 0) : 3ull << 30);
         keystate[vk] = (uint8_t)down;
+        y0_di_key(dik_of(sc), down);
         post(h, down ? WM_KEYDOWN : WM_KEYUP, vk, lp);
         if (down) {
             NSString* s = [e characters];
@@ -136,22 +165,29 @@ static void translate(NSEvent* e) {
         struct { NSEventModifierFlags m; uint8_t vk; } mods[] = { { NSEventModifierFlagShift, 0x10 }, { NSEventModifierFlagControl, 0x11 }, { NSEventModifierFlagOption, 0x12 } };
         for (int i = 0; i < 3; i++) {
             int down = (f & mods[i].m) != 0;
-            if (down != keystate[mods[i].vk]) { keystate[mods[i].vk] = (uint8_t)down; post(h, down ? WM_KEYDOWN : WM_KEYUP, mods[i].vk, 1); }
+            if (down != keystate[mods[i].vk]) {
+                uint16_t sc = vk_scan(mods[i].vk);
+                keystate[mods[i].vk] = (uint8_t)down;
+                y0_di_key(dik_of(sc), down);
+                post(h, down ? WM_KEYDOWN : WM_KEYUP, mods[i].vk, key_lparam(sc) | (down ? 0 : 3ull << 30));
+            }
         }
         break;
     }
     case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged:
         raw_dx += (int32_t)[e deltaX];
         raw_dy += (int32_t)[e deltaY];
+        if ((int32_t)[e deltaX]) y0_di_mouse(0, (int32_t)[e deltaX]);
+        if ((int32_t)[e deltaY]) y0_di_mouse(4, (int32_t)[e deltaY]);
         post(h, WM_MOUSEMOVE, 0, mouse_lparam(w, e));
         break;
-    case NSEventTypeLeftMouseDown: keystate[1] = 1; post(h, WM_LBUTTONDOWN, 1, mouse_lparam(w, e)); break;
-    case NSEventTypeLeftMouseUp: keystate[1] = 0; post(h, WM_LBUTTONUP, 0, mouse_lparam(w, e)); break;
-    case NSEventTypeRightMouseDown: keystate[2] = 1; post(h, WM_RBUTTONDOWN, 2, mouse_lparam(w, e)); break;
-    case NSEventTypeRightMouseUp: keystate[2] = 0; post(h, WM_RBUTTONUP, 0, mouse_lparam(w, e)); break;
-    case NSEventTypeOtherMouseDown: keystate[4] = 1; post(h, WM_MBUTTONDOWN, 0x10, mouse_lparam(w, e)); break;
-    case NSEventTypeOtherMouseUp: keystate[4] = 0; post(h, WM_MBUTTONUP, 0, mouse_lparam(w, e)); break;
-    case NSEventTypeScrollWheel: post(h, WM_MOUSEWHEEL, (uint64_t)(uint16_t)(int16_t)([e scrollingDeltaY] * 40) << 16, mouse_lparam(w, e)); break;
+    case NSEventTypeLeftMouseDown: keystate[1] = 1; y0_di_mouse(12, 0x80); post(h, WM_LBUTTONDOWN, 1, mouse_lparam(w, e)); break;
+    case NSEventTypeLeftMouseUp: keystate[1] = 0; y0_di_mouse(12, 0); post(h, WM_LBUTTONUP, 0, mouse_lparam(w, e)); break;
+    case NSEventTypeRightMouseDown: keystate[2] = 1; y0_di_mouse(13, 0x80); post(h, WM_RBUTTONDOWN, 2, mouse_lparam(w, e)); break;
+    case NSEventTypeRightMouseUp: keystate[2] = 0; y0_di_mouse(13, 0); post(h, WM_RBUTTONUP, 0, mouse_lparam(w, e)); break;
+    case NSEventTypeOtherMouseDown: keystate[4] = 1; y0_di_mouse(14, 0x80); post(h, WM_MBUTTONDOWN, 0x10, mouse_lparam(w, e)); break;
+    case NSEventTypeOtherMouseUp: keystate[4] = 0; y0_di_mouse(14, 0); post(h, WM_MBUTTONUP, 0, mouse_lparam(w, e)); break;
+    case NSEventTypeScrollWheel: y0_di_mouse(8, (int32_t)([e scrollingDeltaY] * 40)); post(h, WM_MOUSEWHEEL, (uint64_t)(uint16_t)(int16_t)([e scrollingDeltaY] * 40) << 16, mouse_lparam(w, e)); break;
     default: break;
     }
 }
