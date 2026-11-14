@@ -285,7 +285,7 @@ def build_driver(img_mem, srcs, rvas, tag="gen_test"):
     gen = os.path.join(OUT, f"{tag}.c")
     gen_c(srcs, rvas, gen)
     drv = os.path.join(OUT, f"{tag}_driver")
-    r = subprocess.run(["clang", "-std=gnu11", "-O1", "-ffp-contract=off", "-I", INC, "-w",
+    r = subprocess.run(["clang", "-std=gnu11", "-O1", "-ffp-contract=off", "-I", INC, "-w"] + os.environ.get("Y0_CFLAGS", "").split() + [
                         os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver.c"), gen, "-o", drv],
                        capture_output=True, text=True)
     if r.returncode:
