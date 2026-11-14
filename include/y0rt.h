@@ -25,6 +25,12 @@
 #define ST64(a, v) Y0_ST(uint64_t, a, v)
 #define ST128(a, v) Y0_ST(y0_xmm, a, v)
 
+#ifdef Y0_NO_RETCHECK
+#define Y0_RETCHECK(c, slot, ra) ((void)0)
+#else
+#define Y0_RETCHECK(c, slot, ra) do { if (__builtin_expect(Y0_LD(uint64_t, (slot)) != (ra), 0)) y0_trap((c), (ra), "return address modified by callee"); } while (0)
+#endif
+
 Y0I uint8_t y0_pf(uint64_t r) { return !__builtin_parity((unsigned)(r & 0xff)); }
 
 Y0I float y0_f32(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }

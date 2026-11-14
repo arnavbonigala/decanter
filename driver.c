@@ -119,6 +119,7 @@ int main(int argc, char **argv) {
             c.rsp = STACK_VA + STACK_SZ / 2;
             ST64(c.rsp, 0xdeadbeef00000000ULL);
             fn(&c);
+            if (LD64(STACK_VA + STACK_SZ / 2) != 0xdeadbeef00000000ULL) _exit(45);
             outbuf[0] = 0;
             save_state(&c, outbuf + 1);
             memcpy(outbuf + 1 + STATE_BYTES, (void *)SCRATCH_VA, scratch_len);
