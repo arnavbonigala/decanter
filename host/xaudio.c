@@ -44,10 +44,28 @@ static y0_ctx* ectx;
 static float master_volume = 1.0f;
 
 typedef struct { voice* v; int which; uint64_t arg; } pending_cb;
-static pending_cb cbs[4096];
+static pending_cb cbs[4096], run_cbs[4096];
 static int ncbs;
+static pthread_mutex_t cblk = PTHREAD_MUTEX_INITIALIZER;
 
-static void queue_cb(voice* v, int which, uint64_t arg) { if (v->callback && ncbs < 4096) cbs[ncbs++] = (pending_cb){ v, which, arg }; }
+static void queue_cb(voice* v, int which, uint64_t arg) {
+    if (!v->callback) return;
+    pthread_mutex_lock(&cblk);
+    if (ncbs < 4096) cbs[ncbs++] = (pending_cb){ v, which, arg };
+    pthread_mutex_unlock(&cblk);
+}
+
+static uint32_t bytes_queued(voice* v) {
+    uint64_t frames = 0;
+    for (int k = v->qh; k != v->qt; k = (k + 1) % MAXQ) {
+        xbuf* b = &v->q[k];
+        uint64_t total = b->bytes / (v->block ? v->block : 1);
+        uint64_t len = b->play_len ? b->play_len : total - b->play_begin;
+        if (k == v->qh) len = len > (uint64_t)v->pos ? len - (uint64_t)v->pos : 0;
+        frames += len;
+    }
+    return (uint32_t)(frames * v->block);
+}
 
 static float sample_at(voice* v, const xbuf* b, uint64_t frame, int ch) {
     const uint8_t* p = (const uint8_t*)b->data + frame * v->block;
@@ -87,8 +105,9 @@ static void mix_voice(voice* v, float* out, int frames) {
         float l = sample_at(v, b, f, 0), r = v->channels > 1 ? sample_at(v, b, f, 1) : l;
         out[2 * i] += l * v->volume;
         out[2 * i + 1] += r * v->volume;
+        uint64_t before = (uint64_t)v->pos;
         v->pos += step;
-        v->played++;
+        v->played += (uint64_t)v->pos - before;
     }
 }
 
@@ -105,23 +124,31 @@ static void* engine_thread(void* arg) {
     for (;;) {
         if (!engine_running || ring_w - ring_r > RING - CHUNK) { usleep(2000); continue; }
         memset(buf, 0, sizeof buf);
-        ncbs = 0;
         pthread_mutex_lock(&vlk);
         for (int i = 0; i < MAXV; i++) {
             voice* v = voices[i];
             if (!v || !v->alive || v->kind != 1) continue;
             pthread_mutex_lock(&v->lk);
-            if (v->callback && v->running) queue_cb(v, 0, (uint64_t)CHUNK * v->block);
+            if (v->callback && v->running) {
+                uint32_t need = (uint32_t)(CHUNK * ((double)v->rate * v->ratio / OUT_RATE) + 1) * v->block, have = bytes_queued(v);
+                queue_cb(v, 0, have >= need ? 0 : need - have);
+            }
             mix_voice(v, buf, CHUNK);
             if (v->callback && v->running) queue_cb(v, 1, 0);
             pthread_mutex_unlock(&v->lk);
         }
         pthread_mutex_unlock(&vlk);
-        for (int i = 0; i < ncbs; i++) {
-            uint64_t cbo = cbs[i].v->callback;
-            uint64_t fn = ((uint64_t*)*(uint64_t*)cbo)[cbs[i].which];
-            uint64_t a[3] = { cbo, cbs[i].arg, 0 };
-            y0_guest_call(ectx, fn, cbs[i].which == 1 || cbs[i].which == 2 ? 1 : 2, a);
+        pthread_mutex_lock(&cblk);
+        int nrun = ncbs;
+        memcpy(run_cbs, cbs, sizeof(pending_cb) * (size_t)nrun);
+        ncbs = 0;
+        pthread_mutex_unlock(&cblk);
+        for (int i = 0; i < nrun; i++) {
+            if (!run_cbs[i].v->alive) continue;
+            uint64_t cbo = run_cbs[i].v->callback;
+            uint64_t fn = ((uint64_t*)*(uint64_t*)cbo)[run_cbs[i].which];
+            uint64_t a[3] = { cbo, run_cbs[i].arg, 0 };
+            y0_guest_call(ectx, fn, run_cbs[i].which == 1 || run_cbs[i].which == 2 ? 1 : 2, a);
         }
         for (int i = 0; i < CHUNK; i++) {
             uint64_t w = (ring_w + (uint64_t)i) % RING;
@@ -274,14 +301,11 @@ static void s_SubmitSourceBuffer(y0_ctx* c) {
 static void s_FlushSourceBuffers(y0_ctx* c) {
     voice* v = V(c);
     pthread_mutex_lock(&v->lk);
-    while (v->qh != v->qt) {
-        xbuf* b = &v->q[v->qh];
-        if (v->started_cur) { v->qh = (v->qh + 1) % MAXQ; continue; }
-        queue_cb(v, 4, b->ctx);
-        v->qh = (v->qh + 1) % MAXQ;
-    }
-    v->started_cur = 0;
-    v->pos = 0;
+    int keep = v->running && v->qh != v->qt && (v->started_cur || v->pos > 0);
+    int k = keep ? (v->qh + 1) % MAXQ : v->qh;
+    for (int j = k; j != v->qt; j = (j + 1) % MAXQ) queue_cb(v, 4, v->q[j].ctx);
+    v->qt = k;
+    if (!keep) { v->started_cur = 0; v->pos = 0; v->loops_done = 0; }
     pthread_mutex_unlock(&v->lk);
     RET(c, 0);
 }
