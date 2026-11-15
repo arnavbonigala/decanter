@@ -157,6 +157,7 @@ void y0_backtrace(void) {
     backtrace_symbols_fd(frames, k, 2);
 }
 
+void y0_discord_start(void);
 int main(int argc, char** argv) {
     struct sigaction sa = { 0 };
     sa.sa_sigaction = crash;
@@ -168,6 +169,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 6; i++) sigaction(sigs[i], &sa, NULL);
     const char* root = argc > 1 ? argv[1] : getenv("Y0_GAME_DIR");
     if (!root) { fprintf(stderr, "usage: %s <game dir>\n", argv[0]); return 2; }
+    y0_discord_start();
     char exe[1024];
     snprintf(exe, sizeof exe, "%s/Yakuza0.exe", root);
     y0_k32_init(root, "C:\\Yakuza0\\Yakuza0.exe");
