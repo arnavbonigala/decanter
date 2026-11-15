@@ -2,6 +2,7 @@
 #include "com.h"
 #include <string.h>
 #include <pthread.h>
+#include <stdatomic.h>
 
 static const com_iface* find_iface(const char* n) {
     for (int i = 0; i < com_nifaces; i++) if (!strcmp(com_ifaces[i].name, n)) return &com_ifaces[i];
@@ -80,12 +81,48 @@ static void pd_get(y0_ctx* c) {
 static void pd_set(y0_ctx* c) { pdata_set(com_this(c), (const void*)c->rdx, (uint32_t)c->r8, (const void*)c->r9); RET(c, HR_OK); }
 static void pd_set_iface(y0_ctx* c) { uint64_t p = c->r8; pdata_set(com_this(c), (const void*)c->rdx, p ? 8 : 0, &p); RET(c, HR_OK); }
 
+typedef struct { const void* _Atomic a; const void* b; const void* v; } memo_ent;
+static memo_ent memo_tab[1 << 15];
+static pthread_mutex_t memo_lock = PTHREAD_MUTEX_INITIALIZER;
+const void* com_memo(const void* a, const void* b, const void* (*compute)(const void* a, const void* b)) {
+    uint32_t h = (uint32_t)(((uintptr_t)a * 0x9E3779B97F4A7C15ull ^ (uintptr_t)b * 0xC2B2AE3D27D4EB4Full) >> 40) & ((1 << 15) - 1);
+    for (uint32_t j = h;; j = (j + 1) & ((1 << 15) - 1)) {
+        const void* ea = atomic_load_explicit(&memo_tab[j].a, memory_order_acquire);
+        if (!ea) break;
+        if (ea == a && memo_tab[j].b == b) return memo_tab[j].v;
+    }
+    const void* v = compute(a, b);
+    pthread_mutex_lock(&memo_lock);
+    for (uint32_t j = h;; j = (j + 1) & ((1 << 15) - 1)) {
+        const void* ea = atomic_load_explicit(&memo_tab[j].a, memory_order_relaxed);
+        if (ea == a && memo_tab[j].b == b) break;
+        if (ea) continue;
+        memo_tab[j].b = b;
+        memo_tab[j].v = v;
+        atomic_store_explicit(&memo_tab[j].a, a, memory_order_release);
+        break;
+    }
+    pthread_mutex_unlock(&memo_lock);
+    return v;
+}
+static const com_method no_method;
+static const void* find_impl(const void* cls, const void* meth) {
+    for (const com_method* m = ((const com_class*)cls)->impl; m->name; m++)
+        if (!strcmp(m->name, meth)) return m;
+    return &no_method;
+}
+
+static const void* fallback_ok(const void* a, const void* meth) {
+    return strcmp(meth, "AddRef") && strcmp(meth, "Release") && strcmp(meth, "QueryInterface") && !strstr(meth, "PrivateData") ? &no_method : NULL;
+}
+
 void com_call(y0_ctx* c, const char* iface, const char* meth, int kind) {
     com_obj* o = com_this(c);
-    if (o && o->cls && o->cls->impl)
-        for (const com_method* m = o->cls->impl; m->name; m++)
-            if (!strcmp(m->name, meth)) { m->fn(c); return; }
-    if (o && o->cls && o->cls->fallback && strcmp(meth, "AddRef") && strcmp(meth, "Release") && strcmp(meth, "QueryInterface") && !strstr(meth, "PrivateData")) { o->cls->fallback(c, meth, kind); return; }
+    if (o && o->cls && o->cls->impl) {
+        const com_method* m = com_memo(o->cls, meth, find_impl);
+        if (m->fn) { m->fn(c); return; }
+    }
+    if (o && o->cls && o->cls->fallback && com_memo(&no_method, meth, fallback_ok) == &no_method) { o->cls->fallback(c, meth, kind); return; }
     if (!strcmp(meth, "AddRef")) { RET(c, __atomic_add_fetch(&o->refs, 1, __ATOMIC_ACQ_REL)); return; }
     if (!strcmp(meth, "Release")) {
         int64_t r = __atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL);
