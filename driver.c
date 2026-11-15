@@ -8,6 +8,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <sys/resource.h>
 #include <CommonCrypto/CommonDigest.h>
 
 #define IMAGE_BASE 0x140000000ULL
@@ -73,7 +75,17 @@ static void save_state(const y0_ctx *c, uint8_t *s) {
     memcpy(s + STATE_WORDS * 8, c->xmm, 16 * 16);
 }
 
+static void *orphan_watch(void *arg) {
+    pid_t parent = (pid_t)(intptr_t)arg;
+    for (;;) { if (getppid() != parent) _exit(3); sleep(1); }
+    return NULL;
+}
+
 int main(int argc, char **argv) {
+    struct rlimit cpu = { 300, 300 };
+    setrlimit(RLIMIT_CPU, &cpu);
+    pthread_t wt;
+    pthread_create(&wt, NULL, orphan_watch, (void *)(intptr_t)getppid());
     if (argc < 4) { fprintf(stderr, "usage: driver image.bin in.bin out.bin\n"); return 2; }
     FILE *img = fopen(argv[1], "rb");
     fseek(img, 0, SEEK_END);
