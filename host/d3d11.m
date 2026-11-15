@@ -79,6 +79,9 @@ typedef struct res {
     uint8_t* staging;
     uint32_t staging_sub, staging_type;
     uint64_t wgen;
+    void* fbuf;
+    int fbuf_ok, fmap_mode;
+    uint64_t front_wseq;
     id<MTLBuffer> rb_buf;
     id<MTLCommandBuffer> rb_cmd;
     uint32_t rb_sub, rb_valid;
@@ -377,17 +380,34 @@ static void blit_upload_to(id<MTLCommandBuffer> cb, res* r, uint32_t sub, const 
 }
 
 static void unsync_res(res* r);
+static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
 static void rename_buffer(res* r, int keep) {
     uint32_t len = r->bytes ? r->bytes : 16;
+    pthread_mutex_lock(&pool_lock);
     pool_bucket* pb = pool_for(len);
     id<MTLBuffer> nb = pool_get(pb, len);
     if (keep && r->buf) memcpy([nb contents], [r->buf contents], r->bytes);
     if (r->buf) pool_put(pb, r->buf);
+    pthread_mutex_unlock(&pool_lock);
     r->buf = nb;
+    r->fbuf_ok = 0;
     unsync_res(r);
 }
 
-static void destroy_res(void* h) {
+static int cs_on;
+typedef struct { void (*fn)(void*); void* host; } grave;
+static grave* graves;
+static int ngraves, capgraves;
+static pthread_mutex_t grave_lock = PTHREAD_MUTEX_INITIALIZER;
+static void grave_push(void (*fn)(void*), void* host) {
+    pthread_mutex_lock(&grave_lock);
+    if (ngraves == capgraves) { capgraves = capgraves ? capgraves * 2 : 256; graves = realloc(graves, capgraves * sizeof *graves); }
+    graves[ngraves++] = (grave){ fn, host };
+    pthread_mutex_unlock(&grave_lock);
+}
+static void destroy_res_now(void* h);
+static void destroy_res(void* h) { if (cs_on) grave_push(destroy_res_now, h); else destroy_res_now(h); }
+static void destroy_res_now(void* h) {
     res* r = h;
     free(r->staging);
     free(r->blob);
@@ -1580,7 +1600,10 @@ static void stage_capture(res* d, uint32_t sub) {
     [bl copyFromTexture:d->tex sourceSlice:sub / d->mips sourceLevel:mip sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
                toBuffer:d->rb_buf destinationOffset:0 destinationBytesPerRow:pitch destinationBytesPerImage:need];
     [bl endEncoding];
+    end_enc();
     d->rb_cmd = cmd;
+    [cmd commit];
+    cmd = nil;
     d->rb_sub = sub;
     d->rb_valid = 1;
 }
@@ -1976,11 +1999,192 @@ static void dctx_fallback(y0_ctx* c, const char* meth, int kind) {
 }
 static const com_class cls_dctx = { "DeferredContext", "ID3D11DeviceContext", NULL, NULL, dctx_fallback };
 
-static void cmdlist_destroy(void* host) { dlist_free(host); free(host); }
+static void cmdlist_destroy_now(void* host) { dlist_free(host); free(host); }
+static void cmdlist_destroy(void* host) { if (cs_on) grave_push(cmdlist_destroy_now, host); else cmdlist_destroy_now(host); }
 M(cl_GetContextFlags) { RET(c, 0); }
 M(cl_GetDevice) { child_GetDevice(c); }
 static const com_method cl_methods[] = { { "GetContextFlags", cl_GetContextFlags }, { "GetDevice", cl_GetDevice }, { NULL, NULL } };
 const com_class cls_cmdlist = { "CommandList", "ID3D11CommandList", cl_methods, cmdlist_destroy };
+
+typedef struct csb { dlist l; struct csb* next; int present; uint64_t seq; } csb;
+static uint64_t cs_submitted_seq, cs_completed_seq;
+static csb *cs_head, *cs_tail;
+static pthread_mutex_t cs_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cs_cv = PTHREAD_COND_INITIALIZER, cs_done = PTHREAD_COND_INITIALIZER;
+static int cs_busy, cs_presents;
+static unsigned long long n_cs_sync;
+static dctx front_dc;
+static void grave_exec(y0_ctx* c) { ((void (*)(void*))c->rdx)((void*)c->r8); }
+static void cs_submit(int present) {
+    pthread_mutex_lock(&grave_lock);
+    for (int i = 0; i < ngraves; i++) {
+        dcmd* d = dcmd_new(&front_dc.cur, grave_exec, 0);
+        memset(d->a, 0, sizeof d->a);
+        d->a[1] = (uint64_t)graves[i].fn;
+        d->a[2] = (uint64_t)graves[i].host;
+        dlist_push(&front_dc.cur, d);
+    }
+    ngraves = 0;
+    pthread_mutex_unlock(&grave_lock);
+    if (!front_dc.cur.head) return;
+    csb* b = calloc(1, sizeof *b);
+    b->l = front_dc.cur;
+    b->present = present;
+    memset(&front_dc.cur, 0, sizeof front_dc.cur);
+    pthread_mutex_lock(&cs_lock);
+    b->seq = ++cs_submitted_seq;
+    if (cs_tail) cs_tail->next = b; else cs_head = b;
+    cs_tail = b;
+    if (present) cs_presents++;
+    pthread_cond_signal(&cs_cv);
+    pthread_mutex_unlock(&cs_lock);
+}
+static const char* sync_why[64];
+static unsigned sync_cnt[64];
+static void cs_sync_why(const char* why) {
+    for (int i = 0; i < 64; i++) { if (sync_why[i] == why) { sync_cnt[i]++; break; } if (!sync_why[i]) { sync_why[i] = why; sync_cnt[i] = 1; break; } }
+}
+static void cs_sync(void) {
+    cs_submit(0);
+    n_cs_sync++;
+    pthread_mutex_lock(&cs_lock);
+    while (cs_head || cs_busy) pthread_cond_wait(&cs_done, &cs_lock);
+    pthread_mutex_unlock(&cs_lock);
+}
+static void* cs_main(void* arg) {
+    static y0_ctx r;
+    uint64_t stk[16] = { 0 };
+    for (;;) {
+        pthread_mutex_lock(&cs_lock);
+        while (!cs_head) pthread_cond_wait(&cs_cv, &cs_lock);
+        csb* b = cs_head;
+        cs_head = b->next;
+        if (!cs_head) cs_tail = NULL;
+        cs_busy = 1;
+        pthread_mutex_unlock(&cs_lock);
+        @autoreleasepool {
+            for (dcmd* d = b->l.head; d; d = d->next) {
+                r.rcx = d->a[0];
+                r.rdx = d->a[1];
+                r.r8 = d->a[2];
+                r.r9 = d->a[3];
+                for (int i = 4; i < 12; i++) stk[1 + i] = d->a[i];
+                r.rsp = (uint64_t)stk;
+                if (d->hasx) memcpy(r.xmm, d->x, sizeof d->x);
+                d->fn(&r);
+            }
+        }
+        dlist_free(&b->l);
+        pthread_mutex_lock(&cs_lock);
+        cs_busy = 0;
+        cs_completed_seq = b->seq;
+        if (b->present) cs_presents--;
+        pthread_cond_broadcast(&cs_done);
+        pthread_mutex_unlock(&cs_lock);
+        free(b);
+    }
+    return NULL;
+}
+static void cs_setbuf(y0_ctx* c) {
+    res* r = R((com_obj*)c->rdx);
+    id<MTLBuffer> nb = (__bridge_transfer id<MTLBuffer>)(void*)c->r8;
+    if (!r) return;
+    uint32_t len = r->bytes ? r->bytes : 16;
+    pthread_mutex_lock(&pool_lock);
+    if (r->buf) pool_put(pool_for(len), r->buf);
+    pthread_mutex_unlock(&pool_lock);
+    r->buf = nb;
+    unsync_res(r);
+}
+static void ctx_Map(y0_ctx* c);
+static void ctx_Unmap(y0_ctx* c);
+static void ctx_ExecuteCommandList(y0_ctx* c);
+static void ictx_fallback(y0_ctx* c, const char* meth, int kind) {
+    const dmeta* dm = com_memo(dmeta_compute, meth, dmeta_compute);
+    if (dm->sp == SP_GETTYPE || dm->sp == SP_FLAGS) { RET(c, 0); return; }
+    if (dm->sp == SP_DEVICE) { child_GetDevice(c); return; }
+    if (dm->sp == SP_MAP) {
+        com_obj* o = (com_obj*)c->rdx;
+        res* r = R(o);
+        uint32_t type = (uint32_t)c->r9;
+        uint8_t* m = (uint8_t*)ARG(c, 5);
+        if (r && m && r->buf && type == 4) {
+            uint32_t len = r->bytes ? r->bytes : 16;
+            pthread_mutex_lock(&pool_lock);
+            id<MTLBuffer> nb = pool_get(pool_for(len), len);
+            pthread_mutex_unlock(&pool_lock);
+            dcmd* d = dcmd_new(&front_dc.cur, cs_setbuf, 0);
+            memset(d->a, 0, sizeof d->a);
+            d->a[1] = (uint64_t)o;
+            r->fbuf = (__bridge void*)nb;
+            d->a[2] = (uint64_t)(__bridge_retained void*)nb;
+            dlist_push(&front_dc.cur, d);
+            r->fbuf_ok = 1;
+            r->fmap_mode = 1;
+            void* p = [nb contents];
+            memset(m, 0, 16);
+            memcpy(m, &p, 8);
+            memcpy(m + 8, &r->bytes, 4);
+            memcpy(m + 12, &r->bytes, 4);
+            RET(c, HR_OK);
+            return;
+        }
+        if (r && m && r->buf && type == 5 && r->fbuf_ok) {
+            void* p = [(__bridge id<MTLBuffer>)r->fbuf contents];
+            r->fmap_mode = 1;
+            memset(m, 0, 16);
+            memcpy(m, &p, 8);
+            memcpy(m + 8, &r->bytes, 4);
+            memcpy(m + 12, &r->bytes, 4);
+            RET(c, HR_OK);
+            return;
+        }
+        if (r && m && r->tex && type == 4) { r->fmap_mode = 2; c->rcx = (uint64_t)the_ctx; dctx_fallback(c, meth, kind); return; }
+        if (r && m && r->tex && type == 1 && r->front_wseq) {
+            if (r->front_wseq > cs_submitted_seq) cs_submit(0);
+            pthread_mutex_lock(&cs_lock);
+            while (cs_completed_seq < r->front_wseq) pthread_cond_wait(&cs_done, &cs_lock);
+            pthread_mutex_unlock(&cs_lock);
+            if (r->rb_valid && r->rb_sub == (uint32_t)c->r8 && r->tex.textureType == MTLTextureType2D) {
+                r->fmap_mode = 4;
+                ctx_Map(c);
+                return;
+            }
+        }
+        cs_sync_why(r && r->buf ? (type == 5 ? "map buf nooverwrite" : type == 2 ? "map buf write" : "map buf read") : "map tex");
+        cs_sync();
+        if (r) r->fmap_mode = 3;
+        ctx_Map(c);
+        if (r && r->buf) { r->fbuf = (__bridge void*)r->buf; r->fbuf_ok = 1; }
+        return;
+    }
+    if (dm->sp == SP_UNMAP) {
+        res* r = R((com_obj*)c->rdx);
+        int mode = r ? r->fmap_mode : 3;
+        if (r) r->fmap_mode = 0;
+        if (mode == 1) return;
+        if (mode == 2) { dctx_fallback(c, meth, kind); return; }
+        if (mode == 4) { ctx_Unmap(c); return; }
+        cs_sync();
+        ctx_Unmap(c);
+        return;
+    }
+    if (dm->fn == ctx_GetData) { dm->fn(c); return; }
+    if (strstr(meth, "Get")) {
+        cs_sync_why(meth);
+        cs_sync();
+        if (dm->fn) dm->fn(c);
+        else RET(c, kind == COM_HR ? E_NOTIMPL_ : 0);
+        return;
+    }
+    dctx_fallback(c, meth, kind);
+    if (dm->fn == ctx_CopyResource || dm->fn == ctx_CopySubresourceRegion) {
+        res* d = R((com_obj*)c->rdx);
+        if (d && d->tex) d->front_wseq = cs_submitted_seq + 1;
+    }
+    if (dm->fn == ctx_ExecuteCommandList || dm->fn == ctx_Flush) cs_submit(0);
+}
+static const com_class cls_ictx = { "Context", "ID3D11DeviceContext", NULL, NULL, ictx_fallback };
 
 M(ctx_ExecuteCommandList) {
     dlist* l = c->rdx ? ((com_obj*)c->rdx)->host : NULL;
@@ -2040,7 +2244,10 @@ M(swap_Present) {
     @autoreleasepool {
         end_enc();
         begin_cmd();
-        id<CAMetalDrawable> d = [s->layer nextDrawable];
+        static int headless = -1;
+        if (headless < 0) headless = getenv("Y0_HEADLESS") != NULL;
+        if (headless) while (frame_done + 2 < frame_no) usleep(200);
+        id<CAMetalDrawable> d = headless ? nil : [s->layer nextDrawable];
         res* b = R(s->back);
         if (d && b->tex) {
             id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
@@ -2068,7 +2275,8 @@ M(swap_Present) {
     static double last_t;
     double now_t = CACurrentMediaTime();
     if (++frames % 120 == 1) {
-        fprintf(stderr, "[y0 d3d] vsync presents %u, immediate %u\n", sync_seen[1], sync_seen[0]);
+        fprintf(stderr, "[y0 d3d] vsync presents %u, immediate %u, cs syncs %llu\n", sync_seen[1], sync_seen[0], n_cs_sync);
+        for (int i = 0; i < 64 && sync_why[i]; i++) fprintf(stderr, "[y0 d3d]   sync %s %u\n", sync_why[i], sync_cnt[i]);
         fprintf(stderr, "[y0 d3d] %.1f fps, gpu %.1f ms/frame, sync readbacks %llu, passes %.1f clears %.1f per frame\n", last_t ? 120 / (now_t - last_t) : 0, gpu_ms_sum / 120, n_readback_sync, n_pass / 120.0, n_clear / 120.0);
         n_pass = n_clear = 0;
         gpu_ms_sum = 0;
@@ -2120,12 +2328,24 @@ M(swap_SetFullscreenState) { RET(c, HR_OK); }
 M(swap_GetFullscreenState) { if (c->rdx) *(uint32_t*)c->rdx = 0; if (c->r8) *(uint64_t*)c->r8 = 0; RET(c, HR_OK); }
 M(swap_ResizeTarget) { RET(c, HR_OK); }
 M(swap_GetContainingOutput) { addref(the_output); com_out(c->rdx, the_output); RET(c, HR_OK); }
+M(front_Present) {
+    if (!cs_on) { swap_Present(c); return; }
+    dcmd* d = dcmd_new(&front_dc.cur, swap_Present, 0);
+    for (int i = 0; i < 12; i++) d->a[i] = ARG(c, i);
+    dlist_push(&front_dc.cur, d);
+    cs_submit(1);
+    pthread_mutex_lock(&cs_lock);
+    while (cs_presents > 1) pthread_cond_wait(&cs_done, &cs_lock);
+    pthread_mutex_unlock(&cs_lock);
+    RET(c, HR_OK);
+}
+M(front_ResizeBuffers) { if (cs_on) cs_sync(); swap_ResizeBuffers(c); }
 static const com_method swap_methods[] = {
-    { "GetBuffer", swap_GetBuffer }, { "Present", swap_Present }, { "GetDesc", swap_GetDesc }, { "ResizeBuffers", swap_ResizeBuffers },
+    { "GetBuffer", swap_GetBuffer }, { "Present", front_Present }, { "GetDesc", swap_GetDesc }, { "ResizeBuffers", front_ResizeBuffers },
     { "SetFullscreenState", swap_SetFullscreenState }, { "GetFullscreenState", swap_GetFullscreenState },
     { "ResizeTarget", swap_ResizeTarget }, { "GetContainingOutput", swap_GetContainingOutput },
     { "GetDesc1", swap_GetDesc1 }, { "GetFullscreenDesc", swap_GetFullscreenDesc }, { "GetHwnd", swap_GetHwnd },
-    { "Present1", swap_Present },
+    { "Present1", front_Present },
     { NULL, NULL } };
 static const com_class cls_swap = { "SwapChain", "IDXGISwapChain1", swap_methods, NULL };
 
@@ -2314,7 +2534,15 @@ static void h_D3D11CreateDevice(y0_ctx* c) {
     init_gpu();
     if (!the_device) {
         the_device = com_new(&cls_device, NULL);
-        the_ctx = com_new(&cls_ctx, NULL);
+        cs_on = getenv("Y0_CS") != NULL;
+        if (cs_on) {
+            the_ctx = com_new(&cls_ictx, &front_dc);
+            pthread_t t;
+            pthread_attr_t at;
+            pthread_attr_init(&at);
+            pthread_attr_setstacksize(&at, 8 << 20);
+            pthread_create(&t, &at, cs_main, NULL);
+        } else the_ctx = com_new(&cls_ctx, NULL);
         the_dxgidev = com_new(&cls_dxgidev, NULL);
     }
     uint64_t ppdev = ARG(c, 7), pfl = ARG(c, 8), ppctx = ARG(c, 9);

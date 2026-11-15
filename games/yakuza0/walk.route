@@ -44,3 +44,5 @@ wait 2
 wait 2
 45
 wait 4
+skipuntil 60
+wait 5

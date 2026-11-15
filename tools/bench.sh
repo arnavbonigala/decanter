@@ -16,6 +16,13 @@ while read -r cmd arg; do
         ""|\#*) ;;
         wait) sleep "$arg" ;;
         until) until grep -q "$arg" "$log"; do sleep 1; done ;;
+        skipuntil)
+            for i in $(seq 40); do
+                p=$(grep " fps," "$log" | tail -1 | grep -o "passes [0-9]*" | cut -d" " -f2)
+                [ "${p:-0}" -ge "$arg" ] && break
+                for k in 1b 45 25 45 45; do echo "$k" >> "$keys"; sleep 0.6; done
+                sleep 2
+            done ;;
         shot) screencapture -x -R0,140,2270,1140 "$shots/$arg.png" ;;
         *) echo "$cmd $arg" >> "$keys"; sleep 0.6 ;;
     esac
