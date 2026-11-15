@@ -55,6 +55,7 @@ class Unsupported(Exception):
 class Lifter:
     def __init__(self, img):
         self.dead_flags = False
+        self.live_flags = None
         self.img = img
         self.md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
         self.md.detail = True
@@ -155,14 +156,22 @@ class Lifter:
     def xi(self, reg):
         return XMM[reg]
 
+    def flv(self, f):
+        return self.live_flags is None or f in self.live_flags
+
+    def lmask(self):
+        fl = [f for f in ("CF", "OF", "ZF", "SF", "PF", "AF") if self.flv(f)]
+        return "|".join("Y0_" + f for f in fl) if fl else "0"
+
     def flags_logic(self, res, sz):
         if self.dead_flags:
             return ""
-        return (f"c->rflags=(c->rflags&~(Y0_CF|Y0_OF|Y0_ZF|Y0_SF|Y0_PF|Y0_AF));"
+        return (f"c->rflags=(c->rflags&~({self.lmask()}));"
                 f"{{uint64_t _y0f_r=({res})&{MASK[sz]};"
-                f"if(!_y0f_r)c->rflags|=Y0_ZF;"
-                f"if(_y0f_r>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;"
-                f"if(y0_pf(_y0f_r))c->rflags|=Y0_PF;}}c->fundef=Y0_AF;")
+                + (f"if(!_y0f_r)c->rflags|=Y0_ZF;" if self.flv("ZF") else "")
+                + (f"if(_y0f_r>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;" if self.flv("SF") else "")
+                + (f"if(y0_pf(_y0f_r))c->rflags|=Y0_PF;" if self.flv("PF") else "")
+                + "}c->fundef=Y0_AF;")
 
     def flags_add(self, a, b, sz, carry=None):
         if self.dead_flags:
@@ -170,12 +179,14 @@ class Lifter:
         c0 = "0" if carry is None else carry
         return (f"{{uint64_t _y0f_a=({a})&{MASK[sz]},_y0f_b=({b})&{MASK[sz]},_y0f_c={c0};"
                 f"__uint128_t _y0f_w=(__uint128_t)_y0f_a+_y0f_b+_y0f_c;uint64_t _y0f_r=(uint64_t)_y0f_w&{MASK[sz]};"
-                f"c->rflags&=~(Y0_CF|Y0_OF|Y0_ZF|Y0_SF|Y0_PF|Y0_AF);"
-                f"if((_y0f_w>>{sz * 8})&1)c->rflags|=Y0_CF;"
-                f"if(((_y0f_a^_y0f_r)&(_y0f_b^_y0f_r))>>{sz * 8 - 1}&1)c->rflags|=Y0_OF;"
-                f"if(((_y0f_a^_y0f_b^_y0f_r)>>4)&1)c->rflags|=Y0_AF;"
-                f"if(!_y0f_r)c->rflags|=Y0_ZF;if(_y0f_r>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;"
-                f"if(y0_pf(_y0f_r))c->rflags|=Y0_PF;}}c->fundef=0;")
+                f"c->rflags&=~({self.lmask()});"
+                + (f"if((_y0f_w>>{sz * 8})&1)c->rflags|=Y0_CF;" if self.flv("CF") else "")
+                + (f"if(((_y0f_a^_y0f_r)&(_y0f_b^_y0f_r))>>{sz * 8 - 1}&1)c->rflags|=Y0_OF;" if self.flv("OF") else "")
+                + (f"if(((_y0f_a^_y0f_b^_y0f_r)>>4)&1)c->rflags|=Y0_AF;" if self.flv("AF") else "")
+                + (f"if(!_y0f_r)c->rflags|=Y0_ZF;" if self.flv("ZF") else "")
+                + (f"if(_y0f_r>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;" if self.flv("SF") else "")
+                + (f"if(y0_pf(_y0f_r))c->rflags|=Y0_PF;" if self.flv("PF") else "")
+                + "}c->fundef=0;")
 
     def flags_sub(self, a, b, sz, borrow=None, cmp_only=False):
         if self.dead_flags:
@@ -183,12 +194,14 @@ class Lifter:
         c0 = "0" if borrow is None else borrow
         return (f"{{uint64_t _y0f_a=({a})&{MASK[sz]},_y0f_b=({b})&{MASK[sz]},_y0f_c={c0};"
                 f"__uint128_t _y0f_w=(__uint128_t)_y0f_a-_y0f_b-_y0f_c;uint64_t _y0f_r=(uint64_t)_y0f_w&{MASK[sz]};"
-                f"c->rflags&=~(Y0_CF|Y0_OF|Y0_ZF|Y0_SF|Y0_PF|Y0_AF);"
-                f"if((_y0f_w>>{sz * 8})&1)c->rflags|=Y0_CF;"
-                f"if(((_y0f_a^_y0f_b)&(_y0f_a^_y0f_r))>>{sz * 8 - 1}&1)c->rflags|=Y0_OF;"
-                f"if(((_y0f_a^_y0f_b^_y0f_r)>>4)&1)c->rflags|=Y0_AF;"
-                f"if(!_y0f_r)c->rflags|=Y0_ZF;if(_y0f_r>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;"
-                f"if(y0_pf(_y0f_r))c->rflags|=Y0_PF;}}c->fundef=0;")
+                f"c->rflags&=~({self.lmask()});"
+                + (f"if((_y0f_w>>{sz * 8})&1)c->rflags|=Y0_CF;" if self.flv("CF") else "")
+                + (f"if(((_y0f_a^_y0f_b)&(_y0f_a^_y0f_r))>>{sz * 8 - 1}&1)c->rflags|=Y0_OF;" if self.flv("OF") else "")
+                + (f"if(((_y0f_a^_y0f_b^_y0f_r)>>4)&1)c->rflags|=Y0_AF;" if self.flv("AF") else "")
+                + (f"if(!_y0f_r)c->rflags|=Y0_ZF;" if self.flv("ZF") else "")
+                + (f"if(_y0f_r>>{sz * 8 - 1}&1)c->rflags|=Y0_SF;" if self.flv("SF") else "")
+                + (f"if(y0_pf(_y0f_r))c->rflags|=Y0_PF;" if self.flv("PF") else "")
+                + "}c->fundef=0;")
 
     def lift_insn(self, insn, local_labels):
         m = insn.mnemonic.split(" ")[-1]

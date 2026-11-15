@@ -101,6 +101,7 @@ class FnLifter:
         self.stack_plain = True
         self.icache = True
         self.private_mem = not os.environ.get('Y0_NOPM')
+        self.flag_global = not os.environ.get('Y0_NOFG')
         self.md = self.lift.md
 
     def disasm_range(self, b, e):
@@ -346,6 +347,90 @@ class FnLifter:
                 r.add("CF")
         return w, r
 
+    CC_READS = {"o": "OF", "no": "OF", "b": "CF", "c": "CF", "nae": "CF", "ae": "CF", "nb": "CF", "nc": "CF",
+                "e": "ZF", "z": "ZF", "ne": "ZF", "nz": "ZF", "be": "CF ZF", "na": "CF ZF", "a": "CF ZF", "nbe": "CF ZF",
+                "s": "SF", "ns": "SF", "p": "PF", "pe": "PF", "np": "PF", "po": "PF", "l": "SF OF", "nge": "SF OF",
+                "ge": "SF OF", "nl": "SF OF", "le": "ZF SF OF", "ng": "ZF SF OF", "g": "ZF SF OF", "nle": "ZF SF OF"}
+
+    def cc_reads(self, m):
+        if m in ("jcxz", "jecxz", "jrcxz", "jmp"):
+            return set()
+        for pre in ("cmov", "set", "j"):
+            if m.startswith(pre) and m[len(pre):] in self.CC_READS:
+                return set(self.CC_READS[m[len(pre):]].split())
+        return None
+
+    def flag_liveness(self, insns, known_starts):
+        bit = {f: 1 << k for k, f in enumerate(self.ALL6)}
+        ALL = (1 << len(self.ALL6)) - 1
+        exit_live = 0 if self.abi_flags else ALL
+        idx = {i.address: k for k, i in enumerate(insns)}
+        base = self.img.base
+        n = len(insns)
+        succ, wm, rm, kind = [], [], [], []
+        for i in insns:
+            m = i.mnemonic.split(" ")[-1]
+            w, r = self.flag_sets(i)
+            cr = self.cc_reads(m)
+            if cr is not None:
+                r = cr
+            wm.append(sum(bit[f] for f in w))
+            rm.append(sum(bit[f] for f in r))
+            s, k = [], 0
+            if m in ("ret", "retn", "retf"):
+                k = 1
+            elif m in ("ud2", "int3", "hlt", "iretd", "iretq") or m.startswith("loop"):
+                k = 2
+            elif m == "call":
+                k = 3
+            if m in CFLOW and not m.startswith("loop"):
+                op = i.operands[0] if i.operands else None
+                if op is None or op.type != X.X86_OP_IMM:
+                    k = 2
+                elif op.imm in idx:
+                    s.append(idx[op.imm])
+                elif known_starts is not None and (op.imm - base) in known_starts:
+                    k = k or 4
+                else:
+                    k = 2
+            if k in (0, 3, 4) and m != "jmp":
+                nxt = i.address + i.size
+                if nxt in idx:
+                    s.append(idx[nxt])
+                elif k == 0:
+                    k = 2
+            succ.append(s)
+            kind.append(k)
+        out = [0] * n
+        inn = [0] * n
+        changed = True
+        while changed:
+            changed = False
+            for k in range(n - 1, -1, -1):
+                kd = kind[k]
+                if kd == 2:
+                    o = ALL
+                else:
+                    o = 0
+                    for t in succ[k]:
+                        o |= inn[t]
+                    if kd in (1, 4):
+                        o |= exit_live
+                if kd == 3:
+                    v = exit_live
+                else:
+                    v = (o & ~wm[k]) | rm[k]
+                if o != out[k] or v != inn[k]:
+                    out[k], inn[k] = o, v
+                    changed = True
+        dead, live = set(), {}
+        for k, i in enumerate(insns):
+            m = i.mnemonic.split(" ")[-1]
+            if m in self.DEAD_OK and wm[k] and not (wm[k] & out[k]):
+                dead.add(i.address)
+            live[i.address] = {f for f in self.ALL6 if out[k] & bit[f]}
+        return dead, live
+
     def dead_flag_insns(self, insns, targets):
         dead = set()
         live = set(self.ALL6)
@@ -450,7 +535,10 @@ class FnLifter:
         for i in insns:
             if i.mnemonic in CFLOW and i.operands and i.operands[0].type == X.X86_OP_IMM:
                 targets.add(i.operands[0].imm)
-        dead = self.dead_flag_insns(insns, targets)
+        if has_ijmp or eh or not self.flag_global:
+            dead, live_out = self.dead_flag_insns(insns, targets), {}
+        else:
+            dead, live_out = self.flag_liveness(insns, known_starts)
         lf = self.lift
         lf.ro_plain = self.private_mem
         lf.plain = self.private_insns(insns, addrs, entry, eh) if self.private_mem and insns else set()
@@ -520,11 +608,13 @@ class FnLifter:
                         lines.append(ln)
                     continue
                 self.lift.dead_flags = i.address in dead
+                self.lift.live_flags = live_out.get(i.address)
                 try:
                     for ln in self.lift.lift_insn(i, targets):
                         lines.append(ln)
                 finally:
                     self.lift.dead_flags = False
+                    self.lift.live_flags = None
             except Unsupported as ex:
                 unsupported.append((i.address, m, ex.what))
                 lines.append(f"y0_trap(c,0x{i.address:x}ULL,\"unsupported:{m}\");return;")
