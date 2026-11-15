@@ -21,6 +21,7 @@ class FnLifter:
     def __init__(self, img):
         self.img = img
         self.lift = Lifter(img)
+        self.abi_flags = False
         self.md = self.lift.md
 
     def disasm_range(self, b, e):
@@ -247,6 +248,45 @@ class FnLifter:
             return f"f_{trva:x}(c);return;"
         return f"y0_dispatch(c,0x{tgt:x}ULL);return;"
 
+    DEAD_OK = {"add", "sub", "and", "or", "xor", "cmp", "test", "adc", "sbb", "inc", "dec", "neg"}
+    ALL6 = ("CF", "PF", "AF", "ZF", "SF", "OF")
+
+    def flag_sets(self, i):
+        e = i.eflags
+        w, r = set(), set()
+        for f in self.ALL6:
+            if e & (getattr(X, "X86_EFLAGS_MODIFY_" + f) | getattr(X, "X86_EFLAGS_RESET_" + f) | getattr(X, "X86_EFLAGS_UNDEFINED_" + f) | getattr(X, "X86_EFLAGS_SET_" + f, 0)):
+                w.add(f)
+            if e & getattr(X, "X86_EFLAGS_TEST_" + f):
+                r.add(f)
+        m = i.mnemonic.split(" ")[-1]
+        if m in ("pushf", "pushfq", "pushfd", "lahf", "into", "salc") or m.startswith("cmov") or m.startswith("fcmov") or m.startswith("set") or m.startswith("j") or m in ("adc", "sbb", "rcl", "rcr", "loope", "loopne", "loopz", "loopnz"):
+            if m.startswith("cmov") or m.startswith("fcmov") or m.startswith("set") or m.startswith("j") or m in ("pushf", "pushfq", "pushfd", "lahf", "into", "salc"):
+                r |= set(self.ALL6)
+            else:
+                r.add("CF")
+        return w, r
+
+    def dead_flag_insns(self, insns, targets):
+        dead = set()
+        live = set(self.ALL6)
+        for k in range(len(insns) - 1, -1, -1):
+            i = insns[k]
+            m = i.mnemonic.split(" ")[-1]
+            nxt = insns[k + 1] if k + 1 < len(insns) else None
+            if nxt is None or nxt.address in targets or nxt.address != i.address + i.size or m in CFLOW or m in TERM:
+                live = set(self.ALL6)
+            if self.abi_flags and m in ("ret", "retn"):
+                live = set()
+            if m == "call":
+                live = set() if self.abi_flags else set(self.ALL6)
+                continue
+            w, r = self.flag_sets(i)
+            if m in self.DEAD_OK and w and not (w & live):
+                dead.add(i.address)
+            live = (live - w) | r
+        return dead
+
     def _emit(self, name, insns, addrs, known_starts, eh=False, ranges=None, entry=None):
         has_ijmp = any(i.mnemonic == "jmp" and i.operands and i.operands[0].type != X.X86_OP_IMM for i in insns)
         eh = eh or self.calls_rtlunwind(insns)
@@ -254,6 +294,7 @@ class FnLifter:
         for i in insns:
             if i.mnemonic in CFLOW and i.operands and i.operands[0].type == X.X86_OP_IMM:
                 targets.add(i.operands[0].imm)
+        dead = self.dead_flag_insns(insns, targets)
         lines = [f"void {name}(y0_ctx* c){{"]
         if entry is not None and insns and insns[0].address != entry:
             targets.add(entry)
@@ -319,8 +360,12 @@ class FnLifter:
                     for ln in self.lift_string(i, REP_STR[base_m], rep):
                         lines.append(ln)
                     continue
-                for ln in self.lift.lift_insn(i, targets):
-                    lines.append(ln)
+                self.lift.dead_flags = i.address in dead
+                try:
+                    for ln in self.lift.lift_insn(i, targets):
+                        lines.append(ln)
+                finally:
+                    self.lift.dead_flags = False
             except Unsupported as ex:
                 unsupported.append((i.address, m, ex.what))
                 lines.append(f"y0_trap(c,0x{i.address:x}ULL,\"unsupported:{m}\");return;")

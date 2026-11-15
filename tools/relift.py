@@ -11,6 +11,7 @@ from liftfn import FnLifter
 def main(pattern):
     img = Image()
     fl = FnLifter(img)
+    fl.abi_flags = True
     funcs, _, _ = img.functions()
     by_rva = {f["start"]: f for f in funcs}
     known = set(int(r[0], 16) for r in csv.reader(open("out/functions_table.csv")) if r and r[0].startswith("0x"))

@@ -61,6 +61,7 @@ def main():
     os.makedirs(LIFTED, exist_ok=True)
     img = Image()
     fl = FnLifter(img)
+    fl.abi_flags = True
     funcs, n_rf, n_chunks = img.functions()
     base = img.base
     text_lo = base + img.text[1]
