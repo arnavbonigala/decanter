@@ -2277,12 +2277,14 @@ M(dev_CreateDeferredContext) {
     RET(c, HR_OK);
 }
 
+void y0_window_fullscreen(uint64_t hwnd, int on);
 typedef struct swapc {
     CAMetalLayer* layer;
     com_obj* back;
     uint32_t w, h, format;
     uint64_t hwnd;
     uint32_t desc1[12];
+    int fs;
 } swapc;
 
 static com_obj* make_backbuffer(swapc* s) {
@@ -2393,8 +2395,19 @@ M(swap_GetFullscreenDesc) {
     RET(c, HR_OK);
 }
 M(swap_GetHwnd) { swapc* s = com_this(c)->host; *(uint64_t*)c->rdx = s->hwnd; RET(c, HR_OK); }
-M(swap_SetFullscreenState) { RET(c, HR_OK); }
-M(swap_GetFullscreenState) { if (c->rdx) *(uint32_t*)c->rdx = 0; if (c->r8) *(uint64_t*)c->r8 = 0; RET(c, HR_OK); }
+M(swap_SetFullscreenState) {
+    swapc* s = com_this(c)->host;
+    s->fs = (uint32_t)c->rdx != 0;
+    fprintf(stderr, "[y0 d3d] SetFullscreenState %d\n", s->fs);
+    y0_window_fullscreen(s->hwnd, s->fs);
+    RET(c, HR_OK);
+}
+M(swap_GetFullscreenState) {
+    swapc* s = com_this(c)->host;
+    if (c->rdx) *(uint32_t*)c->rdx = (uint32_t)s->fs;
+    if (c->r8) *(uint64_t*)c->r8 = 0;
+    RET(c, HR_OK);
+}
 M(swap_ResizeTarget) { RET(c, HR_OK); }
 M(swap_GetContainingOutput) { addref(the_output); com_out(c->rdx, the_output); RET(c, HR_OK); }
 M(front_Present) {
@@ -2426,6 +2439,7 @@ M(fac_CreateSwapChain) {
     memcpy(&s->h, d + 4, 4);
     memcpy(&s->format, d + 16, 4);
     memcpy(&s->hwnd, d + 48, 8);
+    s->fs = !*(uint32_t*)(d + 56);
     swap_create(c, s, c->r9);
 }
 M(fac_CreateSwapChainForHwnd) {
@@ -2436,6 +2450,8 @@ M(fac_CreateSwapChainForHwnd) {
     memcpy(&s->format, d + 8, 4);
     memcpy(s->desc1, d, 48);
     s->hwnd = c->r8;
+    const uint8_t* fsd = (const uint8_t*)ARG(c, 5);
+    s->fs = fsd && !*(const uint32_t*)(fsd + 16);
     swap_create(c, s, ARG(c, 6));
 }
 static void swap_create(y0_ctx* c, swapc* s, uint64_t out) {
@@ -2452,7 +2468,8 @@ static void swap_create(y0_ctx* c, swapc* s, uint64_t out) {
     s->layer.framebufferOnly = NO;
     s->layer.drawableSize = CGSizeMake(s->w, s->h);
     s->back = make_backbuffer(s);
-    fprintf(stderr, "[y0 d3d] swapchain %ux%u format %u\n", s->w, s->h, s->format);
+    fprintf(stderr, "[y0 d3d] swapchain %ux%u format %u fullscreen %d\n", s->w, s->h, s->format, s->fs);
+    if (s->fs) y0_window_fullscreen(s->hwnd, 1);
     com_out(out, com_new(&cls_swap, s));
     RET(c, HR_OK);
 }

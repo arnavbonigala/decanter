@@ -117,7 +117,13 @@ void y0_di_reset_keys(void);
 @end
 @implementation Y0View
 - (BOOL)wantsUpdateLayer { return YES; }
-- (CALayer*)makeBackingLayer { CAMetalLayer* l = [CAMetalLayer layer]; l.device = MTLCreateSystemDefaultDevice(); return l; }
+- (CALayer*)makeBackingLayer {
+    CAMetalLayer* l = [CAMetalLayer layer];
+    l.device = MTLCreateSystemDefaultDevice();
+    l.contentsGravity = kCAGravityResizeAspect;
+    l.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+    return l;
+}
 - (BOOL)acceptsFirstResponder { return YES; }
 @end
 
@@ -220,10 +226,12 @@ static wnd* front_window(void) {
 }
 
 static uint64_t mouse_lparam(wnd* w, NSEvent* e) {
-    NSPoint p = [e locationInWindow];
+    NSPoint p = [w->view convertPoint:[e locationInWindow] fromView:nil];
     NSRect r = [w->view bounds];
-    CGFloat sx = r.size.width > 0 ? w->w / r.size.width : 1, sy = r.size.height > 0 ? w->h / r.size.height : 1;
-    int32_t x = (int32_t)(p.x * sx), y = (int32_t)((r.size.height - p.y) * sy);
+    CGFloat k = fmin(r.size.width / w->w, r.size.height / w->h);
+    if (!(k > 0)) k = 1;
+    CGFloat ox = (r.size.width - w->w * k) / 2, oy = (r.size.height - w->h * k) / 2;
+    int32_t x = (int32_t)((p.x - ox) / k), y = (int32_t)((r.size.height - p.y - oy) / k);
     return (uint32_t)(uint16_t)x | (uint64_t)(uint16_t)y << 16;
 }
 
@@ -413,8 +421,10 @@ static void h_CreateWindowExW(y0_ctx* c) {
     NSRect vis = [[NSScreen mainScreen] visibleFrame];
     CGFloat fit = fmin(1.0, fmin((vis.size.width) / w, (vis.size.height - 28) / h));
     NSRect r = NSMakeRect(vis.origin.x, vis.origin.y, floor(w * fit), floor(h * fit));
-    o->ns = [[NSWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
+    o->ns = [[NSWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                          backing:NSBackingStoreBuffered defer:NO];
+    o->ns.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+    o->ns.backgroundColor = [NSColor blackColor];
     o->view = [[Y0View alloc] initWithFrame:r];
     o->view.wantsLayer = YES;
     [o->ns setContentView:o->view];
@@ -424,7 +434,7 @@ static void h_CreateWindowExW(y0_ctx* c) {
     o->ns.delegate = d;
     o->ns.releasedWhenClosed = NO;
     [o->ns setTitle:[NSString stringWithCharacters:o->title length:w16len(o->title)]];
-    y0_log("CreateWindowExW -> %llx %dx%d proc %llx", (unsigned long long)o->id, w, h, (unsigned long long)proc);
+    fprintf(stderr, "[y0 win] CreateWindowExW -> %llx %dx%d style %x ex %x\n", (unsigned long long)o->id, w, h, (unsigned)style, (unsigned)o->exstyle);
     uint8_t cs[80] = { 0 };
     memcpy(cs, &lpparam, 8);
     int32_t geo[4] = { h, w, y, x };
@@ -529,6 +539,7 @@ static void resize(wnd* w, int32_t x, int32_t y, int32_t cw, int32_t ch) {
     w->x = x; w->y = y;
     if (cw > 0 && ch > 0) {
         w->w = cw; w->h = ch;
+        if (w->ns.styleMask & NSWindowStyleMaskFullScreen) return;
         NSRect vis = [[NSScreen mainScreen] visibleFrame];
         CGFloat fit = fmin(1.0, fmin(vis.size.width / cw, (vis.size.height - 28) / ch));
         [w->ns setContentSize:NSMakeSize(floor(cw * fit), floor(ch * fit))];
@@ -764,6 +775,15 @@ static void h_MessageBoxA(y0_ctx* c) {
     RET(c, 1);
 }
 
+void y0_window_fullscreen(uint64_t hwnd, int on) {
+    wnd* w = wget(hwnd);
+    if (!w || !w->ns || getenv("Y0_WINDOWED")) return;
+    NSWindow* ns = w->ns;
+    void (^go)(void) = ^{
+        if (!!(ns.styleMask & NSWindowStyleMaskFullScreen) != !!on) [ns toggleFullScreen:nil];
+    };
+    if (pthread_main_np()) go(); else dispatch_async(dispatch_get_main_queue(), go);
+}
 void* y0_metal_layer(uint64_t hwnd) {
     wnd* w = wget(hwnd);
     return w ? (__bridge void*)w->view.layer : NULL;
