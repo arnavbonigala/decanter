@@ -19,8 +19,38 @@ static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
 static id<MTLCommandBuffer> cmd;
 static id<MTLRenderCommandEncoder> enc;
-static NSMutableDictionary* pso_cache;
-static NSMutableDictionary* dss_cache;
+typedef struct { uint64_t h; uint32_t n; uint8_t* k; void* v; } kc_ent;
+typedef struct { kc_ent* e; uint32_t cap, used; } kcache;
+static kcache pso_cache, dss_cache;
+static char pso_failed;
+static uint64_t kc_hash(const void* p, size_t n) {
+    const uint8_t* b = p;
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
+    return h | 1;
+}
+static void** kc_slot(kcache* c, const void* k, uint32_t n) {
+    if (c->used * 2 >= c->cap) {
+        kcache g = { calloc(c->cap ? c->cap * 2 : 1024, sizeof(kc_ent)), c->cap ? c->cap * 2 : 1024, c->used };
+        for (uint32_t i = 0; i < c->cap; i++) if (c->e[i].h) {
+            uint32_t j = (uint32_t)c->e[i].h & (g.cap - 1);
+            while (g.e[j].h) j = (j + 1) & (g.cap - 1);
+            g.e[j] = c->e[i];
+        }
+        free(c->e);
+        *c = g;
+    }
+    uint64_t h = kc_hash(k, n);
+    uint32_t j = (uint32_t)h & (c->cap - 1);
+    while (c->e[j].h) {
+        if (c->e[j].h == h && c->e[j].n == n && !memcmp(c->e[j].k, k, n)) return &c->e[j].v;
+        j = (j + 1) & (c->cap - 1);
+    }
+    c->e[j] = (kc_ent){ h, n, malloc(n), NULL };
+    memcpy(c->e[j].k, k, n);
+    c->used++;
+    return &c->e[j].v;
+}
 static id<MTLBuffer> zero_buf;
 static id<MTLTexture> dummy_tex;
 static id<MTLSamplerState> dummy_samp;
@@ -46,6 +76,7 @@ typedef struct res {
     uint32_t bytes;
     uint8_t* staging;
     uint32_t staging_sub, staging_type;
+    uint64_t wgen;
     struct res* target;
     uint8_t* blob;
     uint32_t blob_len;
@@ -200,13 +231,89 @@ static uint32_t vtx_size(uint32_t f) {
     }
 }
 
-static void begin_cmd(void) { if (!cmd) cmd = [queue commandBuffer]; }
-static void end_enc(void) { if (enc) { [enc endEncoding]; enc = nil; } }
+static uint64_t cmd_gen, frame_no;
+static double gpu_ms_sum;
+static _Atomic uint64_t frame_done;
+static void begin_cmd(void) {
+    if (cmd) return;
+    cmd = [queue commandBuffer];
+    cmd_gen++;
+    [cmd addCompletedHandler:^(id<MTLCommandBuffer> b) {
+        double g = b.GPUEndTime - b.GPUStartTime;
+        if (g > 0) gpu_ms_sum += g * 1000;
+    }];
+}
+typedef struct { uint64_t frame; void* buf; } pool_ent;
+typedef struct { uint32_t len, head, tail, cap; pool_ent* q; } pool_bucket;
+static pool_bucket pool[512];
+static pool_bucket* pool_for(uint32_t len) {
+    uint32_t j = (len * 2654435761u) & 511;
+    for (int k = 0; k < 512; k++, j = (j + 1) & 511) {
+        if (pool[j].len == len) return &pool[j];
+        if (!pool[j].len) { pool[j].len = len; return &pool[j]; }
+    }
+    return NULL;
+}
+static id<MTLBuffer> pool_get(uint32_t len) {
+    pool_bucket* b = pool_for(len);
+    if (b && b->head != b->tail && b->q[b->tail].frame <= frame_done) {
+        id<MTLBuffer> r = (__bridge_transfer id<MTLBuffer>)b->q[b->tail].buf;
+        b->tail = (b->tail + 1) % b->cap;
+        return r;
+    }
+    return [dev newBufferWithLength:len options:MTLResourceStorageModeShared];
+}
+static void pool_put(id<MTLBuffer> buf) {
+    pool_bucket* b = pool_for((uint32_t)buf.length);
+    if (!b) return;
+    if (!b->cap || (b->head + 1) % b->cap == b->tail) {
+        uint32_t nc = b->cap ? b->cap * 2 : 64, n = 0;
+        pool_ent* q = malloc(nc * sizeof *q);
+        for (uint32_t i = b->tail; i != b->head; i = (i + 1) % b->cap) q[n++] = b->q[i];
+        free(b->q);
+        b->q = q; b->cap = nc; b->tail = 0; b->head = n;
+    }
+    b->q[b->head] = (pool_ent){ frame_no + 1, (__bridge_retained void*)buf };
+    b->head = (b->head + 1) % b->cap;
+}
+static void end_enc_raw(void) { if (enc) { [enc endEncoding]; enc = nil; } }
+typedef struct { id<MTLTexture> t; int depth; float rgba[4], d; uint8_t s; uint32_t flags; } pclear;
+static pclear pend[32];
+static int npend;
+static void clear_pass(pclear* p) {
+    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    if (p->depth) {
+        rp.depthAttachment.texture = p->t;
+        rp.depthAttachment.loadAction = (p->flags & 1) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.depthAttachment.clearDepth = p->d;
+        rp.depthAttachment.storeAction = MTLStoreActionStore;
+        if (p->t.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
+            rp.stencilAttachment.texture = p->t;
+            rp.stencilAttachment.loadAction = (p->flags & 2) ? MTLLoadActionClear : MTLLoadActionLoad;
+            rp.stencilAttachment.clearStencil = p->s;
+            rp.stencilAttachment.storeAction = MTLStoreActionStore;
+        }
+    } else {
+        rp.colorAttachments[0].texture = p->t;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(p->rgba[0], p->rgba[1], p->rgba[2], p->rgba[3]);
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    }
+    [[cmd renderCommandEncoderWithDescriptor:rp] endEncoding];
+}
+static void flush_clears(void) {
+    if (!npend) return;
+    begin_cmd();
+    for (int i = 0; i < npend; i++) { clear_pass(&pend[i]); pend[i].t = nil; }
+    npend = 0;
+}
+static void end_enc(void) { end_enc_raw(); flush_clears(); }
 
 static void blit_upload_to(id<MTLCommandBuffer> cb, res* r, uint32_t sub, const uint8_t* data, uint32_t pitch, uint32_t slice, const uint32_t* box);
 static void blit_upload(res* r, uint32_t sub, const uint8_t* data, uint32_t pitch, uint32_t slice, const uint32_t* box) {
     begin_cmd();
     end_enc();
+    r->wgen = cmd_gen;
     blit_upload_to(cmd, r, sub, data, pitch, slice, box);
 }
 static void blit_upload_to(id<MTLCommandBuffer> cb, res* r, uint32_t sub, const uint8_t* data, uint32_t pitch, uint32_t slice, const uint32_t* box) {
@@ -234,8 +341,9 @@ static void blit_upload_to(id<MTLCommandBuffer> cb, res* r, uint32_t sub, const 
 }
 
 static void rename_buffer(res* r, int keep) {
-    id<MTLBuffer> nb = [dev newBufferWithLength:r->bytes ? r->bytes : 16 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> nb = pool_get(r->bytes ? r->bytes : 16);
     if (keep && r->buf) memcpy([nb contents], [r->buf contents], r->bytes);
+    if (r->buf) pool_put(r->buf);
     r->buf = nb;
 }
 
@@ -672,11 +780,39 @@ static struct {
     uint64_t gs, hs;
 } st;
 
-static unsigned long long n_readback, skip_stage, draw_count, pso_count, skip_noenc, skip_pso, skip_scissor, bind_dummy_tex, bind_zero_cb, bind_dummy_samp, n_exec, n_replayed, n_copy_skip, n_dispatch, n_copy;
+static unsigned long long n_readback, n_readback_sync, skip_stage, draw_count, pso_count, skip_noenc, skip_pso, skip_scissor, bind_dummy_tex, bind_zero_cb, bind_dummy_samp, n_exec, n_replayed, n_copy_skip, n_dispatch, n_copy;
 
+static unsigned long long n_pass, n_clear, prof_draws;
+static int prof_frame;
+static char prof_label[96];
 static void open_pass(void) {
     if (enc && !st.dirty_targets) return;
-    end_enc();
+    if (enc) {
+        int same = (st.dsv ? st.dsv->view_tex : nil) == st.enc_ds;
+        for (int i = 0; i < 8 && same; i++) same = (st.rtv[i] ? st.rtv[i]->view_tex : nil) == st.enc_rt[i];
+        if (same) { st.dirty_targets = 0; return; }
+    }
+    end_enc_raw();
+    n_pass++;
+    if (npend) {
+        int k = 0;
+        for (int i = 0; i < npend; i++) {
+            id<MTLTexture> t = pend[i].t;
+            int bound = t == (st.dsv ? st.dsv->view_tex : nil);
+            for (int j = 0; j < 8 && !bound; j++) bound = t == (st.rtv[j] ? st.rtv[j]->view_tex : nil);
+            if (bound) pend[k++] = pend[i];
+            else { begin_cmd(); clear_pass(&pend[i]); }
+        }
+        for (int i = k; i < npend; i++) pend[i].t = nil;
+        npend = k;
+    }
+    if (prof_frame && cmd) {
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        fprintf(stderr, "[y0 pass] %.3f ms %s draws %llu\n", (cmd.GPUEndTime - cmd.GPUStartTime) * 1000, prof_label, draw_count - prof_draws);
+        cmd = nil;
+    }
+    prof_draws = draw_count;
     begin_cmd();
     MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
     int any = 0;
@@ -688,6 +824,10 @@ static void open_pass(void) {
         rp.colorAttachments[i].texture = t;
         rp.colorAttachments[i].loadAction = MTLLoadActionLoad;
         rp.colorAttachments[i].storeAction = MTLStoreActionStore;
+        for (int k = 0; k < npend; k++) if (pend[k].t == t && !pend[k].depth) {
+            rp.colorAttachments[i].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[i].clearColor = MTLClearColorMake(pend[k].rgba[0], pend[k].rgba[1], pend[k].rgba[2], pend[k].rgba[3]);
+        }
     }
     id<MTLTexture> ds = st.dsv ? st.dsv->view_tex : nil;
     st.enc_ds = ds;
@@ -701,36 +841,43 @@ static void open_pass(void) {
             rp.stencilAttachment.loadAction = MTLLoadActionLoad;
             rp.stencilAttachment.storeAction = MTLStoreActionStore;
         }
+        for (int k = 0; k < npend; k++) if (pend[k].t == ds && pend[k].depth) {
+            if (pend[k].flags & 1) { rp.depthAttachment.loadAction = MTLLoadActionClear; rp.depthAttachment.clearDepth = pend[k].d; }
+            if (pend[k].flags & 2) { rp.stencilAttachment.loadAction = MTLLoadActionClear; rp.stencilAttachment.clearStencil = pend[k].s; }
+        }
     }
+    for (int k = 0; k < npend; k++) pend[k].t = nil;
+    npend = 0;
     if (!any) return;
+    if (prof_frame) {
+        begin_cmd();
+        id<MTLTexture> t0 = st.enc_rt[0] ? st.enc_rt[0] : st.enc_ds;
+        snprintf(prof_label, sizeof prof_label, "%lux%lu fmt%lu rts%d ds%d", (unsigned long)t0.width, (unsigned long)t0.height, (unsigned long)t0.pixelFormat,
+                 st.enc_rt[1] ? 2 : st.enc_rt[0] ? 1 : 0, st.enc_ds != nil);
+    }
     enc = [cmd renderCommandEncoderWithDescriptor:rp];
     st.dirty_targets = 0;
 }
 
 static void clear_texture(id<MTLTexture> t, const float* rgba, int depth, float d, uint8_t s, uint32_t flags) {
     if (!t) return;
-    end_enc();
-    begin_cmd();
-    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    if (depth) {
-        rp.depthAttachment.texture = t;
-        rp.depthAttachment.loadAction = (flags & 1) ? MTLLoadActionClear : MTLLoadActionLoad;
-        rp.depthAttachment.clearDepth = d;
-        rp.depthAttachment.storeAction = MTLStoreActionStore;
-        if (t.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
-            rp.stencilAttachment.texture = t;
-            rp.stencilAttachment.loadAction = (flags & 2) ? MTLLoadActionClear : MTLLoadActionLoad;
-            rp.stencilAttachment.clearStencil = s;
-            rp.stencilAttachment.storeAction = MTLStoreActionStore;
-        }
-    } else {
-        rp.colorAttachments[0].texture = t;
-        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rp.colorAttachments[0].clearColor = MTLClearColorMake(rgba[0], rgba[1], rgba[2], rgba[3]);
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    }
-    [[cmd renderCommandEncoderWithDescriptor:rp] endEncoding];
+    n_clear++;
+    end_enc_raw();
     st.dirty_targets = 1;
+    pclear* p = NULL;
+    for (int i = 0; i < npend; i++) if (pend[i].t == t) p = &pend[i];
+    if (!p) {
+        if (npend == 32) flush_clears();
+        p = &pend[npend++];
+        p->t = t;
+        p->depth = depth;
+        p->flags = 0;
+    }
+    if (depth) {
+        if (flags & 1) p->d = d;
+        if (flags & 2) p->s = s;
+        p->flags |= flags;
+    } else memcpy(p->rgba, rgba, sizeof p->rgba);
 }
 
 static NSMutableDictionary* linked_fns;
@@ -805,16 +952,21 @@ static int link_shaders(res* vs, res* ps, id<MTLFunction>* vfn, id<MTLFunction>*
 static MTLBlendFactor blend_factor(uint32_t d);
 static id<MTLRenderPipelineState> get_pso(void) {
     if (!st.vs || !st.vs->fn) return nil;
-    NSMutableString* key = [NSMutableString stringWithFormat:@"%llu/%llu/%llu", st.vs->id, st.ps ? st.ps->id : 0, st.layout ? st.layout->id : 0];
-    for (int i = 0; i < 16; i++) if (st.vb[i].buf) [key appendFormat:@"/v%d:%u", i, st.vb[i].stride];
-    for (int i = 0; i < 8; i++) [key appendFormat:@"/%lu", (unsigned long)(st.enc_rt[i] ? st.enc_rt[i].pixelFormat : 0)];
-    [key appendFormat:@"/d%lu", (unsigned long)(st.enc_ds ? st.enc_ds.pixelFormat : 0)];
-    if (st.blend) for (int i = 0; i < 66; i++) [key appendFormat:@"%x,", st.blend->desc[i]];
+    struct { uint64_t vs, ps, lay; uint32_t stride[16], rt[8], ds, samples, has_blend, blend[66]; } key;
+    memset(&key, 0, sizeof key);
+    key.vs = st.vs->id;
+    key.ps = st.ps ? st.ps->id : 0;
+    key.lay = st.layout ? st.layout->id : 0;
+    for (int i = 0; i < 16; i++) if (st.vb[i].buf) key.stride[i] = st.vb[i].stride | 0x80000000u;
+    for (int i = 0; i < 8; i++) key.rt[i] = st.enc_rt[i] ? (uint32_t)st.enc_rt[i].pixelFormat : 0;
+    key.ds = st.enc_ds ? (uint32_t)st.enc_ds.pixelFormat : 0;
     uint32_t samples = st.enc_rt[0] ? (uint32_t)st.enc_rt[0].sampleCount : st.enc_ds ? (uint32_t)st.enc_ds.sampleCount : 1;
-    [key appendFormat:@"/s%u", samples];
-    id p = pso_cache[key];
-    if (p == [NSNull null]) return nil;
-    if (p) return p;
+    key.samples = samples;
+    if (st.blend) { key.has_blend = 1; memcpy(key.blend, st.blend->desc, sizeof key.blend); }
+    void** slot = kc_slot(&pso_cache, &key, sizeof key);
+    if (*slot == &pso_failed) return nil;
+    if (*slot) return (__bridge id<MTLRenderPipelineState>)*slot;
+    id p;
     MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
     pd.vertexFunction = st.vs->fn;
     pd.fragmentFunction = st.ps ? st.ps->fn : nil;
@@ -876,10 +1028,10 @@ static id<MTLRenderPipelineState> get_pso(void) {
     if (!p) {
         fprintf(stderr, "[y0 d3d] pipeline error: %s\n", [[err localizedDescription] UTF8String]);
         if (getenv("Y0_PSO_DUMP") && st.vs->msl && st.ps && st.ps->msl) fprintf(stderr, "=== VS\n%s\n=== PS\n%s\n", st.vs->msl, st.ps->msl);
-        pso_cache[key] = [NSNull null];
+        *slot = &pso_failed;
         return nil;
     }
-    pso_cache[key] = p;
+    *slot = (__bridge_retained void*)p;
     pso_count++;
     return p;
 }
@@ -887,10 +1039,9 @@ static id<MTLRenderPipelineState> get_pso(void) {
 static id<MTLDepthStencilState> get_dss(void) {
     uint32_t def[13] = { 1, 1, 2, 0, 0xffff, 1, 1, 1, 8, 1, 1, 1, 8 };
     const uint32_t* d = st.depth ? st.depth->desc : def;
-    NSMutableString* key = [NSMutableString string];
-    for (int i = 0; i < 13; i++) [key appendFormat:@"%x,", d[i]];
-    id<MTLDepthStencilState> s = dss_cache[key];
-    if (s) return s;
+    void** slot = kc_slot(&dss_cache, d, 13 * sizeof *d);
+    if (*slot) return (__bridge id<MTLDepthStencilState>)*slot;
+    id<MTLDepthStencilState> s;
     MTLDepthStencilDescriptor* dd = [MTLDepthStencilDescriptor new];
     dd.depthCompareFunction = d[0] ? (MTLCompareFunction)(d[2] - 1) : MTLCompareFunctionAlways;
     dd.depthWriteEnabled = d[0] && d[1];
@@ -914,7 +1065,7 @@ static id<MTLDepthStencilState> get_dss(void) {
         dd.backFaceStencil = bk;
     }
     s = [dev newDepthStencilStateWithDescriptor:dd];
-    dss_cache[key] = s;
+    *slot = (__bridge_retained void*)s;
     return s;
 }
 
@@ -1231,8 +1382,7 @@ static int mtl_is_depth(MTLPixelFormat f) {
     return f == MTLPixelFormatDepth32Float || f == MTLPixelFormatDepth16Unorm || f == MTLPixelFormatDepth32Float_Stencil8 || f == MTLPixelFormatStencil8;
 }
 static void readback(res* r, uint32_t sub, uint32_t mip, uint32_t w, uint32_t h, uint32_t dp, uint32_t pitch, uint32_t rows) {
-    end_enc();
-    if (cmd) { [cmd commit]; cmd = nil; }
+    if (cmd && r->wgen == cmd_gen) { end_enc(); [cmd commit]; cmd = nil; n_readback_sync++; }
     id<MTLBuffer> tmp = [dev newBufferWithLength:(NSUInteger)pitch * rows * dp options:MTLResourceStorageModeShared];
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
@@ -1307,6 +1457,7 @@ M(ctx_CopyResource) {
     if (!(d->tex.pixelFormat == s->tex.pixelFormat && d->tex.width == s->tex.width && d->tex.height == s->tex.height && d->tex.sampleCount == s->tex.sampleCount)) n_copy_skip++;
     end_enc();
     begin_cmd();
+    d->wgen = cmd_gen;
     id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
     if (d->tex.pixelFormat == s->tex.pixelFormat && d->tex.width == s->tex.width && d->tex.height == s->tex.height && d->tex.sampleCount == s->tex.sampleCount)
         [bl copyFromTexture:s->tex toTexture:d->tex];
@@ -1335,6 +1486,7 @@ M(ctx_CopySubresourceRegion) {
     if (box) { so = MTLOriginMake(box[0], box[1], 0); sz = MTLSizeMake(box[3] - box[0], box[4] - box[1], 1); }
     end_enc();
     begin_cmd();
+    d->wgen = cmd_gen;
     id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
     [bl copyFromTexture:s->tex sourceSlice:sl sourceLevel:smip sourceOrigin:so sourceSize:sz toTexture:d->tex destinationSlice:dl
        destinationLevel:dmip destinationOrigin:MTLOriginMake((uint32_t)c->r9, (uint32_t)ARG(c, 4), 0)];
@@ -1346,6 +1498,7 @@ M(ctx_ResolveSubresource) {
     if (!d || !s || !d->tex || !s->tex) return;
     end_enc();
     begin_cmd();
+    d->wgen = cmd_gen;
     MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = s->tex;
     rp.colorAttachments[0].resolveTexture = d->tex;
@@ -1657,7 +1810,10 @@ M(swap_Present) {
             [bl endEncoding];
             [cmd presentDrawable:d];
         }
+        uint64_t fn = ++frame_no;
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> b) { frame_done = fn; }];
         [cmd commit];
+        if (getenv("Y0_PASSPROF")) [cmd waitUntilCompleted];
         cmd = nil;
         st.dirty_targets = 1;
     }
@@ -1666,8 +1822,19 @@ M(swap_Present) {
     if (logat < 0) { const char* e = getenv("Y0_DRAWLOG_AT"); logat = e ? atof(e) : 0; t0 = CACurrentMediaTime(); }
     if (drawlog) { drawlog = 0; fprintf(stderr, "[y0 draw] end of frame %llu\n", (unsigned long long)frames); logat = 0; }
     else if (logat > 0 && CACurrentMediaTime() - t0 >= logat) { drawlog = 1; fprintf(stderr, "[y0 draw] begin frame %llu\n", (unsigned long long)frames + 1); }
-    if (++frames % 120 == 1)
+    static int prof_env = -1;
+    if (prof_env < 0) prof_env = getenv("Y0_PASSPROF") != NULL;
+    prof_frame = prof_env && frames % 600 == 599;
+    if (prof_frame) { fprintf(stderr, "[y0 pass] frame %llu\n", (unsigned long long)frames + 1); drawlog = 1; }
+    static double last_t;
+    double now_t = CACurrentMediaTime();
+    if (++frames % 120 == 1) {
+        fprintf(stderr, "[y0 d3d] %.1f fps, gpu %.1f ms/frame, sync readbacks %llu, passes %.1f clears %.1f per frame\n", last_t ? 120 / (now_t - last_t) : 0, gpu_ms_sum / 120, n_readback_sync, n_pass / 120.0, n_clear / 120.0);
+        n_pass = n_clear = 0;
+        gpu_ms_sum = 0;
+        last_t = now_t;
         fprintf(stderr, "[y0 d3d] present #%llu, %llu draws, %llu pipelines; skipped noenc %llu pso %llu scissor %llu; dummy tex %llu samp %llu zero cb %llu; exec %llu replayed %llu; copies %llu skipped %llu; dispatch %llu; gs/hs skipped %llu; readbacks %llu\n", (unsigned long long)frames, draw_count, pso_count, skip_noenc, skip_pso, skip_scissor, bind_dummy_tex, bind_dummy_samp, bind_zero_cb, n_exec, n_replayed, n_copy, n_copy_skip, n_dispatch, skip_stage, n_readback);
+    }
     RET(c, HR_OK);
 }
 M(swap_GetDesc) {
@@ -1884,8 +2051,6 @@ static void init_gpu(void) {
     if (dev) return;
     dev = MTLCreateSystemDefaultDevice();
     queue = [dev newCommandQueue];
-    pso_cache = [NSMutableDictionary new];
-    dss_cache = [NSMutableDictionary new];
     zero_buf = [dev newBufferWithLength:65536 options:MTLResourceStorageModeShared];
     MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:1 height:1 mipmapped:NO];
     dummy_tex = [dev newTextureWithDescriptor:td];
