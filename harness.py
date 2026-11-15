@@ -374,6 +374,8 @@ def main(n_funcs=120, iters=2000, seed=1):
     n_funcs, iters, seed = int(n_funcs), int(iters), int(seed)
     img = Image()
     fl = FnLifter(img)
+    fl.icache = False
+    fl.abi_calls = bool(os.environ.get("Y0_ABI_CALLS"))
     funcs, _, _ = img.functions()
     by_rva = {f["start"]: f for f in funcs}
     known = set(by_rva)
@@ -407,7 +409,7 @@ def main(n_funcs=120, iters=2000, seed=1):
         if uns or "y0_dispatch" in src or set(re.findall(r"\bf_([0-9a-f]+)\(c\)", src)) - {f"{e['rva']:x}"}:
             continue
         entries.append({"rva": e["rva"], "src": src, "insns": n})
-    tot, reasons, per = run_campaign(img.mem, entries, iters, rng, extra=extra)
+    tot, reasons, per = run_campaign(img.mem, entries, iters, rng, tag=os.environ.get("Y0_TAG", "gen_test"), extra=extra)
     summary = {"functions_tested": len(entries), "iters_per_fn": iters,
                "total_tests": len(entries) * iters, **tot,
                "ref_fault_reasons": dict(reasons.most_common(8)),
