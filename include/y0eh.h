@@ -3,6 +3,7 @@
 
 #include "y0ctx.h"
 #include <setjmp.h>
+#define setjmp(b) _setjmp(b)
 
 typedef struct y0_eh_frame {
     jmp_buf jb;

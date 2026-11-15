@@ -45,7 +45,7 @@ _Noreturn void y0_resume_at(y0_ctx* c, uint64_t target) {
         if (f->c != c || c->rsp > f->entry_rsp) continue;
         eh_top = f;
         f->resume = target;
-        longjmp(f->jb, 1);
+        _longjmp(f->jb, 1);
     }
     void y0_backtrace(void);
     y0_backtrace();
