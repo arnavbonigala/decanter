@@ -38,6 +38,12 @@ class Image:
                 return s[0]
         return None
 
+    def is_ro(self, rva):
+        for s in self.sections:
+            if s[1] <= rva < s[1] + s[2]:
+                return not (s[3] & 0x80000000)
+        return False
+
     def in_text(self, va):
         rva = va - self.base
         return self.text[1] <= rva < self.text[1] + self.text[2]

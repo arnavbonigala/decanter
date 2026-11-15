@@ -1,9 +1,10 @@
+import os
 import re
 
 import capstone
 from capstone import x86_const as X
 
-from lift import Lifter, Unsupported, CC
+from lift import Lifter, Unsupported, CC, R64
 
 CFLOW = set(["loop", "loope", "loopne", "jmp", "je", "jne", "jz", "jnz", "ja", "jae", "jb", "jbe", "jg", "jge",
              "jl", "jle", "js", "jns", "jo", "jno", "jp", "jnp", "jcxz", "jecxz", "jrcxz"])
@@ -21,10 +22,32 @@ REP_STR = {"movsb": 1, "movsw": 2, "movsd": 4, "movsq": 8, "stosb": 1, "stosw": 
 GREGS = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "rflags", "fundef")
 SYNC_CALL = re.compile(r"\b(f_[0-9a-f]+|y0_dispatch|Y0_DISPATCH|y0_trap|y0_cpuid)\(c[,)][^;]*;")
 STACK_ACC = re.compile(r"Y0_(LD|ST)\((\w+),(\(?)c->rsp\b")
+PLAIN_MARK = re.compile(r"Y0_(LD|ST)\((\w+),\(@P@")
+KEEP_CALL = frozenset(("rsp", "rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15"))
 ASSIGN = r"\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|\+\+|--)"
 
 
-def promote_regs(body):
+CALL_TAIL = re.compile(SYNC_CALL.pattern + r"(@@RET@@)?")
+NONVOL = ("rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15")
+CALL_SPILL = ("rax", "rcx", "rdx", "r8", "r9", "rsp") + NONVOL
+VOLATILE_RELOAD = ("rcx", "rdx", "r8", "r9", "r10", "r11")
+XMM_ARG = (0, 1, 2, 3)
+
+
+def live_after(t, pos, g):
+    lines = t[pos:].split("\n")
+    pat = rf"\b_g_{g}\b"
+    for k, ln in enumerate(lines):
+        if re.search(pat, ln):
+            return not (k > 0 and ln.startswith(f"_g_{g}=") and len(re.findall(pat, ln)) == 1)
+        if "goto" in ln or "return" in ln or "@@RET@@" in ln or "switch" in ln or ln.startswith("L_") or SYNC_CALL.search(ln):
+            return True
+        if k > 0 and ln.count("{") != ln.count("}"):
+            return True
+    return True
+
+
+def promote_regs(body, abi=False):
     lines = body.split("\n")
     head, inner, tail = lines[0], "\n".join(lines[1:-1]), lines[-1]
     if not head.endswith("{") or tail != "}":
@@ -42,8 +65,28 @@ def promote_regs(body):
         return body
     spill = "".join(f"c->{g}=_g_{g};" for g in mod) + "".join(f"c->xmm[{n}]=_x_{n};" for n in modx)
     reload = "".join(f"_g_{g}=c->{g};" for g in used) + "".join(f"_x_{n}=c->xmm[{n}];" for n in usedx)
-    t = re.sub(r"\breturn;", "{" + spill + "return;}", t)
-    t = SYNC_CALL.sub(lambda m: "{" + spill + m.group(0) + reload + "}", t)
+    full_ret = "{" + spill + "return;}"
+    if not abi:
+        t = re.sub(r"\breturn;", full_ret, t)
+        t = SYNC_CALL.sub(lambda m: "{" + spill + m.group(0) + reload + "}", t)
+    else:
+        t = re.sub(r"\breturn;", "@@RET@@", t)
+
+        def call(m):
+            txt = m.group(0)
+            if m.group(2):
+                return "{" + spill + txt[:-len("@@RET@@")] + "return;}"
+            if m.group(1) in ("y0_trap", "y0_cpuid"):
+                return "{" + spill + txt + reload + "}"
+            late = [g for g in VOLATILE_RELOAD if g in used and live_after(m.string, m.end(), g)]
+            sp = "".join(f"c->{g}=_g_{g};" for g in mod if g in CALL_SPILL or g in late)
+            sp += "".join(f"c->xmm[{n}]=_x_{n};" for n in modx if n in XMM_ARG or n >= 6)
+            rl = "".join(f"_g_{g}=c->{g};" for g in used if g in ("rax", "rsp") or g in late)
+            rl += "".join(f"_x_{n}=c->xmm[{n}];" for n in usedx if n < 6)
+            return "{" + sp + txt + rl + "}"
+
+        t = CALL_TAIL.sub(call, t)
+        t = t.replace("@@RET@@", full_ret)
     decl = "".join(f"{'uint32_t' if g == 'fundef' else 'uint64_t'} _g_{g}=c->{g};" for g in used) + "".join(f"y0_xmm _x_{n}=c->xmm[{n}];" for n in usedx)
     return "\n".join([head, decl, t, spill, tail])
 
@@ -53,9 +96,11 @@ class FnLifter:
         self.img = img
         self.lift = Lifter(img)
         self.abi_flags = False
+        self.abi_calls = False
         self.promote = True
         self.stack_plain = True
         self.icache = True
+        self.private_mem = not os.environ.get('Y0_NOPM')
         self.md = self.lift.md
 
     def disasm_range(self, b, e):
@@ -321,6 +366,83 @@ class FnLifter:
             live = (live - w) | r
         return dead
 
+    def private_insns(self, insns, addrs, entry, eh):
+        lf = self.lift
+        idx = {i.address: k for k, i in enumerate(insns)}
+        small = 1 << 20
+
+        def succ(i, k):
+            m = i.mnemonic.split(" ")[-1]
+            out = []
+            if m in ("ret", "retn", "retf", "ud2", "int3", "hlt", "iretd", "iretq"):
+                return out
+            if m in CFLOW:
+                op = i.operands[0]
+                if op.type != X.X86_OP_IMM:
+                    return list(addrs) if m == "jmp" else out
+                if op.imm in idx:
+                    out.append(op.imm)
+                if m == "jmp":
+                    return out
+            nxt = i.address + i.size
+            if nxt in idx:
+                out.append(nxt)
+            return out
+
+        def xfer(i, S):
+            m = i.mnemonic.split(" ")[-1]
+            if m == "call":
+                return S & KEEP_CALL
+            try:
+                wr = set()
+                for r in i.regs_access()[1]:
+                    g = lf.gpr(r)
+                    if g:
+                        wr.add(g[0])
+            except Exception:
+                return frozenset(("rsp",))
+            ops = i.operands
+            new = set(S) - wr
+            if m == "lea" and ops[0].type == X.X86_OP_REG and ops[0].size == 8:
+                mm = ops[1].mem
+                if mm.base in R64 and R64[mm.base] in S and not mm.index and not mm.segment:
+                    new.add(R64[ops[0].reg])
+            elif m == "mov" and len(ops) == 2 and ops[0].type == X.X86_OP_REG and ops[1].type == X.X86_OP_REG \
+                    and ops[0].size == 8 and ops[1].reg in R64 and R64[ops[1].reg] in S:
+                new.add(R64[ops[0].reg])
+            elif m in ("add", "sub") and len(ops) == 2 and ops[0].type == X.X86_OP_REG and ops[0].size == 8 \
+                    and ops[1].type == X.X86_OP_IMM and abs(ops[1].imm) < small and ops[0].reg in R64 and R64[ops[0].reg] in S:
+                new.add(R64[ops[0].reg])
+            new.add("rsp")
+            return frozenset(new)
+
+        start = entry if entry is not None else insns[0].address
+        st = {start: frozenset(("rsp",))}
+        work = [start]
+        if eh:
+            st = {i.address: frozenset(("rsp",)) for i in insns}
+            work = []
+        while work:
+            a = work.pop()
+            k = idx[a]
+            i = insns[k]
+            out = xfer(i, st[a])
+            for t in succ(i, k):
+                old = st.get(t)
+                nw = out if old is None else old & out
+                if nw != old:
+                    st[t] = nw
+                    work.append(t)
+        plain = set()
+        for a, S in st.items():
+            i = insns[idx[a]]
+            if i.mnemonic.split(" ")[-1] == "lea":
+                continue
+            for op in i.operands:
+                if op.type == X.X86_OP_MEM and not op.mem.segment and op.mem.base in R64 and R64[op.mem.base] in S:
+                    plain.add(a)
+        return plain
+
     def _emit(self, name, insns, addrs, known_starts, eh=False, ranges=None, entry=None):
         has_ijmp = any(i.mnemonic == "jmp" and i.operands and i.operands[0].type != X.X86_OP_IMM for i in insns)
         eh = eh or self.calls_rtlunwind(insns)
@@ -329,6 +451,9 @@ class FnLifter:
             if i.mnemonic in CFLOW and i.operands and i.operands[0].type == X.X86_OP_IMM:
                 targets.add(i.operands[0].imm)
         dead = self.dead_flag_insns(insns, targets)
+        lf = self.lift
+        lf.ro_plain = self.private_mem
+        lf.plain = self.private_insns(insns, addrs, entry, eh) if self.private_mem and insns else set()
         lines = [f"void {name}(y0_ctx* c){{"]
         if entry is not None and insns and insns[0].address != entry:
             targets.add(entry)
@@ -406,6 +531,9 @@ class FnLifter:
         if prev is not None and prev.mnemonic.split(" ")[-1] not in TERM and prev.address + prev.size not in addrs:
             lines.append(self.tail(prev.address + prev.size, known_starts))
         lines.append("}")
+        lines = [PLAIN_MARK.sub(r"Y0_\1P(\2,(", ln).replace("@P@", "") for ln in lines]
+        lf.plain = set()
+        lf.ro_plain = False
         if eh:
             base_ = self.img.base
             if ranges:
@@ -413,6 +541,8 @@ class FnLifter:
             else:
                 lo, hi = min(addrs) - base_, max(addrs) - base_ + 16
             body = self.eh_wrap(lines, addrs, lo, hi)
+            if self.stack_plain:
+                body = STACK_ACC.sub(r"Y0_\1P(\2,\3c->rsp", body)
         else:
             body = "\n".join(lines)
             if self.icache:
@@ -420,7 +550,7 @@ class FnLifter:
             if self.stack_plain:
                 body = STACK_ACC.sub(r"Y0_\1P(\2,\3c->rsp", body)
             if self.promote:
-                body = promote_regs(body)
+                body = promote_regs(body, self.abi_calls)
         defined = set(re.findall(r"^L_([0-9a-f]+):;", body, re.M))
         used = set(re.findall(r"goto L_([0-9a-f]+);", body))
         if used - defined:
