@@ -1,0 +1,46 @@
+until present #1201
+0d
+wait 3
+0d
+wait 4
+0d
+wait 4
+45
+wait 3
+45
+wait 30
+1b
+wait 1
+45
+wait 1
+25
+45
+wait 15
+1b
+wait 1
+45
+wait 1
+25
+45
+wait 15
+1b
+wait 1
+45
+wait 1
+25
+45
+wait 25
+45
+wait 1.5
+45
+wait 1.5
+45
+wait 1.5
+45
+wait 1.5
+45
+wait 2
+45
+wait 2
+45
+wait 4
