@@ -1902,6 +1902,10 @@ M(swap_GetBuffer) {
 }
 M(swap_Present) {
     swapc* s = com_this(c)->host;
+    BOOL sync = (uint32_t)c->rdx != 0;
+    static uint32_t sync_seen[2];
+    sync_seen[sync]++;
+    if (s->layer.displaySyncEnabled != sync) s->layer.displaySyncEnabled = sync;
     @autoreleasepool {
         end_enc();
         begin_cmd();
@@ -1933,6 +1937,7 @@ M(swap_Present) {
     static double last_t;
     double now_t = CACurrentMediaTime();
     if (++frames % 120 == 1) {
+        fprintf(stderr, "[y0 d3d] vsync presents %u, immediate %u\n", sync_seen[1], sync_seen[0]);
         fprintf(stderr, "[y0 d3d] %.1f fps, gpu %.1f ms/frame, sync readbacks %llu, passes %.1f clears %.1f per frame\n", last_t ? 120 / (now_t - last_t) : 0, gpu_ms_sum / 120, n_readback_sync, n_pass / 120.0, n_clear / 120.0);
         n_pass = n_clear = 0;
         gpu_ms_sum = 0;

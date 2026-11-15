@@ -644,7 +644,14 @@ static void h_GetMonitorInfoW(y0_ctx* c) {
     RET(c, 1);
 }
 
-static void h_GetAsyncKeyState(y0_ctx* c) { pump(); uint32_t k = (uint32_t)c->rcx & 0xff; RET(c, keystate[k] ? 0x8000 : 0); }
+static void pump_throttled(void) {
+    static double last;
+    double now = CACurrentMediaTime();
+    if (now - last < 0.004) return;
+    last = now;
+    pump();
+}
+static void h_GetAsyncKeyState(y0_ctx* c) { pump_throttled(); uint32_t k = (uint32_t)c->rcx & 0xff; RET(c, keystate[k] ? 0x8000 : 0); }
 static void h_GetKeyboardLayout(y0_ctx* c) { RET(c, 0x04090409); }
 static void h_GetCursorPos(y0_ctx* c) {
     NSPoint p = [NSEvent mouseLocation];
