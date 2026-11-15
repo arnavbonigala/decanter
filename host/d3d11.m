@@ -2306,9 +2306,17 @@ M(swap_Present) {
         end_enc();
         begin_cmd();
         static int headless = -1;
-        if (headless < 0) headless = getenv("Y0_HEADLESS") != NULL;
+        if (headless < 0 || frame_no % 60 == 0) headless = getenv("Y0_HEADLESS") || !access("/tmp/y0headless", F_OK);
         if (headless) while (frame_done + 2 < frame_no) usleep(200);
-        id<CAMetalDrawable> d = headless ? nil : [s->layer nextDrawable];
+        static _Atomic int unshown;
+        id<CAMetalDrawable> d = nil;
+        if (!headless && (sync || unshown < 2)) {
+            d = [s->layer nextDrawable];
+            if (d) {
+                unshown++;
+                [d addPresentedHandler:^(id<MTLDrawable> x) { unshown--; }];
+            }
+        }
         res* b = R(s->back);
         if (d && b->tex) {
             id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
