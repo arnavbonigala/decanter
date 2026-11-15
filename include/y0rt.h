@@ -27,6 +27,12 @@
 #define Y0_LDP(T, a) ({ T v_; memcpy(&v_, (void *)(uint64_t)(a), sizeof(T)); v_; })
 #define Y0_STP(T, a, v) do { T v_ = (v); memcpy((void *)(uint64_t)(a), &v_, sizeof(T)); } while (0)
 
+typedef struct { uint32_t rva; void (*fn)(y0_ctx *); } y0_ic_ent;
+void y0_dispatch_ic(y0_ctx *c, uint64_t va, const y0_ic_ent **slot);
+#define Y0_DISPATCH(c, va) do { static const y0_ic_ent *_ic; uint64_t _iva = (va); \
+    const y0_ic_ent *_ie = __atomic_load_n(&_ic, __ATOMIC_RELAXED); \
+    if (_ie && _iva - 0x140000000ull == _ie->rva) _ie->fn(c); else y0_dispatch_ic((c), _iva, &_ic); } while (0)
+
 #define LD8(a) Y0_LD(uint8_t, a)
 #define LD16(a) Y0_LD(uint16_t, a)
 #define LD32(a) Y0_LD(uint32_t, a)

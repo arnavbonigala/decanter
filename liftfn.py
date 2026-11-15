@@ -19,7 +19,7 @@ REP_STR = {"movsb": 1, "movsw": 2, "movsd": 4, "movsq": 8, "stosb": 1, "stosw": 
 
 
 GREGS = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "rflags", "fundef")
-SYNC_CALL = re.compile(r"\b(f_[0-9a-f]+|y0_dispatch|y0_trap|y0_cpuid|y0_rdtsc|y0_set_mxcsr)\(c[,)][^;]*;")
+SYNC_CALL = re.compile(r"\b(f_[0-9a-f]+|y0_dispatch|Y0_DISPATCH|y0_trap|y0_cpuid)\(c[,)][^;]*;")
 STACK_ACC = re.compile(r"Y0_(LD|ST)\((\w+),(\(?)c->rsp\b")
 ASSIGN = r"\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|\+\+|--)"
 
@@ -31,7 +31,7 @@ def promote_regs(body):
         return body
     t = re.sub(r"c->(rax|rcx|rdx|rbx|rsp|rbp|rsi|rdi|r8|r9|r10|r11|r12|r13|r14|r15|rflags|fundef)\b", r"_g_\1", inner)
     probe = SYNC_CALL.sub("", t)
-    probe = re.sub(r"Y0_RETCHECK\(c,", "", probe)
+    probe = re.sub(r"(Y0_RETCHECK|y0_rdtsc|y0_set_mxcsr)\(c[,)]", "", probe)
     if re.search(r"(?<![\w>.])c(?![\w])(?!->)", probe):
         return body
     used = [g for g in GREGS if re.search(rf"\b_g_{g}\b", t)]
@@ -55,6 +55,7 @@ class FnLifter:
         self.abi_flags = False
         self.promote = True
         self.stack_plain = True
+        self.icache = True
         self.md = self.lift.md
 
     def disasm_range(self, b, e):
@@ -414,6 +415,8 @@ class FnLifter:
             body = self.eh_wrap(lines, addrs, lo, hi)
         else:
             body = "\n".join(lines)
+            if self.icache:
+                body = body.replace("y0_dispatch(c,", "Y0_DISPATCH(c,")
             if self.stack_plain:
                 body = STACK_ACC.sub(r"Y0_\1P(\2,\3c->rsp", body)
             if self.promote:

@@ -51,6 +51,23 @@ static void build_page_idx(void) {
         page_idx[p] = (uint32_t)k;
     }
 }
+static const y0_func* find_entry(uint64_t va) {
+    if (!y0_nfuncs || va < y0_main.image_base) return NULL;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, build_page_idx);
+    uint64_t r64 = va - y0_main.image_base;
+    if (r64 >> 32) return NULL;
+    uint32_t rva = (uint32_t)r64, p = rva >> 12;
+    if (p >= npages) return NULL;
+    for (uint32_t k = page_idx[p], e = page_idx[p + 1]; k < e; k++)
+        if (y0_funcs[k].rva == rva) return &y0_funcs[k];
+    return NULL;
+}
+void y0_dispatch_ic(y0_ctx* c, uint64_t va, const void** slot) {
+    const y0_func* e = y0_main.image_base == 0x140000000ull ? find_entry(va) : NULL;
+    if (e) { __atomic_store_n(slot, (const void*)e, __ATOMIC_RELAXED); e->fn(c); return; }
+    y0_dispatch(c, va);
+}
 static void (*find_func(uint64_t va))(y0_ctx*) {
     if (!y0_nfuncs || va < y0_main.image_base) return NULL;
     static pthread_once_t once = PTHREAD_ONCE_INIT;
