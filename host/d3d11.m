@@ -79,6 +79,9 @@ typedef struct res {
     uint8_t* staging;
     uint32_t staging_sub, staging_type;
     uint64_t wgen;
+    id<MTLBuffer> rb_buf;
+    id<MTLCommandBuffer> rb_cmd;
+    uint32_t rb_sub, rb_valid;
     struct res* target;
     uint8_t* blob;
     uint32_t blob_len;
@@ -316,6 +319,7 @@ static void blit_upload(res* r, uint32_t sub, const uint8_t* data, uint32_t pitc
     begin_cmd();
     end_enc();
     r->wgen = cmd_gen;
+    r->rb_valid = 0;
     blit_upload_to(cmd, r, sub, data, pitch, slice, box);
 }
 static void blit_upload_to(id<MTLCommandBuffer> cb, res* r, uint32_t sub, const uint8_t* data, uint32_t pitch, uint32_t slice, const uint32_t* box) {
@@ -353,7 +357,7 @@ static void destroy_res(void* h) {
     res* r = h;
     free(r->staging);
     free(r->blob);
-    r->tex = nil; r->view_tex = nil; r->buf = nil; r->fn = nil; r->samp = nil;
+    r->tex = nil; r->view_tex = nil; r->buf = nil; r->fn = nil; r->samp = nil; r->rb_buf = nil; r->rb_cmd = nil;
     free(r);
 }
 
@@ -795,10 +799,22 @@ static struct ec_state {
 static unsigned long long n_pass, n_clear, prof_draws;
 static int prof_frame;
 static char prof_label[96];
+static int ds_used(void) {
+    if (!st.depth) return 1;
+    return st.depth->desc[0] || st.depth->desc[3];
+}
+static id<MTLTexture> want_ds(void) {
+    id<MTLTexture> ds = st.dsv ? st.dsv->view_tex : nil;
+    if (!ds) return nil;
+    int rts = 0;
+    for (int i = 0; i < 8; i++) rts |= st.rtv[i] && st.rtv[i]->view_tex;
+    return ds_used() || !rts ? ds : nil;
+}
 static void open_pass(void) {
     if (enc && !st.dirty_targets) return;
     if (enc) {
-        int same = (st.dsv ? st.dsv->view_tex : nil) == st.enc_ds;
+        id<MTLTexture> wd = want_ds();
+        int same = wd == st.enc_ds || (!wd && st.enc_ds == (st.dsv ? st.dsv->view_tex : nil));
         for (int i = 0; i < 8 && same; i++) same = (st.rtv[i] ? st.rtv[i]->view_tex : nil) == st.enc_rt[i];
         if (same) { st.dirty_targets = 0; return; }
     }
@@ -839,7 +855,7 @@ static void open_pass(void) {
             rp.colorAttachments[i].clearColor = MTLClearColorMake(pend[k].rgba[0], pend[k].rgba[1], pend[k].rgba[2], pend[k].rgba[3]);
         }
     }
-    id<MTLTexture> ds = st.dsv ? st.dsv->view_tex : nil;
+    id<MTLTexture> ds = want_ds();
     st.enc_ds = ds;
     if (ds) {
         any = 1;
@@ -856,8 +872,14 @@ static void open_pass(void) {
             if (pend[k].flags & 2) { rp.stencilAttachment.loadAction = MTLLoadActionClear; rp.stencilAttachment.clearStencil = pend[k].s; }
         }
     }
-    for (int k = 0; k < npend; k++) pend[k].t = nil;
-    npend = 0;
+    int kept = 0;
+    for (int k = 0; k < npend; k++) {
+        int att = pend[k].t == ds;
+        for (int i = 0; i < 8 && !att; i++) att = pend[k].t == st.enc_rt[i];
+        if (att) pend[k].t = nil; else pend[kept++] = pend[k];
+    }
+    for (int k = kept; k < npend; k++) pend[k].t = nil;
+    npend = kept;
     if (!any) return;
     if (prof_frame) {
         begin_cmd();
@@ -1119,6 +1141,7 @@ static void ec_fbuf(id<MTLBuffer> b, NSUInteger off, int i) {
 }
 static int prepare_draw(void) {
     if (st.ps && ps_skipped(st.ps->sid)) return 0;
+    if (enc && st.dsv && !st.enc_ds && ds_used()) st.dirty_targets = 1;
     open_pass();
     if (!enc) { skip_noenc++; return 0; }
     id<MTLRenderPipelineState> p = get_pso();
@@ -1413,6 +1436,13 @@ static int mtl_is_depth(MTLPixelFormat f) {
     return f == MTLPixelFormatDepth32Float || f == MTLPixelFormatDepth16Unorm || f == MTLPixelFormatDepth32Float_Stencil8 || f == MTLPixelFormatStencil8;
 }
 static void readback(res* r, uint32_t sub, uint32_t mip, uint32_t w, uint32_t h, uint32_t dp, uint32_t pitch, uint32_t rows) {
+    if (r->rb_valid && r->rb_sub == sub && dp == 1 && r->rb_buf.length >= (NSUInteger)pitch * rows) {
+        if (r->rb_cmd == cmd) { end_enc(); [cmd commit]; cmd = nil; n_readback_sync++; }
+        [r->rb_cmd waitUntilCompleted];
+        memcpy(r->staging, [r->rb_buf contents], (size_t)pitch * rows);
+        n_readback++;
+        return;
+    }
     if (cmd && r->wgen == cmd_gen) { end_enc(); [cmd commit]; cmd = nil; n_readback_sync++; }
     id<MTLBuffer> tmp = [dev newBufferWithLength:(NSUInteger)pitch * rows * dp options:MTLResourceStorageModeShared];
     id<MTLCommandBuffer> cb = [queue commandBuffer];
@@ -1424,6 +1454,26 @@ static void readback(res* r, uint32_t sub, uint32_t mip, uint32_t w, uint32_t h,
     [cb waitUntilCompleted];
     memcpy(r->staging, [tmp contents], (size_t)pitch * rows * dp);
     n_readback++;
+}
+static void stage_capture(res* d, uint32_t sub) {
+    d->rb_valid = 0;
+    if (d->desc[7] != 3 || d->tex.textureType != MTLTextureType2D || mtl_is_depth(d->tex.pixelFormat)) return;
+    uint32_t mip = sub % d->mips, w = d->width >> mip, h = d->height >> mip;
+    if (!w) w = 1;
+    if (!h) h = 1;
+    uint32_t bb = block_bytes(d->format);
+    uint32_t pitch = bb ? ((w + 3) / 4) * bb : w * pixel_bytes(d->format), rows = bb ? (h + 3) / 4 : h;
+    NSUInteger need = (NSUInteger)pitch * rows;
+    if (!d->rb_buf || d->rb_buf.length < need) d->rb_buf = [dev newBufferWithLength:need options:MTLResourceStorageModeShared];
+    end_enc();
+    begin_cmd();
+    id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
+    [bl copyFromTexture:d->tex sourceSlice:sub / d->mips sourceLevel:mip sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
+               toBuffer:d->rb_buf destinationOffset:0 destinationBytesPerRow:pitch destinationBytesPerImage:need];
+    [bl endEncoding];
+    d->rb_cmd = cmd;
+    d->rb_sub = sub;
+    d->rb_valid = 1;
 }
 M(ctx_Map) {
     res* r = R((com_obj*)c->rdx);
@@ -1493,6 +1543,7 @@ M(ctx_CopyResource) {
     if (d->tex.pixelFormat == s->tex.pixelFormat && d->tex.width == s->tex.width && d->tex.height == s->tex.height && d->tex.sampleCount == s->tex.sampleCount)
         [bl copyFromTexture:s->tex toTexture:d->tex];
     [bl endEncoding];
+    stage_capture(d, 0);
 }
 M(ctx_CopySubresourceRegion) {
     res* d = R((com_obj*)c->rdx);
@@ -1522,6 +1573,7 @@ M(ctx_CopySubresourceRegion) {
     [bl copyFromTexture:s->tex sourceSlice:sl sourceLevel:smip sourceOrigin:so sourceSize:sz toTexture:d->tex destinationSlice:dl
        destinationLevel:dmip destinationOrigin:MTLOriginMake((uint32_t)c->r9, (uint32_t)ARG(c, 4), 0)];
     [bl endEncoding];
+    stage_capture(d, dsub);
 }
 M(ctx_ResolveSubresource) {
     res* d = R((com_obj*)c->rdx);
