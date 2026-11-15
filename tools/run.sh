@@ -2,7 +2,7 @@
 secs=${Y0_TIMEOUT:-60}
 log=${Y0_LOG:-/tmp/y0run.log}
 cd "$(dirname "$0")/.."
-./out/build/y0game "${Y0_GAME_DIR:-$HOME/Games/Yakuza0}" > "$log" 2>&1 &
+"${Y0_BIN:-./out/build/y0game}" "${Y0_GAME_DIR:-$HOME/Games/Yakuza0}" > "$log" 2>&1 &
 pid=$!
 end=$((SECONDS + secs))
 while kill -0 "$pid" 2>/dev/null && [ $SECONDS -lt $end ]; do sleep 1; done
