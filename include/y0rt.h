@@ -27,11 +27,12 @@
 #define Y0_LDP(T, a) ({ T v_; memcpy(&v_, (void *)(uint64_t)(a), sizeof(T)); v_; })
 #define Y0_STP(T, a, v) do { T v_ = (v); memcpy((void *)(uint64_t)(a), &v_, sizeof(T)); } while (0)
 
-typedef struct { uint32_t rva; void (*fn)(y0_ctx *); } y0_ic_ent;
+typedef struct { uint64_t va; void (*fn)(y0_ctx *); void (*hfn)(y0_ctx *); } y0_ic_ent;
 void y0_dispatch_ic(y0_ctx *c, uint64_t va, const y0_ic_ent **slot);
 #define Y0_DISPATCH(c, va) do { static const y0_ic_ent *_ic; uint64_t _iva = (va); \
-    const y0_ic_ent *_ie = __atomic_load_n(&_ic, __ATOMIC_RELAXED); \
-    if (_ie && _iva - 0x140000000ull == _ie->rva) _ie->fn(c); else y0_dispatch_ic((c), _iva, &_ic); } while (0)
+    const y0_ic_ent *_ie = __atomic_load_n(&_ic, __ATOMIC_ACQUIRE); \
+    if (_ie && _ie->va == _iva) { if (_ie->fn) _ie->fn(c); else { _ie->hfn(c); (c)->rsp += 8; } } \
+    else y0_dispatch_ic((c), _iva, &_ic); } while (0)
 
 #define LD8(a) Y0_LD(uint8_t, a)
 #define LD16(a) Y0_LD(uint16_t, a)
@@ -186,6 +187,25 @@ Y0_VOPPD(y0_addpd, vaddq_f64, y0_add64)
 Y0_VOPPD(y0_subpd, vsubq_f64, y0_sub64)
 Y0_VOPPD(y0_mulpd, vmulq_f64, y0_mul64)
 Y0_VOPPD(y0_divpd, vdivq_f64, y0_div64)
+#define Y0_SHUF(a, b, i0, i1, i2, i3) y0_xd(__builtin_shufflevector(y0_vd(a), y0_vd(b), i0, i1, i2, i3))
+static __attribute__((noinline, cold)) y0_xmm y0_sqrtps_slow(y0_xmm b) { y0_xmm x; for (int i = 0; i < 4; i++) x.d[i] = y0_sqrt32(b.d[i]); return x; }
+Y0I y0_xmm y0_sqrtps(y0_xmm b) {
+    float32x4_t r = vsqrtq_f32(y0_vf(b));
+    if (__builtin_expect(vminvq_u32(vceqq_f32(r, r)) == 0, 0)) return y0_sqrtps_slow(b);
+    return y0_xd(vreinterpretq_u32_f32(r));
+}
+static __attribute__((noinline, cold)) y0_xmm y0_rsqrtps_slow(y0_xmm b) { y0_xmm x; for (int i = 0; i < 4; i++) x.d[i] = y0_rsqrt32(b.d[i]); return x; }
+Y0I y0_xmm y0_rsqrtps(y0_xmm b) {
+    float32x4_t s = vsqrtq_f32(y0_vf(b)), r = vdivq_f32(vdupq_n_f32(1.0f), s);
+    if (__builtin_expect(vminvq_u32(vandq_u32(vceqq_f32(r, r), vceqq_f32(s, s))) == 0, 0)) return y0_rsqrtps_slow(b);
+    return y0_xd(vreinterpretq_u32_f32(r));
+}
+static __attribute__((noinline, cold)) y0_xmm y0_rcpps_slow(y0_xmm b) { y0_xmm x; for (int i = 0; i < 4; i++) x.d[i] = y0_rcp32(b.d[i]); return x; }
+Y0I y0_xmm y0_rcpps(y0_xmm b) {
+    float32x4_t r = vdivq_f32(vdupq_n_f32(1.0f), y0_vf(b));
+    if (__builtin_expect(vminvq_u32(vceqq_f32(r, r)) == 0, 0)) return y0_rcpps_slow(b);
+    return y0_xd(vreinterpretq_u32_f32(r));
+}
 Y0I y0_xmm y0_minps(y0_xmm a, y0_xmm b) { return y0_xd(vbslq_u32(vcltq_f32(y0_vf(a), y0_vf(b)), y0_vd(a), y0_vd(b))); }
 Y0I y0_xmm y0_maxps(y0_xmm a, y0_xmm b) { return y0_xd(vbslq_u32(vcgtq_f32(y0_vf(a), y0_vf(b)), y0_vd(a), y0_vd(b))); }
 Y0I y0_xmm y0_minpd(y0_xmm a, y0_xmm b) { return y0_xq(vbslq_u64(vcltq_f64(y0_vg(a), y0_vg(b)), y0_vq(a), y0_vq(b))); }

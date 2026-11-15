@@ -93,3 +93,8 @@ uint64_t y0_thunk_new(const char* dll, const char* name, y0_hostfn fn) {
     pthread_mutex_unlock(&lk);
     return va;
 }
+
+y0_hostfn y0_thunk_fn(uint64_t va) {
+    if (!y0_is_thunk(va) || getenv("Y0_TRACE")) return NULL;
+    return slots[(va - Y0_THUNK_BASE) / 16].fn;
+}

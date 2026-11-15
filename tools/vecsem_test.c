@@ -16,6 +16,10 @@ int main(void) {
 #define CK(vf, sf) v = vf(a, b); for (int i = 0; i < 4; i++) w.d[i] = sf(a.d[i], b.d[i]); if (memcmp(&v, &w, 16)) bad++;
         CK(y0_addps, y0_add32) CK(y0_subps, y0_sub32) CK(y0_mulps, y0_mul32) CK(y0_divps, y0_div32) CK(y0_minps, y0_min32) CK(y0_maxps, y0_max32)
         for (int p = 0; p < 8; p++) { v = y0_cmpps(a, b, p); for (int i = 0; i < 4; i++) w.d[i] = y0_fcmp32(a.d[i], b.d[i], p) ? 0xffffffffu : 0; if (memcmp(&v, &w, 16)) bad++; }
+        v = y0_sqrtps(a); for (int i = 0; i < 4; i++) w.d[i] = y0_sqrt32(a.d[i]); if (memcmp(&v, &w, 16)) bad++;
+        v = y0_rsqrtps(a); for (int i = 0; i < 4; i++) w.d[i] = y0_rsqrt32(a.d[i]); if (memcmp(&v, &w, 16)) bad++;
+        v = y0_rcpps(a); for (int i = 0; i < 4; i++) w.d[i] = y0_rcp32(a.d[i]); if (memcmp(&v, &w, 16)) bad++;
+        v = Y0_SHUF(a, b, 3, 1, 6, 4); if (v.d[0] != a.d[3] || v.d[1] != a.d[1] || v.d[2] != b.d[2] || v.d[3] != b.d[0]) bad++;
         for (int i = 0; i < 2; i++) { a.q[i] = r64(); b.q[i] = r64(); }
 #define CK2(vf, sf) v = vf(a, b); for (int i = 0; i < 2; i++) w.q[i] = sf(a.q[i], b.q[i]); if (memcmp(&v, &w, 16)) bad++;
         CK2(y0_addpd, y0_add64) CK2(y0_subpd, y0_sub64) CK2(y0_mulpd, y0_mul64) CK2(y0_divpd, y0_div64) CK2(y0_minpd, y0_min64) CK2(y0_maxpd, y0_max64)

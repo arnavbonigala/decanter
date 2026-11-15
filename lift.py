@@ -671,12 +671,8 @@ class Lifter:
             emit(f"c->xmm[{XMM[ops[0].reg]}].{u}[0]={fn}({b});")
             return out
         if m in ("sqrtps", "rsqrtps", "rcpps"):
-            fn = {"sqrtps": "y0_sqrt32", "rsqrtps": "y0_rsqrt32", "rcpps": "y0_rcp32"}[m]
             s = ld_xmm_or_mem(ops[1])
-            emit(f"{{y0_xmm _b={s};")
-            for i in range(4):
-                emit(f"c->xmm[{XMM[ops[0].reg]}].d[{i}]={fn}(_b.d[{i}]);")
-            emit("}")
+            emit(f"c->xmm[{XMM[ops[0].reg]}]=y0_{m}({s});")
             return out
         if m in ("xorps", "xorpd", "pxor", "andps", "andpd", "pand", "orps", "orpd", "por", "andnps", "pandn"):
             op = "^" if m in ("xorps", "xorpd", "pxor") else "&" if m in ("andps", "andpd", "pand") else "|" if m in ("orps", "orpd", "por") else "andn"
@@ -745,17 +741,13 @@ class Lifter:
         if m == "shufps":
             s = ld_xmm_or_mem(ops[1])
             imm = ops[2].imm
-            emit(f"{{y0_xmm _a=c->xmm[{XMM[ops[0].reg]}],_b={s},_r;")
-            emit(f"_r.d[0]=_a.d[{imm & 3}];_r.d[1]=_a.d[{(imm >> 2) & 3}];_r.d[2]=_b.d[{(imm >> 4) & 3}];_r.d[3]=_b.d[{(imm >> 6) & 3}];")
-            emit(f"c->xmm[{XMM[ops[0].reg]}]=_r;}}")
+            di = XMM[ops[0].reg]
+            emit(f"c->xmm[{di}]=Y0_SHUF(c->xmm[{di}],{s},{imm & 3},{(imm >> 2) & 3},{4 + ((imm >> 4) & 3)},{4 + ((imm >> 6) & 3)});")
             return out
         if m == "pshufd":
             s = ld_xmm_or_mem(ops[1])
             imm = ops[2].imm
-            emit(f"{{y0_xmm _b={s},_r;")
-            for i in range(4):
-                emit(f"_r.d[{i}]=_b.d[{(imm >> (2 * i)) & 3}];")
-            emit(f"c->xmm[{XMM[ops[0].reg]}]=_r;}}")
+            emit(f"{{y0_xmm _b={s};c->xmm[{XMM[ops[0].reg]}]=Y0_SHUF(_b,_b,{imm & 3},{(imm >> 2) & 3},{(imm >> 4) & 3},{(imm >> 6) & 3});}}")
             return out
         if m in ("unpcklps", "unpckhps"):
             s = ld_xmm_or_mem(ops[1])

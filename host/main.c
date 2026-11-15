@@ -63,9 +63,25 @@ static const y0_func* find_entry(uint64_t va) {
         if (y0_funcs[k].rva == rva) return &y0_funcs[k];
     return NULL;
 }
+typedef struct { uint64_t va; void (*fn)(y0_ctx*); void (*hfn)(y0_ctx*); } ic_ent;
+y0_hostfn y0_thunk_fn(uint64_t va);
 void y0_dispatch_ic(y0_ctx* c, uint64_t va, const void** slot) {
-    const y0_func* e = y0_main.image_base == 0x140000000ull ? find_entry(va) : NULL;
-    if (e) { __atomic_store_n(slot, (const void*)e, __ATOMIC_RELAXED); e->fn(c); return; }
+    static ic_ent* tab[1 << 16];
+    static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
+    uint32_t h = (uint32_t)((va * 0x9E3779B97F4A7C15ull) >> 48);
+    pthread_mutex_lock(&lk);
+    ic_ent* e = NULL;
+    for (uint32_t j = h, n = 0; n < (1u << 16); j = (j + 1) & 0xffff, n++) {
+        if (!tab[j]) {
+            const y0_func* f = find_entry(va);
+            y0_hostfn t = f ? NULL : y0_thunk_fn(va);
+            if (f || t) { e = malloc(sizeof *e); *e = (ic_ent){ va, f ? f->fn : NULL, t }; tab[j] = e; }
+            break;
+        }
+        if (tab[j]->va == va) { e = tab[j]; break; }
+    }
+    pthread_mutex_unlock(&lk);
+    if (e) __atomic_store_n(slot, (const void*)e, __ATOMIC_RELEASE);
     y0_dispatch(c, va);
 }
 static void (*find_func(uint64_t va))(y0_ctx*) {
