@@ -25,8 +25,10 @@ static kcache pso_cache, dss_cache;
 static char pso_failed;
 static uint64_t kc_hash(const void* p, size_t n) {
     const uint8_t* b = p;
-    uint64_t h = 1469598103934665603ull;
-    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
+    uint64_t h = 1469598103934665603ull ^ n;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, b + i, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
+    for (; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
     return h | 1;
 }
 static void** kc_slot(kcache* c, const void* k, uint32_t n) {
@@ -782,6 +784,14 @@ static struct {
 
 static unsigned long long n_readback, n_readback_sync, skip_stage, draw_count, pso_count, skip_noenc, skip_pso, skip_scissor, bind_dummy_tex, bind_zero_cb, bind_dummy_samp, n_exec, n_replayed, n_copy_skip, n_dispatch, n_copy;
 
+static struct ec_state {
+    const void *enc, *pso, *dss, *vb[32], *fb[16], *vt[32], *ft[32], *vsm[16], *fsm[16];
+    NSUInteger vbo[32], fbo[16];
+    uint32_t sref, cull, wind, fill, clip, rs3, rs4, rs5, has_rs;
+    float bc[4];
+    MTLViewport vp;
+    MTLScissorRect sc;
+} ec;
 static unsigned long long n_pass, n_clear, prof_draws;
 static int prof_frame;
 static char prof_label[96];
@@ -856,6 +866,7 @@ static void open_pass(void) {
                  st.enc_rt[1] ? 2 : st.enc_rt[0] ? 1 : 0, st.enc_ds != nil);
     }
     enc = [cmd renderCommandEncoderWithDescriptor:rp];
+    ec.enc = NULL;
     st.dirty_targets = 0;
 }
 
@@ -1094,6 +1105,18 @@ static int ps_skipped(uint32_t sid) {
     snprintf(buf, sizeof buf, ",%s,", list);
     return strstr(buf, key) != NULL;
 }
+static void ec_vbuf(id<MTLBuffer> b, NSUInteger off, int i) {
+    const void* k = (__bridge const void*)b;
+    if (ec.vb[i] == k) { if (ec.vbo[i] != off) { [enc setVertexBufferOffset:off atIndex:i]; ec.vbo[i] = off; } return; }
+    [enc setVertexBuffer:b offset:off atIndex:i];
+    ec.vb[i] = k; ec.vbo[i] = off;
+}
+static void ec_fbuf(id<MTLBuffer> b, NSUInteger off, int i) {
+    const void* k = (__bridge const void*)b;
+    if (ec.fb[i] == k) { if (ec.fbo[i] != off) { [enc setFragmentBufferOffset:off atIndex:i]; ec.fbo[i] = off; } return; }
+    [enc setFragmentBuffer:b offset:off atIndex:i];
+    ec.fb[i] = k; ec.fbo[i] = off;
+}
 static int prepare_draw(void) {
     if (st.ps && ps_skipped(st.ps->sid)) return 0;
     open_pass();
@@ -1115,27 +1138,33 @@ static int prepare_draw(void) {
             fprintf(stderr, "[y0 draw]   t%d %lux%lu mtlfmt=%lu type=%lu swz=%08x\n", i, (unsigned long)vt.width, (unsigned long)vt.height, (unsigned long)vt.pixelFormat, (unsigned long)vt.textureType, vt ? *(uint32_t*)&(MTLTextureSwizzleChannels){ vt.swizzle.red, vt.swizzle.green, vt.swizzle.blue, vt.swizzle.alpha } : 0);
         }
     }
-    [enc setRenderPipelineState:p];
-    [enc setDepthStencilState:get_dss()];
-    [enc setStencilReferenceValue:st.stencil_ref];
-    [enc setBlendColorRed:st.blend_factor[0] green:st.blend_factor[1] blue:st.blend_factor[2] alpha:st.blend_factor[3]];
+    if (ec.enc != (__bridge const void*)enc) { memset(&ec, 0, sizeof ec); ec.enc = (__bridge const void*)enc; ec.cull = ec.wind = ec.fill = ec.clip = ec.sref = ~0u; ec.bc[0] = -1; }
+    if (ec.pso != (__bridge const void*)p) { [enc setRenderPipelineState:p]; ec.pso = (__bridge const void*)p; }
+    id<MTLDepthStencilState> dss = get_dss();
+    if (ec.dss != (__bridge const void*)dss) { [enc setDepthStencilState:dss]; ec.dss = (__bridge const void*)dss; }
+    if (ec.sref != st.stencil_ref) { [enc setStencilReferenceValue:st.stencil_ref]; ec.sref = st.stencil_ref; }
+    if (memcmp(ec.bc, st.blend_factor, sizeof ec.bc)) { [enc setBlendColorRed:st.blend_factor[0] green:st.blend_factor[1] blue:st.blend_factor[2] alpha:st.blend_factor[3]]; memcpy(ec.bc, st.blend_factor, sizeof ec.bc); }
     const uint32_t* rs = st.raster ? st.raster->desc : NULL;
     uint32_t cull = rs ? rs[1] : 3;
-    [enc setCullMode:(MTLCullMode)(cull - 1)];
-    [enc setFrontFacingWinding:rs && rs[2] ? MTLWindingCounterClockwise : MTLWindingClockwise];
-    [enc setTriangleFillMode:rs && rs[0] == 2 ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
-    if (rs) {
+    if (ec.cull != cull) { [enc setCullMode:(MTLCullMode)(cull - 1)]; ec.cull = cull; }
+    uint32_t wind = rs && rs[2];
+    if (ec.wind != wind) { [enc setFrontFacingWinding:wind ? MTLWindingCounterClockwise : MTLWindingClockwise]; ec.wind = wind; }
+    uint32_t fill = rs && rs[0] == 2;
+    if (ec.fill != fill) { [enc setTriangleFillMode:fill ? MTLTriangleFillModeLines : MTLTriangleFillModeFill]; ec.fill = fill; }
+    uint32_t b3 = rs ? rs[3] : 0, b4 = rs ? rs[4] : 0, b5 = rs ? rs[5] : 0, clip = rs ? rs[6] != 0 : 1;
+    if (!ec.has_rs || ec.rs3 != b3 || ec.rs4 != b4 || ec.rs5 != b5) {
         float clamp, slope;
-        memcpy(&clamp, rs + 4, 4);
-        memcpy(&slope, rs + 5, 4);
-        [enc setDepthBias:(float)(int32_t)rs[3] slopeScale:slope clamp:clamp];
-        [enc setDepthClipMode:rs[6] ? MTLDepthClipModeClip : MTLDepthClipModeClamp];
+        memcpy(&clamp, &b4, 4);
+        memcpy(&slope, &b5, 4);
+        [enc setDepthBias:(float)(int32_t)b3 slopeScale:slope clamp:clamp];
+        ec.rs3 = b3; ec.rs4 = b4; ec.rs5 = b5; ec.has_rs = 1;
     }
+    if (ec.clip != clip) { [enc setDepthClipMode:clip ? MTLDepthClipModeClip : MTLDepthClipModeClamp]; ec.clip = clip; }
     id<MTLTexture> t0 = st.enc_rt[0] ? st.enc_rt[0] : st.enc_ds;
     double tw = t0.width, th = t0.height;
     MTLViewport vp = { st.viewport[0], st.viewport[1], st.viewport[2], st.viewport[3], st.viewport[4], st.viewport[5] };
     if (vp.width <= 0 || vp.height <= 0) vp = (MTLViewport){ 0, 0, tw, th, 0, 1 };
-    [enc setViewport:vp];
+    if (memcmp(&ec.vp, &vp, sizeof vp)) { [enc setViewport:vp]; ec.vp = vp; }
     MTLScissorRect sc = { 0, 0, (NSUInteger)tw, (NSUInteger)th };
     if (rs && rs[7]) {
         int32_t x0 = st.scissor[0] < 0 ? 0 : st.scissor[0], y0 = st.scissor[1] < 0 ? 0 : st.scissor[1];
@@ -1143,10 +1172,10 @@ static int prepare_draw(void) {
         if (x1 <= x0 || y1 <= y0) { skip_scissor++; return 0; }
         sc = (MTLScissorRect){ (NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0) };
     }
-    [enc setScissorRect:sc];
+    if (memcmp(&ec.sc, &sc, sizeof sc)) { [enc setScissorRect:sc]; ec.sc = sc; }
     for (int i = 0; i < 16; i++)
-        if (st.vb[i].buf && st.vb[i].buf->buf) [enc setVertexBuffer:st.vb[i].buf->buf offset:st.vb[i].offset atIndex:VB_BASE + i];
-    [enc setVertexBuffer:zero_buf offset:0 atIndex:ZERO_VB];
+        if (st.vb[i].buf && st.vb[i].buf->buf) ec_vbuf(st.vb[i].buf->buf, st.vb[i].offset, VB_BASE + i);
+    ec_vbuf(zero_buf, 0, ZERO_VB);
     for (int s = 0; s < 2; s++) {
         res* sh = s == 0 ? st.vs : st.ps;
         if (!sh) continue;
@@ -1155,19 +1184,21 @@ static int prepare_draw(void) {
             id<MTLBuffer> b = st.cb[s][i] && st.cb[s][i]->buf ? st.cb[s][i]->buf : zero_buf;
             if (b == zero_buf) bind_zero_cb++;
             NSUInteger off = (NSUInteger)st.cb_first[s][i] * 16;
-            if (s == 0) [enc setVertexBuffer:b offset:off atIndex:i]; else [enc setFragmentBuffer:b offset:off atIndex:i];
+            if (s == 0) ec_vbuf(b, off, i); else ec_fbuf(b, off, i);
         }
         for (int i = 0; i < 32; i++) {
             if (!(sh->srv_mask & (1u << i))) continue;
             id<MTLTexture> t = st.srv[s][i] && st.srv[s][i]->view_tex ? st.srv[s][i]->view_tex : dummy_tex;
             if (t == dummy_tex) bind_dummy_tex++;
-            if (s == 0) [enc setVertexTexture:t atIndex:i]; else [enc setFragmentTexture:t atIndex:i];
+            const void** slot = s == 0 ? &ec.vt[i] : &ec.ft[i];
+            if (*slot != (__bridge const void*)t) { if (s == 0) [enc setVertexTexture:t atIndex:i]; else [enc setFragmentTexture:t atIndex:i]; *slot = (__bridge const void*)t; }
         }
         for (int i = 0; i < 16; i++) {
             if (!(sh->sampler_mask & (1u << i))) continue;
             id<MTLSamplerState> sp = st.samp[s][i] && st.samp[s][i]->samp ? st.samp[s][i]->samp : dummy_samp;
             if (sp == dummy_samp) bind_dummy_samp++;
-            if (s == 0) [enc setVertexSamplerState:sp atIndex:i]; else [enc setFragmentSamplerState:sp atIndex:i];
+            const void** slot = s == 0 ? &ec.vsm[i] : &ec.fsm[i];
+            if (*slot != (__bridge const void*)sp) { if (s == 0) [enc setVertexSamplerState:sp atIndex:i]; else [enc setFragmentSamplerState:sp atIndex:i]; *slot = (__bridge const void*)sp; }
         }
     }
     return 1;
@@ -1625,12 +1656,36 @@ static void replay_upload(y0_ctx* c) {
     else blit_upload(r, (uint32_t)c->r8, data, 0, 0, NULL);
 }
 
+typedef struct { int sp, own; y0_hostfn fn; } dmeta;
+enum { SP_NONE, SP_GETTYPE, SP_FLAGS, SP_DEVICE, SP_MAP, SP_UNMAP, SP_FINISH, SP_CLEARSTATE };
+static const void* dmeta_compute(const void* key, const void* name) {
+    const char* meth = name;
+    dmeta* m = calloc(1, sizeof *m);
+    const char* sp[] = { "", "GetType", "GetContextFlags", "GetDevice", "Map", "Unmap", "FinishCommandList", "ClearState" };
+    for (int i = 1; i < 8; i++) if (!strcmp(meth, sp[i])) m->sp = i;
+    m->fn = ctx_fn(meth);
+    const char* stage = meth;
+    int set = strlen(meth) > 5 && meth[2] == 'S' && meth[3] == 'e' && meth[4] == 't';
+    if (set && (strstr(stage + 5, "ConstantBuffers") || strstr(stage + 5, "ShaderResources") || strstr(stage + 5, "Samplers"))) m->own = 1;
+    else if (set && !strcmp(stage + 5, "Shader")) m->own = 2;
+    else if (!strcmp(meth, "IASetVertexBuffers")) m->own = 3;
+    else if (!strcmp(meth, "CSSetUnorderedAccessViews")) m->own = 4;
+    else if (!strcmp(meth, "OMSetRenderTargets")) m->own = 5;
+    else if (!strcmp(meth, "OMSetRenderTargetsAndUnorderedAccessViews")) m->own = 6;
+    else if (!strcmp(meth, "OMSetBlendState") || !strcmp(meth, "ClearRenderTargetView") || !strncmp(meth, "ClearUnorderedAccessView", 24)) m->own = 7;
+    else if (!strcmp(meth, "RSSetViewports")) m->own = 8;
+    else if (!strcmp(meth, "RSSetScissorRects")) m->own = 9;
+    else if (!strcmp(meth, "CopySubresourceRegion")) m->own = 10;
+    else if (!strcmp(meth, "UpdateSubresource")) m->own = 11;
+    return m;
+}
 static void dctx_fallback(y0_ctx* c, const char* meth, int kind) {
     dctx* dc = com_this(c)->host;
-    if (!strcmp(meth, "GetType")) { RET(c, 1); return; }
-    if (!strcmp(meth, "GetContextFlags")) { RET(c, 0); return; }
-    if (!strcmp(meth, "GetDevice")) { child_GetDevice(c); return; }
-    if (!strcmp(meth, "Map")) {
+    const dmeta* dm = com_memo(dmeta_compute, meth, dmeta_compute);
+    if (dm->sp == SP_GETTYPE) { RET(c, 1); return; }
+    if (dm->sp == SP_FLAGS) { RET(c, 0); return; }
+    if (dm->sp == SP_DEVICE) { child_GetDevice(c); return; }
+    if (dm->sp == SP_MAP) {
         com_obj* o = (com_obj*)c->rdx;
         res* r = R(o);
         uint8_t* m = (uint8_t*)ARG(c, 5);
@@ -1660,7 +1715,7 @@ static void dctx_fallback(y0_ctx* c, const char* meth, int kind) {
         RET(c, HR_OK);
         return;
     }
-    if (!strcmp(meth, "Unmap")) {
+    if (dm->sp == SP_UNMAP) {
         com_obj* o = (com_obj*)c->rdx;
         for (int i = 0; i < dc->nmaps; i++) {
             dmap* e = &dc->maps[i];
@@ -1675,7 +1730,7 @@ static void dctx_fallback(y0_ctx* c, const char* meth, int kind) {
         }
         return;
     }
-    if (!strcmp(meth, "FinishCommandList")) {
+    if (dm->sp == SP_FINISH) {
         dlist* l = calloc(1, sizeof *l);
         *l = dc->cur;
         dc->cur.head = dc->cur.tail = NULL;
@@ -1686,13 +1741,13 @@ static void dctx_fallback(y0_ctx* c, const char* meth, int kind) {
         RET(c, HR_OK);
         return;
     }
-    if (!strcmp(meth, "ClearState")) {
+    if (dm->sp == SP_CLEARSTATE) {
         dcmd* d = calloc(1, sizeof *d);
         d->fn = ctx_ClearState;
         dlist_push(&dc->cur, d);
         return;
     }
-    y0_hostfn fn = ctx_fn(meth);
+    y0_hostfn fn = dm->fn;
     if (!fn) {
         static int warned[512];
         unsigned h = 0;
@@ -1705,20 +1760,17 @@ static void dctx_fallback(y0_ctx* c, const char* meth, int kind) {
     d->fn = fn;
     for (int i = 0; i < 12; i++) d->a[i] = ARG(c, i);
     memcpy(d->x, c->xmm, sizeof d->x);
-    const char* stage = meth;
-    int set = strlen(meth) > 5 && meth[2] == 'S' && meth[3] == 'e' && meth[4] == 't';
-    if (set && (strstr(stage + 5, "ConstantBuffers") || strstr(stage + 5, "ShaderResources") || strstr(stage + 5, "Samplers")))
-        dcmd_own(d, 3, 8ull * cnt(d->a[2]));
-    else if (set && !strcmp(stage + 5, "Shader")) dcmd_own(d, 2, 8ull * cnt(d->a[3]));
-    else if (!strcmp(meth, "IASetVertexBuffers")) { dcmd_own(d, 3, 8ull * cnt(d->a[2])); dcmd_own(d, 4, 4ull * cnt(d->a[2])); dcmd_own(d, 5, 4ull * cnt(d->a[2])); }
-    else if (!strcmp(meth, "CSSetUnorderedAccessViews")) { dcmd_own(d, 3, 8ull * cnt(d->a[2])); dcmd_own(d, 4, 4ull * cnt(d->a[2])); }
-    else if (!strcmp(meth, "OMSetRenderTargets")) dcmd_own(d, 2, 8ull * cnt(d->a[1]));
-    else if (!strcmp(meth, "OMSetRenderTargetsAndUnorderedAccessViews")) { dcmd_own(d, 2, 8ull * cnt(d->a[1])); dcmd_own(d, 6, 8ull * cnt(d->a[5])); dcmd_own(d, 7, 4ull * cnt(d->a[5])); }
-    else if (!strcmp(meth, "OMSetBlendState") || !strcmp(meth, "ClearRenderTargetView") || !strncmp(meth, "ClearUnorderedAccessView", 24)) dcmd_own(d, 2, 16);
-    else if (!strcmp(meth, "RSSetViewports")) dcmd_own(d, 2, 24ull * cnt(d->a[1]));
-    else if (!strcmp(meth, "RSSetScissorRects")) dcmd_own(d, 2, 16ull * cnt(d->a[1]));
-    else if (!strcmp(meth, "CopySubresourceRegion")) dcmd_own(d, 8, 24);
-    else if (!strcmp(meth, "UpdateSubresource")) {
+    if (dm->own == 1) dcmd_own(d, 3, 8ull * cnt(d->a[2]));
+    else if (dm->own == 2) dcmd_own(d, 2, 8ull * cnt(d->a[3]));
+    else if (dm->own == 3) { dcmd_own(d, 3, 8ull * cnt(d->a[2])); dcmd_own(d, 4, 4ull * cnt(d->a[2])); dcmd_own(d, 5, 4ull * cnt(d->a[2])); }
+    else if (dm->own == 4) { dcmd_own(d, 3, 8ull * cnt(d->a[2])); dcmd_own(d, 4, 4ull * cnt(d->a[2])); }
+    else if (dm->own == 5) dcmd_own(d, 2, 8ull * cnt(d->a[1]));
+    else if (dm->own == 6) { dcmd_own(d, 2, 8ull * cnt(d->a[1])); dcmd_own(d, 6, 8ull * cnt(d->a[5])); dcmd_own(d, 7, 4ull * cnt(d->a[5])); }
+    else if (dm->own == 7) dcmd_own(d, 2, 16);
+    else if (dm->own == 8) dcmd_own(d, 2, 24ull * cnt(d->a[1]));
+    else if (dm->own == 9) dcmd_own(d, 2, 16ull * cnt(d->a[1]));
+    else if (dm->own == 10) dcmd_own(d, 8, 24);
+    else if (dm->own == 11) {
         res* r = R((com_obj*)d->a[1]);
         const uint32_t* box = (const uint32_t*)d->a[3];
         size_t size = 0;
