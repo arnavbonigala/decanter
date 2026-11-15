@@ -149,4 +149,67 @@ Y0I int y0_fcmp64(uint64_t ua, uint64_t ub, int pred) {
     }
 }
 
+#include <arm_neon.h>
+Y0I float32x4_t y0_vf(y0_xmm x) { float32x4_t v; memcpy(&v, &x, 16); return v; }
+Y0I float64x2_t y0_vg(y0_xmm x) { float64x2_t v; memcpy(&v, &x, 16); return v; }
+Y0I uint32x4_t y0_vd(y0_xmm x) { uint32x4_t v; memcpy(&v, &x, 16); return v; }
+Y0I uint64x2_t y0_vq(y0_xmm x) { uint64x2_t v; memcpy(&v, &x, 16); return v; }
+Y0I y0_xmm y0_xd(uint32x4_t v) { y0_xmm x; memcpy(&x, &v, 16); return x; }
+Y0I y0_xmm y0_xq(uint64x2_t v) { y0_xmm x; memcpy(&x, &v, 16); return x; }
+#define Y0_VOPPS(name, vop, sfn) \
+    static __attribute__((noinline, cold)) y0_xmm name##_slow(y0_xmm d, y0_xmm b) { y0_xmm x; for (int i = 0; i < 4; i++) x.d[i] = sfn(d.d[i], b.d[i]); return x; } \
+    Y0I y0_xmm name(y0_xmm d, y0_xmm b) { \
+        float32x4_t r = vop(y0_vf(d), y0_vf(b)); \
+        if (__builtin_expect(vminvq_u32(vceqq_f32(r, r)) == 0, 0)) return name##_slow(d, b); \
+        return y0_xd(vreinterpretq_u32_f32(r)); }
+#define Y0_VOPPD(name, vop, sfn) \
+    static __attribute__((noinline, cold)) y0_xmm name##_slow(y0_xmm d, y0_xmm b) { y0_xmm x; for (int i = 0; i < 2; i++) x.q[i] = sfn(d.q[i], b.q[i]); return x; } \
+    Y0I y0_xmm name(y0_xmm d, y0_xmm b) { \
+        float64x2_t r = vop(y0_vg(d), y0_vg(b)); \
+        uint64x2_t ok = vceqq_f64(r, r); \
+        if (__builtin_expect((vgetq_lane_u64(ok, 0) & vgetq_lane_u64(ok, 1)) == 0, 0)) return name##_slow(d, b); \
+        return y0_xq(vreinterpretq_u64_f64(r)); }
+Y0_VOPPS(y0_addps, vaddq_f32, y0_add32)
+Y0_VOPPS(y0_subps, vsubq_f32, y0_sub32)
+Y0_VOPPS(y0_mulps, vmulq_f32, y0_mul32)
+Y0_VOPPS(y0_divps, vdivq_f32, y0_div32)
+Y0_VOPPD(y0_addpd, vaddq_f64, y0_add64)
+Y0_VOPPD(y0_subpd, vsubq_f64, y0_sub64)
+Y0_VOPPD(y0_mulpd, vmulq_f64, y0_mul64)
+Y0_VOPPD(y0_divpd, vdivq_f64, y0_div64)
+Y0I y0_xmm y0_minps(y0_xmm a, y0_xmm b) { return y0_xd(vbslq_u32(vcltq_f32(y0_vf(a), y0_vf(b)), y0_vd(a), y0_vd(b))); }
+Y0I y0_xmm y0_maxps(y0_xmm a, y0_xmm b) { return y0_xd(vbslq_u32(vcgtq_f32(y0_vf(a), y0_vf(b)), y0_vd(a), y0_vd(b))); }
+Y0I y0_xmm y0_minpd(y0_xmm a, y0_xmm b) { return y0_xq(vbslq_u64(vcltq_f64(y0_vg(a), y0_vg(b)), y0_vq(a), y0_vq(b))); }
+Y0I y0_xmm y0_maxpd(y0_xmm a, y0_xmm b) { return y0_xq(vbslq_u64(vcgtq_f64(y0_vg(a), y0_vg(b)), y0_vq(a), y0_vq(b))); }
+Y0I y0_xmm y0_cmpps(y0_xmm x, y0_xmm y, int pred) {
+    float32x4_t a = y0_vf(x), b = y0_vf(y);
+    uint32x4_t ord = vandq_u32(vceqq_f32(a, a), vceqq_f32(b, b)), r;
+    switch (pred & 7) {
+    case 0: r = vceqq_f32(a, b); break;
+    case 1: r = vcltq_f32(a, b); break;
+    case 2: r = vcleq_f32(a, b); break;
+    case 3: r = vmvnq_u32(ord); break;
+    case 4: r = vmvnq_u32(vceqq_f32(a, b)); break;
+    case 5: r = vmvnq_u32(vcltq_f32(a, b)); break;
+    case 6: r = vmvnq_u32(vcleq_f32(a, b)); break;
+    default: r = ord; break;
+    }
+    return y0_xd(r);
+}
+Y0I y0_xmm y0_cmppd(y0_xmm x, y0_xmm y, int pred) {
+    float64x2_t a = y0_vg(x), b = y0_vg(y);
+    uint64x2_t ord = vandq_u64(vceqq_f64(a, a), vceqq_f64(b, b)), r;
+    switch (pred & 7) {
+    case 0: r = vceqq_f64(a, b); break;
+    case 1: r = vcltq_f64(a, b); break;
+    case 2: r = vcleq_f64(a, b); break;
+    case 3: r = veorq_u64(ord, vdupq_n_u64(~0ull)); break;
+    case 4: r = veorq_u64(vceqq_f64(a, b), vdupq_n_u64(~0ull)); break;
+    case 5: r = veorq_u64(vcltq_f64(a, b), vdupq_n_u64(~0ull)); break;
+    case 6: r = veorq_u64(vcleq_f64(a, b), vdupq_n_u64(~0ull)); break;
+    default: r = ord; break;
+    }
+    return y0_xq(r);
+}
+
 #endif

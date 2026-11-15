@@ -54,6 +54,7 @@ class Unsupported(Exception):
 
 class Lifter:
     def __init__(self, img):
+        self.dead_flags = False
         self.img = img
         self.md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
         self.md.detail = True
@@ -149,6 +150,8 @@ class Lifter:
         return XMM[reg]
 
     def flags_logic(self, res, sz):
+        if self.dead_flags:
+            return ""
         return (f"c->rflags=(c->rflags&~(Y0_CF|Y0_OF|Y0_ZF|Y0_SF|Y0_PF|Y0_AF));"
                 f"{{uint64_t _y0f_r=({res})&{MASK[sz]};"
                 f"if(!_y0f_r)c->rflags|=Y0_ZF;"
@@ -156,6 +159,8 @@ class Lifter:
                 f"if(y0_pf(_y0f_r))c->rflags|=Y0_PF;}}c->fundef=Y0_AF;")
 
     def flags_add(self, a, b, sz, carry=None):
+        if self.dead_flags:
+            return ""
         c0 = "0" if carry is None else carry
         return (f"{{uint64_t _y0f_a=({a})&{MASK[sz]},_y0f_b=({b})&{MASK[sz]},_y0f_c={c0};"
                 f"__uint128_t _y0f_w=(__uint128_t)_y0f_a+_y0f_b+_y0f_c;uint64_t _y0f_r=(uint64_t)_y0f_w&{MASK[sz]};"
@@ -167,6 +172,8 @@ class Lifter:
                 f"if(y0_pf(_y0f_r))c->rflags|=Y0_PF;}}c->fundef=0;")
 
     def flags_sub(self, a, b, sz, borrow=None, cmp_only=False):
+        if self.dead_flags:
+            return ""
         c0 = "0" if borrow is None else borrow
         return (f"{{uint64_t _y0f_a=({a})&{MASK[sz]},_y0f_b=({b})&{MASK[sz]},_y0f_c={c0};"
                 f"__uint128_t _y0f_w=(__uint128_t)_y0f_a-_y0f_b-_y0f_c;uint64_t _y0f_r=(uint64_t)_y0f_w&{MASK[sz]};"
@@ -637,13 +644,9 @@ class Lifter:
             "minpd": ("g", 2, "y0_min64"), "maxpd": ("g", 2, "y0_max64"),
         }
         if m in packed:
-            lane, n, fn = packed[m]
-            u = "d" if lane == "f" else "q"
             s = ld_xmm_or_mem(ops[1])
-            emit(f"{{y0_xmm _b={s},_d=c->xmm[{XMM[ops[0].reg]}];")
-            for i in range(n):
-                emit(f"c->xmm[{XMM[ops[0].reg]}].{u}[{i}]={fn}(_d.{u}[{i}],_b.{u}[{i}]);")
-            emit("}")
+            di = XMM[ops[0].reg]
+            emit(f"c->xmm[{di}]=y0_{m}(c->xmm[{di}],{s});")
             return out
         scalar = {
             "addss": ("d", "y0_add32", 32), "subss": ("d", "y0_sub32", 32),
@@ -845,6 +848,10 @@ class Lifter:
             s = ld_xmm_or_mem(ops[1])
             if immform:
                 pred = ops[2].imm & 7
+            if suff in ("ps", "pd"):
+                di = XMM[ops[0].reg]
+                emit(f"c->xmm[{di}]=y0_cmp{suff}(c->xmm[{di}],{s},{pred});")
+                return out
             emit(f"{{y0_xmm _b={s},_a=c->xmm[{XMM[ops[0].reg]}];")
             for i in range(n):
                 emit(f"c->xmm[{XMM[ops[0].reg]}].{u}[{i}]={cmp}(_a.{u}[{i}],_b.{u}[{i}],{pred})?{allone}:0;")
