@@ -37,7 +37,17 @@ static MSG queue[QMAX];
 static int qhead, qtail;
 static pthread_mutex_t qlk = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t keystate[256];
-static int32_t raw_dx, raw_dy;
+static int raw_mouse, raw_kbd;
+typedef struct { uint16_t flags, data; int32_t dx, dy; } raw_ev;
+static raw_ev raw_q[256];
+static uint32_t raw_seq;
+static void post(uint64_t h, uint32_t msg, uint64_t wp, uint64_t lp);
+static void raw_post(uint64_t h, uint16_t flags, uint16_t data, int32_t dx, int32_t dy) {
+    if (!raw_mouse) return;
+    uint32_t i = raw_seq++;
+    raw_q[i & 255] = (raw_ev){ flags, data, dx, dy };
+    post(h, 0xff, 0, 0x7000000ull + i);
+}
 static int quit_posted;
 static y0_ctx* pump_ctx;
 
@@ -252,27 +262,27 @@ static void translate(NSEvent* e) {
         break;
     }
     case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged:
-        raw_dx += (int32_t)[e deltaX];
-        raw_dy += (int32_t)[e deltaY];
+        if ((int32_t)[e deltaX] || (int32_t)[e deltaY]) raw_post(h, 0, 0, (int32_t)[e deltaX], (int32_t)[e deltaY]);
         if ((int32_t)[e deltaX]) y0_di_mouse(0, (int32_t)[e deltaX]);
         if ((int32_t)[e deltaY]) y0_di_mouse(4, (int32_t)[e deltaY]);
         post(h, WM_MOUSEMOVE, 0, mouse_lparam(w, e));
         break;
-    case NSEventTypeLeftMouseDown: keystate[1] = 1; y0_di_mouse(12, 0x80); post(h, WM_LBUTTONDOWN, 1, mouse_lparam(w, e)); break;
-    case NSEventTypeLeftMouseUp: keystate[1] = 0; y0_di_mouse(12, 0); post(h, WM_LBUTTONUP, 0, mouse_lparam(w, e)); break;
-    case NSEventTypeRightMouseDown: keystate[2] = 1; y0_di_mouse(13, 0x80); post(h, WM_RBUTTONDOWN, 2, mouse_lparam(w, e)); break;
-    case NSEventTypeRightMouseUp: keystate[2] = 0; y0_di_mouse(13, 0); post(h, WM_RBUTTONUP, 0, mouse_lparam(w, e)); break;
-    case NSEventTypeOtherMouseDown: keystate[4] = 1; y0_di_mouse(14, 0x80); post(h, WM_MBUTTONDOWN, 0x10, mouse_lparam(w, e)); break;
-    case NSEventTypeOtherMouseUp: keystate[4] = 0; y0_di_mouse(14, 0); post(h, WM_MBUTTONUP, 0, mouse_lparam(w, e)); break;
-    case NSEventTypeScrollWheel: y0_di_mouse(8, (int32_t)([e scrollingDeltaY] * 40)); post(h, WM_MOUSEWHEEL, (uint64_t)(uint16_t)(int16_t)([e scrollingDeltaY] * 40) << 16, mouse_lparam(w, e)); break;
+    case NSEventTypeLeftMouseDown: raw_post(h, 0x1, 0, 0, 0); keystate[1] = 1; y0_di_mouse(12, 0x80); post(h, WM_LBUTTONDOWN, 1, mouse_lparam(w, e)); break;
+    case NSEventTypeLeftMouseUp: raw_post(h, 0x2, 0, 0, 0); keystate[1] = 0; y0_di_mouse(12, 0); post(h, WM_LBUTTONUP, 0, mouse_lparam(w, e)); break;
+    case NSEventTypeRightMouseDown: raw_post(h, 0x4, 0, 0, 0); keystate[2] = 1; y0_di_mouse(13, 0x80); post(h, WM_RBUTTONDOWN, 2, mouse_lparam(w, e)); break;
+    case NSEventTypeRightMouseUp: raw_post(h, 0x8, 0, 0, 0); keystate[2] = 0; y0_di_mouse(13, 0); post(h, WM_RBUTTONUP, 0, mouse_lparam(w, e)); break;
+    case NSEventTypeOtherMouseDown: raw_post(h, 0x10, 0, 0, 0); keystate[4] = 1; y0_di_mouse(14, 0x80); post(h, WM_MBUTTONDOWN, 0x10, mouse_lparam(w, e)); break;
+    case NSEventTypeOtherMouseUp: raw_post(h, 0x20, 0, 0, 0); keystate[4] = 0; y0_di_mouse(14, 0); post(h, WM_MBUTTONUP, 0, mouse_lparam(w, e)); break;
+    case NSEventTypeScrollWheel: raw_post(h, 0x400, (uint16_t)(int16_t)([e scrollingDeltaY] * 40), 0, 0); y0_di_mouse(8, (int32_t)([e scrollingDeltaY] * 40)); post(h, WM_MOUSEWHEEL, (uint64_t)(uint16_t)(int16_t)([e scrollingDeltaY] * 40) << 16, mouse_lparam(w, e)); break;
     default: break;
     }
 }
 
 static void autokeys(void) {
     static int n = -1;
-    static double at[64];
+    static double at[64], hold[64];
     static uint8_t vk[64], phase[64];
+    static int32_t mdx[64], mdy[64];
     static double t0;
     if (n < 0) {
         n = 0;
@@ -281,24 +291,59 @@ static void autokeys(void) {
         clock_gettime(CLOCK_MONOTONIC, &ts);
         t0 = ts.tv_sec + ts.tv_nsec / 1e9;
         while (e && *e && n < 64) {
-            double t;
+            double t, h = 0.15;
             unsigned v;
-            if (sscanf(e, "%lf:%x", &t, &v) != 2) break;
-            at[n] = t;
-            vk[n++] = (uint8_t)v;
+            int d;
+            char axis;
+            if (sscanf(e, "%lf:m%c:%d", &t, &axis, &d) == 3) { at[n] = t; vk[n] = 0; mdx[n] = axis == 'x' ? d : 0; mdy[n] = axis == 'y' ? d : 0; n++; }
+            else if (sscanf(e, "%lf:%x:%lf", &t, &v, &h) >= 2) { at[n] = t; hold[n] = h; vk[n++] = (uint8_t)v; }
+            else break;
             e = strchr(e, ',');
             if (e) e++;
         }
     }
-    if (!n) return;
     wnd* w = front_window();
     if (!w) return;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     double now = ts.tv_sec + ts.tv_nsec / 1e9 - t0;
+    static const char* keyfile;
+    static long keyofs;
+    static double nextpoll;
+    if (!keyfile) keyfile = getenv("Y0_KEYFILE") ? getenv("Y0_KEYFILE") : "";
+    if (*keyfile && now >= nextpoll) {
+        nextpoll = now + 0.1;
+        FILE* f = fopen(keyfile, "r");
+        if (f) {
+            char line[64];
+            fseek(f, keyofs, SEEK_SET);
+            while (fgets(line, sizeof line, f) && strchr(line, '\n')) {
+                keyofs = ftell(f);
+                if (n == 64) { int k = 0; for (int i = 0; i < n; i++) if (phase[i] < (vk[i] ? 2 : 1)) { at[k] = at[i]; hold[k] = hold[i]; vk[k] = vk[i]; phase[k] = phase[i]; mdx[k] = mdx[i]; mdy[k] = mdy[i]; k++; } n = k; }
+                if (n == 64) break;
+                double h = 0.15;
+                unsigned v;
+                int d;
+                char axis;
+                if (sscanf(line, "m%c %d", &axis, &d) == 2) { at[n] = now; vk[n] = 0; phase[n] = 0; mdx[n] = axis == 'x' ? d : 0; mdy[n] = axis == 'y' ? d : 0; n++; }
+                else if (sscanf(line, "%x %lf", &v, &h) >= 1 && v) { at[n] = now; hold[n] = h; vk[n] = (uint8_t)v; phase[n] = 0; n++; }
+            }
+            fclose(f);
+        }
+    }
+    if (!n) return;
     for (int i = 0; i < n; i++) {
+        if (!vk[i]) {
+            if (phase[i] || now < at[i]) continue;
+            phase[i] = 2;
+            raw_post(w->id, 0, 0, mdx[i], mdy[i]);
+            if (mdx[i]) y0_di_mouse(0, mdx[i]);
+            if (mdy[i]) y0_di_mouse(4, mdy[i]);
+            fprintf(stderr, "[y0 autokeys] t=%.1f mouse %d,%d\n", now, mdx[i], mdy[i]);
+            continue;
+        }
         int down = phase[i] == 0 && now >= at[i];
-        int up = phase[i] == 1 && now >= at[i] + 0.15;
+        int up = phase[i] == 1 && now >= at[i] + hold[i];
         if (!down && !up) continue;
         phase[i]++;
         uint16_t sc = vk_scan(vk[i]);
@@ -627,21 +672,39 @@ static void h_ShowCursor(y0_ctx* c) {
 static void h_ClipCursor(y0_ctx* c) { RET(c, 1); }
 static void h_LoadCursorW(y0_ctx* c) { RET(c, 0x30001); }
 static void h_LoadIconW(y0_ctx* c) { RET(c, 0x30002); }
-static void h_RegisterRawInputDevices(y0_ctx* c) { RET(c, 1); }
+static void h_RegisterRawInputDevices(y0_ctx* c) {
+    const uint8_t* d = (const uint8_t*)c->rcx;
+    for (uint32_t i = 0; d && i < (uint32_t)c->rdx; i++, d += 16) {
+        uint16_t page = *(const uint16_t*)d, usage = *(const uint16_t*)(d + 2);
+        uint32_t flags = *(const uint32_t*)(d + 4);
+        int on = !(flags & 1);
+        if (page == 1 && usage == 2) raw_mouse = on;
+        if (page == 1 && usage == 6) raw_kbd = on;
+        fprintf(stderr, "[y0 input] raw input page %u usage %u flags %x\n", page, usage, flags);
+    }
+    RET(c, 1);
+}
 static void h_GetRawInputData(y0_ctx* c) {
     uint32_t cmd = (uint32_t)c->rdx;
     uint32_t* size = (uint32_t*)c->r9;
     if (cmd != 0x10000003) { RET(c, (uint32_t)-1); return; }
     if (!c->r8) { *size = 48; RET(c, 0); return; }
+    if (*size < 48) { *size = 48; RET(c, (uint32_t)-1); return; }
     uint8_t* r = (uint8_t*)c->r8;
     memset(r, 0, 48);
     uint32_t type = 0, sz = 48;
     memcpy(r, &type, 4);
     memcpy(r + 4, &sz, 4);
-    int32_t dx = raw_dx, dy = raw_dy;
-    raw_dx = raw_dy = 0;
-    memcpy(r + 24 + 12, &dx, 4);
-    memcpy(r + 24 + 16, &dy, 4);
+    uint64_t dev = 0x10001;
+    memcpy(r + 8, &dev, 8);
+    uint32_t i = (uint32_t)(c->rcx - 0x7000000ull);
+    if (c->rcx >= 0x7000000ull && raw_seq - i <= 256) {
+        raw_ev* e = &raw_q[i & 255];
+        memcpy(r + 28, &e->flags, 2);
+        memcpy(r + 30, &e->data, 2);
+        memcpy(r + 36, &e->dx, 4);
+        memcpy(r + 40, &e->dy, 4);
+    }
     RET(c, 48);
 }
 

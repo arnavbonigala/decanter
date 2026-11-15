@@ -399,6 +399,7 @@ static void di_CreateDevice(y0_ctx* c) {
     if (g && (g[0] == 0x6f1d2b60 || g[0] == 0x6f1d2b61) && !memcmp(g + 1, sys_tail, 12)) {
         di_dev* d = &di_devs[g[0] == 0x6f1d2b61];
         d->mouse = g[0] == 0x6f1d2b60;
+        fprintf(stderr, "[y0 input] DirectInput %s created\n", d->mouse ? "mouse" : "keyboard");
         com_out(c->r8, com_new(&cls_didev, d));
         RET(c, HR_OK);
         return;
