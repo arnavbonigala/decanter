@@ -82,6 +82,8 @@ typedef struct res {
     void* fbuf;
     int fbuf_ok, fmap_mode;
     uint64_t front_wseq;
+    int nocw;
+    signed char wc;
     id<MTLBuffer> rb_buf;
     id<MTLCommandBuffer> rb_cmd;
     uint32_t rb_sub, rb_valid;
@@ -282,7 +284,8 @@ static void pool_put(pool_bucket* b, id<MTLBuffer> buf) {
     b->q[b->head] = (pool_ent){ frame_no + 1, (__bridge_retained void*)buf };
     b->head = (b->head + 1) % b->cap;
 }
-static void end_enc_raw(void) { if (enc) { [enc endEncoding]; enc = nil; } }
+static void pass_close(void);
+static void end_enc_raw(void) { if (enc) { pass_close(); [enc endEncoding]; enc = nil; } }
 typedef struct { id<MTLTexture> t; int depth; float rgba[4], d; uint8_t s; uint32_t flags; } pclear;
 static pclear pend[32];
 static int npend;
@@ -407,8 +410,10 @@ static void grave_push(void (*fn)(void*), void* host) {
 }
 static void destroy_res_now(void* h);
 static void destroy_res(void* h) { if (cs_on) grave_push(destroy_res_now, h); else destroy_res_now(h); }
+static void enc_forget(struct res* r);
 static void destroy_res_now(void* h) {
     res* r = h;
+    enc_forget(r);
     free(r->staging);
     free(r->blob);
     r->tex = nil; r->view_tex = nil; r->buf = nil; r->fn = nil; r->samp = nil; r->rb_buf = nil; r->rb_cmd = nil;
@@ -836,6 +841,7 @@ static struct {
     int32_t scissor[4];
     id<MTLTexture> enc_rt[8];
     id<MTLTexture> enc_ds;
+    id<MTLTexture> enc_bound[8];
     int dirty_targets;
     uint64_t gs, hs;
     uint32_t ok, sy_cb[2], sy_srv[2], sy_samp[2], sy_vb;
@@ -862,7 +868,31 @@ static struct ec_state {
     MTLScissorRect sc;
 } ec;
 static unsigned long long n_pass, n_clear, prof_draws;
-static int prof_frame;
+static res* enc_rv[8];
+static int enc_skipc;
+static int prof_frame, prof_cw, prof_ps, prof_skipc, pass_cw, pass_draws, force_reopen;
+static int getenv_cached_nocw(void) {
+    static int v = -1;
+    if (v < 0) v = getenv("Y0_NO_SKIPC") != NULL;
+    return v;
+}
+static void enc_forget(res* r) { for (int i = 0; i < 8; i++) if (enc_rv[i] == r) enc_rv[i] = NULL; }
+static void pass_close(void) {
+    for (int i = 0; i < 8; i++) {
+        if (enc_rv[i] && pass_draws) enc_rv[i]->nocw = !pass_cw;
+        enc_rv[i] = NULL;
+    }
+    pass_cw = pass_draws = 0;
+}
+static int draw_writes_color(void) {
+    if (!st.ps) return 0;
+    if (!st.ps->wc) st.ps->wc = !st.ps->msl || strstr(st.ps->msl, "[[color(") ? 2 : 1;
+    if (st.ps->wc == 1) return 0;
+    const uint32_t* b = st.blend ? st.blend->desc : NULL;
+    if (!b) return 1;
+    for (int i = 0; i < 8; i++) if (st.rtv[i] && (uint8_t)b[2 + 8 * (b[1] ? i : 0) + 7]) return 1;
+    return 0;
+}
 static char prof_label[96];
 static int ds_used(void) {
     if (!st.depth) return 1;
@@ -877,12 +907,13 @@ static id<MTLTexture> want_ds(void) {
 }
 static void open_pass(void) {
     if (enc && !st.dirty_targets) return;
-    if (enc) {
+    if (enc && !force_reopen) {
         id<MTLTexture> wd = want_ds();
         int same = wd == st.enc_ds || (!wd && st.enc_ds == (st.dsv ? st.dsv->view_tex : nil));
-        for (int i = 0; i < 8 && same; i++) same = (st.rtv[i] ? st.rtv[i]->view_tex : nil) == st.enc_rt[i];
+        for (int i = 0; i < 8 && same; i++) same = (st.rtv[i] ? st.rtv[i]->view_tex : nil) == st.enc_bound[i];
         if (same) { st.dirty_targets = 0; return; }
     }
+    force_reopen = 0;
     end_enc_raw();
     n_pass++;
     if (npend) {
@@ -904,15 +935,27 @@ static void open_pass(void) {
     if (prof_frame && cmd) {
         [cmd commit];
         [cmd waitUntilCompleted];
-        fprintf(stderr, "[y0 pass] %.3f ms %s draws %llu\n", (cmd.GPUEndTime - cmd.GPUStartTime) * 1000, prof_label, draw_count - prof_draws);
+        fprintf(stderr, "[y0 pass] %.3f ms %s draws %llu cw%d ps%d skipc%d\n", (cmd.GPUEndTime - cmd.GPUStartTime) * 1000, prof_label, draw_count - prof_draws, prof_cw, prof_ps, prof_skipc);
         cmd = nil;
     }
     prof_draws = draw_count;
+    prof_cw = prof_ps = 0;
     begin_cmd();
     MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    int any = 0;
+    int any = 0, skipc = want_ds() != nil && !getenv_cached_nocw();
+    for (int i = 0; i < 8 && skipc; i++) {
+        id<MTLTexture> t = st.rtv[i] ? st.rtv[i]->view_tex : nil;
+        if (!t) continue;
+        if (!st.rtv[i]->nocw) skipc = 0;
+        for (int k = 0; k < npend && skipc; k++) if (pend[k].t == t && !pend[k].depth) skipc = 0;
+    }
+    enc_skipc = skipc;
+    prof_skipc = skipc;
     for (int i = 0; i < 8; i++) {
         id<MTLTexture> t = st.rtv[i] ? st.rtv[i]->view_tex : nil;
+        st.enc_bound[i] = t;
+        enc_rv[i] = t ? st.rtv[i] : NULL;
+        if (skipc) t = nil;
         st.enc_rt[i] = t;
         if (!t) continue;
         any = 1;
@@ -953,8 +996,9 @@ static void open_pass(void) {
     if (prof_frame) {
         begin_cmd();
         id<MTLTexture> t0 = st.enc_rt[0] ? st.enc_rt[0] : st.enc_ds;
-        snprintf(prof_label, sizeof prof_label, "%lux%lu fmt%lu rts%d ds%d", (unsigned long)t0.width, (unsigned long)t0.height, (unsigned long)t0.pixelFormat,
-                 st.enc_rt[1] ? 2 : st.enc_rt[0] ? 1 : 0, st.enc_ds != nil);
+        snprintf(prof_label, sizeof prof_label, "%lux%lu fmt%lu rts%d ds%d rt%05lx ds%05lx ld%d%d", (unsigned long)t0.width, (unsigned long)t0.height, (unsigned long)t0.pixelFormat,
+                 st.enc_rt[1] ? 2 : st.enc_rt[0] ? 1 : 0, st.enc_ds != nil, ((unsigned long)(__bridge void*)st.enc_rt[0] >> 4) & 0xfffff, ((unsigned long)(__bridge void*)st.enc_ds >> 4) & 0xfffff,
+                 (int)rp.colorAttachments[0].loadAction, (int)rp.depthAttachment.loadAction);
     }
     enc = [cmd renderCommandEncoderWithDescriptor:rp];
     ec.enc = NULL;
@@ -1229,6 +1273,23 @@ static int prepare_draw(void) {
         ec.bc[0] = -1;
         st_resync();
     }
+    if (enc_skipc && draw_writes_color()) {
+        pass_cw = 1;
+        force_reopen = 1;
+        st.dirty_targets = 1;
+        open_pass();
+        e = enc;
+        if (!e) { skip_noenc++; return 0; }
+        if (ec.enc != (__bridge const void*)e) {
+            memset(&ec, 0, sizeof ec);
+            ec.enc = (__bridge const void*)e;
+            ec.cull = ec.wind = ec.fill = ec.clip = ec.sref = ~0u;
+            ec.bc[0] = -1;
+            st_resync();
+        }
+    }
+    pass_draws++;
+    if (!enc_skipc && !pass_cw) pass_cw = draw_writes_color();
     int rt_changed = st.enc_ds != sn_ds;
     for (int i = 0; i < 8 && !rt_changed; i++) rt_changed = st.enc_rt[i] != sn_rt[i];
     if (rt_changed) {
@@ -1240,6 +1301,7 @@ static int prepare_draw(void) {
     __unsafe_unretained id<MTLRenderPipelineState> p = cur_pso;
     if (!p) { skip_pso++; return 0; }
     if (st.gs || st.hs) { skip_stage++; return 0; }
+    if (prof_frame) { prof_cw |= draw_writes_color(); prof_ps |= st.ps != NULL; }
     if (drawlog) {
         const uint32_t* rs0 = st.raster ? st.raster->desc : NULL;
         id<MTLTexture> t = st.enc_rt[0] ? st.enc_rt[0] : st.enc_ds;
@@ -1549,7 +1611,7 @@ M(ctx_RSSetViewports) { if ((uint32_t)c->rdx && c->r8) { memcpy(st.viewport, (vo
 M(ctx_RSSetScissorRects) { if ((uint32_t)c->rdx && c->r8) { memcpy(st.scissor, (void*)c->r8, 16); st.ok &= ~OK_ENC; } }
 M(ctx_GSSetShader) { st.gs = c->rdx; }
 M(ctx_HSSetShader) { st.hs = c->rdx; }
-M(ctx_ClearState) { for (int i = 0; i < 8; i++) st.enc_rt[i] = nil; st.enc_ds = nil; memset((void*)&st, 0, sizeof st); st.dirty_targets = 1; }
+M(ctx_ClearState) { for (int i = 0; i < 8; i++) st.enc_rt[i] = st.enc_bound[i] = nil; st.enc_ds = nil; memset((void*)&st, 0, sizeof st); st.dirty_targets = 1; }
 
 M(ctx_ClearRenderTargetView) {
     res* v = R((com_obj*)c->rdx);
@@ -2208,6 +2270,7 @@ M(ctx_ExecuteCommandList) {
         d->fn(&r);
     }
     if (restore) { st = saved; st.dirty_targets = 1; st_resync(); }
+    if (enc_skipc) { st.dirty_targets = 1; force_reopen = 1; }
     else ctx_ClearState(c);
 }
 M(dev_CreateDeferredContext) {
