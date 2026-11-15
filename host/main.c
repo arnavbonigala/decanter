@@ -1,4 +1,5 @@
 #include <pthread.h>
+#include <stdatomic.h>
 #include "host.h"
 #include <string.h>
 #include <sys/mman.h>
@@ -66,22 +67,32 @@ static const y0_func* find_entry(uint64_t va) {
 typedef struct { uint64_t va; void (*fn)(y0_ctx*); void (*hfn)(y0_ctx*); } ic_ent;
 y0_hostfn y0_thunk_fn(uint64_t va);
 void y0_dispatch_ic(y0_ctx* c, uint64_t va, const void** slot) {
-    static ic_ent* tab[1 << 16];
+    static ic_ent* _Atomic tab[1 << 16];
     static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
     uint32_t h = (uint32_t)((va * 0x9E3779B97F4A7C15ull) >> 48);
-    pthread_mutex_lock(&lk);
     ic_ent* e = NULL;
     for (uint32_t j = h, n = 0; n < (1u << 16); j = (j + 1) & 0xffff, n++) {
-        if (!tab[j]) {
+        ic_ent* t = atomic_load_explicit(&tab[j], memory_order_acquire);
+        if (!t) {
             const y0_func* f = find_entry(va);
-            y0_hostfn t = f ? NULL : y0_thunk_fn(va);
-            if (f || t) { e = malloc(sizeof *e); *e = (ic_ent){ va, f ? f->fn : NULL, t }; tab[j] = e; }
+            y0_hostfn tf = f ? NULL : y0_thunk_fn(va);
+            if (!f && !tf) break;
+            pthread_mutex_lock(&lk);
+            for (;; j = (j + 1) & 0xffff) {
+                ic_ent* u = atomic_load_explicit(&tab[j], memory_order_relaxed);
+                if (u && u->va == va) { e = u; break; }
+                if (!u) { e = malloc(sizeof *e); *e = (ic_ent){ va, f ? f->fn : NULL, tf }; atomic_store_explicit(&tab[j], e, memory_order_release); break; }
+            }
+            pthread_mutex_unlock(&lk);
             break;
         }
-        if (tab[j]->va == va) { e = tab[j]; break; }
+        if (t->va == va) { e = t; break; }
     }
-    pthread_mutex_unlock(&lk);
-    if (e) __atomic_store_n(slot, (const void*)e, __ATOMIC_RELEASE);
+    if (e) {
+        __atomic_store_n(slot, (const void*)e, __ATOMIC_RELEASE);
+        if (e->fn) e->fn(c); else { e->hfn(c); c->rsp += 8; }
+        return;
+    }
     y0_dispatch(c, va);
 }
 static void (*find_func(uint64_t va))(y0_ctx*) {

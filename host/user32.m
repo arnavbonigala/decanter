@@ -680,7 +680,8 @@ static void h_RegisterRawInputDevices(y0_ctx* c) {
         int on = !(flags & 1);
         if (page == 1 && usage == 2) raw_mouse = on;
         if (page == 1 && usage == 6) raw_kbd = on;
-        fprintf(stderr, "[y0 input] raw input page %u usage %u flags %x\n", page, usage, flags);
+        static int logged;
+        if (!logged++) fprintf(stderr, "[y0 input] raw input page %u usage %u flags %x\n", page, usage, flags);
     }
     RET(c, 1);
 }

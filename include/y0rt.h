@@ -29,7 +29,7 @@
 
 typedef struct { uint64_t va; void (*fn)(y0_ctx *); void (*hfn)(y0_ctx *); } y0_ic_ent;
 void y0_dispatch_ic(y0_ctx *c, uint64_t va, const y0_ic_ent **slot);
-#define Y0_DISPATCH(c, va) do { static const y0_ic_ent *_ic; uint64_t _iva = (va); \
+#define Y0_DISPATCH(c, tgt_) do { static const y0_ic_ent *_ic; uint64_t _iva = (tgt_); \
     const y0_ic_ent *_ie = __atomic_load_n(&_ic, __ATOMIC_ACQUIRE); \
     if (_ie && _ie->va == _iva) { if (_ie->fn) _ie->fn(c); else { _ie->hfn(c); (c)->rsp += 8; } } \
     else y0_dispatch_ic((c), _iva, &_ic); } while (0)
