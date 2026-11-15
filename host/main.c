@@ -39,15 +39,29 @@ const y0_export* y0_exports(size_t* n) {
     return all;
 }
 
+static uint32_t* page_idx;
+static uint32_t npages;
+static void build_page_idx(void) {
+    uint32_t last = y0_nfuncs ? y0_funcs[y0_nfuncs - 1].rva : 0;
+    npages = (last >> 12) + 2;
+    page_idx = malloc(sizeof *page_idx * (npages + 1));
+    size_t k = 0;
+    for (uint32_t p = 0; p <= npages; p++) {
+        while (k < y0_nfuncs && y0_funcs[k].rva < (p << 12)) k++;
+        page_idx[p] = (uint32_t)k;
+    }
+}
 static void (*find_func(uint64_t va))(y0_ctx*) {
     if (!y0_nfuncs || va < y0_main.image_base) return NULL;
-    uint32_t rva = (uint32_t)(va - y0_main.image_base);
-    size_t lo = 0, hi = y0_nfuncs;
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (y0_funcs[mid].rva < rva) lo = mid + 1; else hi = mid;
-    }
-    return lo < y0_nfuncs && y0_funcs[lo].rva == rva ? y0_funcs[lo].fn : NULL;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, build_page_idx);
+    uint64_t r64 = va - y0_main.image_base;
+    if (r64 >> 32) return NULL;
+    uint32_t rva = (uint32_t)r64, p = rva >> 12;
+    if (p >= npages) return NULL;
+    for (uint32_t k = page_idx[p], e = page_idx[p + 1]; k < e; k++)
+        if (y0_funcs[k].rva == rva) return y0_funcs[k].fn;
+    return NULL;
 }
 
 #ifndef Y0_HAVE_DISPATCH

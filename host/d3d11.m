@@ -1806,9 +1806,10 @@ M(ctx_ExecuteCommandList) {
     ctx_ClearState(c);
     uint64_t stk[16];
     n_exec++;
+    static __thread y0_ctx r;
+    r.gs_base = c->gs_base;
     for (dcmd* d = l ? l->head : NULL; d; d = d->next) {
         n_replayed++;
-        y0_ctx r = { 0 };
         r.rcx = c->rcx;
         r.rdx = d->a[1];
         r.r8 = d->a[2];
@@ -1817,7 +1818,6 @@ M(ctx_ExecuteCommandList) {
         for (int i = 4; i < 12; i++) stk[1 + i] = d->a[i];
         r.rsp = (uint64_t)stk;
         memcpy(r.xmm, d->x, sizeof d->x);
-        r.gs_base = c->gs_base;
         d->fn(&r);
     }
     if (restore) { st = saved; st.dirty_targets = 1; }
