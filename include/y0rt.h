@@ -24,6 +24,9 @@
 #define Y0_ST(T, a, v) do { T v_ = (v); memcpy((void *)(uint64_t)(a), &v_, sizeof(T)); } while (0)
 #endif
 
+#define Y0_LDP(T, a) ({ T v_; memcpy(&v_, (void *)(uint64_t)(a), sizeof(T)); v_; })
+#define Y0_STP(T, a, v) do { T v_ = (v); memcpy((void *)(uint64_t)(a), &v_, sizeof(T)); } while (0)
+
 #define LD8(a) Y0_LD(uint8_t, a)
 #define LD16(a) Y0_LD(uint16_t, a)
 #define LD32(a) Y0_LD(uint32_t, a)

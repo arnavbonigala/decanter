@@ -17,11 +17,44 @@ REP_STR = {"movsb": 1, "movsw": 2, "movsd": 4, "movsq": 8, "stosb": 1, "stosw": 
            "scasd": 4, "scasq": 8}
 
 
+
+GREGS = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "rflags", "fundef")
+SYNC_CALL = re.compile(r"\b(f_[0-9a-f]+|y0_dispatch|y0_trap|y0_cpuid|y0_rdtsc|y0_set_mxcsr)\(c[,)][^;]*;")
+STACK_ACC = re.compile(r"Y0_(LD|ST)\((\w+),(\(?)c->rsp\b")
+ASSIGN = r"\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|\+\+|--)"
+
+
+def promote_regs(body):
+    lines = body.split("\n")
+    head, inner, tail = lines[0], "\n".join(lines[1:-1]), lines[-1]
+    if not head.endswith("{") or tail != "}":
+        return body
+    t = re.sub(r"c->(rax|rcx|rdx|rbx|rsp|rbp|rsi|rdi|r8|r9|r10|r11|r12|r13|r14|r15|rflags|fundef)\b", r"_g_\1", inner)
+    probe = SYNC_CALL.sub("", t)
+    probe = re.sub(r"Y0_RETCHECK\(c,", "", probe)
+    if re.search(r"(?<![\w>.])c(?![\w])(?!->)", probe):
+        return body
+    used = [g for g in GREGS if re.search(rf"\b_g_{g}\b", t)]
+    usedx = sorted(set(int(n) for n in re.findall(r"\b_x_(\d+)\b", t)))
+    mod = [g for g in used if re.search(rf"(?:\b_g_{g}{ASSIGN}|(?:\+\+|--)_g_{g}\b)", t)]
+    modx = [n for n in usedx if re.search(rf"\b_x_{n}(?:\.\w+\[[^\]]*\])?{ASSIGN}", t)]
+    if not used and not usedx:
+        return body
+    spill = "".join(f"c->{g}=_g_{g};" for g in mod) + "".join(f"c->xmm[{n}]=_x_{n};" for n in modx)
+    reload = "".join(f"_g_{g}=c->{g};" for g in used) + "".join(f"_x_{n}=c->xmm[{n}];" for n in usedx)
+    t = re.sub(r"\breturn;", "{" + spill + "return;}", t)
+    t = SYNC_CALL.sub(lambda m: "{" + spill + m.group(0) + reload + "}", t)
+    decl = "".join(f"{'uint32_t' if g == 'fundef' else 'uint64_t'} _g_{g}=c->{g};" for g in used) + "".join(f"y0_xmm _x_{n}=c->xmm[{n}];" for n in usedx)
+    return "\n".join([head, decl, t, spill, tail])
+
+
 class FnLifter:
     def __init__(self, img):
         self.img = img
         self.lift = Lifter(img)
         self.abi_flags = False
+        self.promote = True
+        self.stack_plain = True
         self.md = self.lift.md
 
     def disasm_range(self, b, e):
@@ -381,6 +414,10 @@ class FnLifter:
             body = self.eh_wrap(lines, addrs, lo, hi)
         else:
             body = "\n".join(lines)
+            if self.stack_plain:
+                body = STACK_ACC.sub(r"Y0_\1P(\2,\3c->rsp", body)
+            if self.promote:
+                body = promote_regs(body)
         defined = set(re.findall(r"^L_([0-9a-f]+):;", body, re.M))
         used = set(re.findall(r"goto L_([0-9a-f]+);", body))
         if used - defined:
