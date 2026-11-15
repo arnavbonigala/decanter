@@ -279,8 +279,23 @@ static void translate(NSEvent* e) {
     case NSEventTypeLeftMouseUp: raw_post(h, 0x2, 0, 0, 0); keystate[1] = 0; y0_di_mouse(12, 0); post(h, WM_LBUTTONUP, 0, mouse_lparam(w, e)); break;
     case NSEventTypeRightMouseDown: raw_post(h, 0x4, 0, 0, 0); keystate[2] = 1; y0_di_mouse(13, 0x80); post(h, WM_RBUTTONDOWN, 2, mouse_lparam(w, e)); break;
     case NSEventTypeRightMouseUp: raw_post(h, 0x8, 0, 0, 0); keystate[2] = 0; y0_di_mouse(13, 0); post(h, WM_RBUTTONUP, 0, mouse_lparam(w, e)); break;
-    case NSEventTypeOtherMouseDown: raw_post(h, 0x10, 0, 0, 0); keystate[4] = 1; y0_di_mouse(14, 0x80); post(h, WM_MBUTTONDOWN, 0x10, mouse_lparam(w, e)); break;
-    case NSEventTypeOtherMouseUp: raw_post(h, 0x20, 0, 0, 0); keystate[4] = 0; y0_di_mouse(14, 0); post(h, WM_MBUTTONUP, 0, mouse_lparam(w, e)); break;
+    case NSEventTypeOtherMouseDown: case NSEventTypeOtherMouseUp: {
+        int down = [e type] == NSEventTypeOtherMouseDown;
+        NSInteger b = [e buttonNumber];
+        if (b == 3 || b == 4) {
+            int x = (int)b - 2;
+            raw_post(h, (x == 1 ? 0x40 : 0x100) << (down ? 0 : 1), 0, 0, 0);
+            keystate[4 + x] = down;
+            y0_di_mouse(12 + (uint32_t)b, down ? 0x80 : 0);
+            post(h, down ? 0x020B : 0x020C, (uint64_t)x << 16 | (down ? (x == 1 ? 0x20 : 0x40) : 0), mouse_lparam(w, e));
+        } else if (b == 2) {
+            raw_post(h, down ? 0x10 : 0x20, 0, 0, 0);
+            keystate[4] = down;
+            y0_di_mouse(14, down ? 0x80 : 0);
+            post(h, down ? WM_MBUTTONDOWN : WM_MBUTTONUP, down ? 0x10 : 0, mouse_lparam(w, e));
+        }
+        break;
+    }
     case NSEventTypeScrollWheel: raw_post(h, 0x400, (uint16_t)(int16_t)([e scrollingDeltaY] * 40), 0, 0); y0_di_mouse(8, (int32_t)([e scrollingDeltaY] * 40)); post(h, WM_MOUSEWHEEL, (uint64_t)(uint16_t)(int16_t)([e scrollingDeltaY] * 40) << 16, mouse_lparam(w, e)); break;
     default: break;
     }
