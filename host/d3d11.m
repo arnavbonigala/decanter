@@ -2652,7 +2652,7 @@ static void h_D3D11CreateDevice(y0_ctx* c) {
     init_gpu();
     if (!the_device) {
         the_device = com_new(&cls_device, NULL);
-        cs_on = getenv("Y0_CS") != NULL;
+        cs_on = !getenv("Y0_CS") || atoi(getenv("Y0_CS")) != 0;
         if (cs_on) {
             the_ctx = com_new(&cls_ictx, &front_dc);
             pthread_t t;
