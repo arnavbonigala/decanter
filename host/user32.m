@@ -369,6 +369,15 @@ static void autokeys(void) {
         int up = phase[i] == 1 && now >= at[i] + hold[i];
         if (!down && !up) continue;
         phase[i]++;
+        if (vk[i] == 1 || vk[i] == 2) {
+            int r = vk[i] == 2;
+            raw_post(w->id, (r ? 0x4 : 0x1) << (down ? 0 : 1), 0, 0, 0);
+            keystate[vk[i]] = (uint8_t)down;
+            y0_di_mouse(12 + r, down ? 0x80 : 0);
+            post(w->id, r ? (down ? WM_RBUTTONDOWN : WM_RBUTTONUP) : (down ? WM_LBUTTONDOWN : WM_LBUTTONUP), down ? vk[i] : 0, 0);
+            fprintf(stderr, "[y0 autokeys] t=%.1f mouse %d %s\n", now, vk[i], down ? "down" : "up");
+            continue;
+        }
         uint16_t sc = vk_scan(vk[i]);
         keystate[vk[i]] = (uint8_t)down;
         y0_di_key(dik_of(sc), down);
