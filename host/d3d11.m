@@ -590,7 +590,7 @@ static com_obj* make_tex2d(const uint32_t* desc, const uint8_t* init) {
         td.arrayLength = cube ? r->array / 6 : r->array;
     }
     if (desc[5] > 1) { td.textureType = MTLTextureType2DMultisample; td.sampleCount = desc[5]; td.mipmapLevelCount = 1; r->mips = 1; }
-    td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView | ((bind & 0x60) ? MTLTextureUsageRenderTarget : 0) | ((bind & 0x80) ? MTLTextureUsageShaderWrite : 0);
+    td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView | ((bind & 0xE0) ? MTLTextureUsageRenderTarget : 0) | ((bind & 0x80) ? MTLTextureUsageShaderWrite : 0);
     td.storageMode = MTLStorageModePrivate;
     r->tex = [dev newTextureWithDescriptor:td];
     if (init) {
@@ -748,6 +748,28 @@ static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len
     static uint32_t next_sid;
     r->sid = ++next_sid;
     if (code && len) { r->blob = malloc(len); memcpy(r->blob, code, len); r->blob_len = (uint32_t)len; }
+    if (cls == &cls_hs || cls == &cls_ds) {
+        y0_shader_out so;
+        int hs = cls == &cls_hs;
+        if (y0_translate_shader_ex(code, len, &so, hs ? 4 : 5) == 0) {
+            NSString* src = @(so.msl);
+            if (!hs && so.xi.nin) {
+                src = [src stringByReplacingOccurrencesOfString:@"patch(triangle, 0)" withString:[NSString stringWithFormat:@"patch(triangle, %d)", so.xi.nin]];
+                src = [src stringByReplacingOccurrencesOfString:@"patch(quad, 0)" withString:[NSString stringWithFormat:@"patch(quad, %d)", so.xi.nin]];
+            }
+            NSError* err = nil;
+            MTLCompileOptions* o = [MTLCompileOptions new];
+            o.languageVersion = MTLLanguageVersion2_3;
+            id<MTLLibrary> lib = [dev newLibraryWithSource:src options:o error:&err];
+            if (lib) r->fn = [lib newFunctionWithName:@(so.entry)];
+            else fprintf(stderr, "[y0 d3d] %s compile error: %s\n", hs ? "HS" : "DS", [[err localizedDescription] UTF8String]);
+            r->cb_mask = so.cb_mask; r->srv_mask = so.srv_mask; r->sampler_mask = so.sampler_mask; r->srv_buf_mask = so.srv_buf_mask;
+            r->xinfo = malloc(sizeof *r->xinfo);
+            *r->xinfo = so.xi;
+            r->msl = so.msl;
+        } else fprintf(stderr, "[y0 d3d] %s translation failed\n", hs ? "HS" : "DS");
+        return com_new(cls, r);
+    }
     if (cls == &cls_gs) {
         y0_shader_out so;
         if (y0_translate_shader_ex(code, len, &so, 3) == 0) {
@@ -967,10 +989,10 @@ static struct {
     uint32_t topology;
     res* vs;
     res* ps;
-    res* cb[4][16];
-    uint32_t cb_first[4][16];
-    res* srv[4][32];
-    res* samp[4][16];
+    res* cb[6][16];
+    uint32_t cb_first[6][16];
+    res* srv[6][32];
+    res* samp[6][16];
     res* cs;
     res* uav[8];
     res* ps_uav[8];
@@ -988,8 +1010,9 @@ static struct {
     int32_t scissor[4];
     int dirty_targets;
     res* gs;
-    uint64_t hs;
-    uint32_t ok, sy_cb[4], sy_srv[4], sy_samp[4], sy_vb;
+    res* hs;
+    res* ds;
+    uint32_t ok, sy_cb[6], sy_srv[6], sy_samp[6], sy_vb;
 } st;
 static id<MTLTexture> enc_rt[8], enc_ds, enc_bound[8];
 enum { OK_PSO = 1, OK_DSS = 2, OK_ENC = 4 };
@@ -1290,6 +1313,7 @@ static id<MTLRenderPipelineState> get_pso(void) {
     if (!st.vs || !st.vs->fn) return nil;
     if (gs_mode == 1 && !st.vs->fn_cap) return nil;
     if (gs_mode == 2 && (!st.gs || !st.gs->fn_pass)) return nil;
+    if (gs_mode == 3 && (!st.ds || !st.ds->fn || !st.hs || !st.hs->xinfo || !st.ds->xinfo)) return nil;
     struct { uint64_t vs, ps, lay; uint32_t stride[16], rt[8], ds, samples, has_blend, topo, blend[66]; } key;
     memset(&key, 0, sizeof key);
     key.vs = st.vs->id;
@@ -1310,13 +1334,16 @@ static id<MTLRenderPipelineState> get_pso(void) {
         key.vs = st.gs->id | (2ull << 62); key.lay = 0;
         memset(key.stride, 0, sizeof key.stride);
         key.topo = st.gs->writes_layer ? (st.gs->xinfo->out_topo == 1 ? 1 : st.gs->xinfo->out_topo == 2 ? 2 : 3) : 0;
+    } else if (gs_mode == 3) {
+        key.vs = st.ds->id | (3ull << 62); key.lay = st.hs->id; key.topo = 0;
+        memset(key.stride, 0, sizeof key.stride);
     }
     void** slot = kc_slot(&pso_cache, &key, sizeof key);
     if (*slot == &pso_failed) return nil;
     if (*slot) return (__bridge id<MTLRenderPipelineState>)*slot;
     id p;
     MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
-    pd.vertexFunction = gs_mode == 1 ? st.vs->fn_cap : gs_mode == 2 ? st.gs->fn_pass : st.vs->fn;
+    pd.vertexFunction = gs_mode == 1 ? st.vs->fn_cap : gs_mode == 2 ? st.gs->fn_pass : gs_mode == 3 ? st.ds->fn : st.vs->fn;
     pd.fragmentFunction = st.ps && gs_mode != 1 ? st.ps->fn : nil;
     if (gs_mode == 1) pd.rasterizationEnabled = NO;
     if (st.ps && gs_mode != 1 && st.blend && blend_uses_src1(st.blend->desc)) {
@@ -1362,7 +1389,33 @@ static id<MTLRenderPipelineState> get_pso(void) {
         }
     }
     if (need_zero) { vd.layouts[ZERO_VB].stride = 16; vd.layouts[ZERO_VB].stepFunction = MTLVertexStepFunctionConstant; vd.layouts[ZERO_VB].stepRate = 0; }
-    if (gs_mode != 2) pd.vertexDescriptor = vd;
+    if (gs_mode == 3) {
+        const y0_spvx_info* hi = st.hs->xinfo;
+        const y0_spvx_info* di = st.ds->xinfo;
+        MTLVertexDescriptor* tvd = [MTLVertexDescriptor vertexDescriptor];
+        for (int i = 0; i < di->nslots; i++) {
+            const y0_spvx_slot* sl = &di->slots[i];
+            if (sl->patch || sl->loc < 0) continue;
+            static const MTLVertexFormat ff[3][4] = {
+                { MTLVertexFormatFloat, MTLVertexFormatFloat2, MTLVertexFormatFloat3, MTLVertexFormatFloat4 },
+                { MTLVertexFormatInt, MTLVertexFormatInt2, MTLVertexFormatInt3, MTLVertexFormatInt4 },
+                { MTLVertexFormatUInt, MTLVertexFormatUInt2, MTLVertexFormatUInt3, MTLVertexFormatUInt4 } };
+            uint32_t kk = sl->kind == 2 ? 1 : sl->kind == 3 ? 2 : 0, cc = sl->comps ? sl->comps - 1 : 0;
+            MTLVertexAttributeDescriptor* a = tvd.attributes[sl->loc];
+            a.format = ff[kk][cc > 3 ? 3 : cc];
+            a.offset = (NSUInteger)(sl->loc + 1) * 16;
+            a.bufferIndex = 29;
+        }
+        tvd.layouts[29].stride = (NSUInteger)(hi->stride ? hi->stride : 1) * 16;
+        tvd.layouts[29].stepFunction = MTLVertexStepFunctionPerPatchControlPoint;
+        pd.vertexDescriptor = tvd;
+        pd.tessellationPartitionMode = hi->spacing == 1 ? MTLTessellationPartitionModeFractionalEven : hi->spacing == 2 ? MTLTessellationPartitionModeFractionalOdd : MTLTessellationPartitionModeInteger;
+        pd.tessellationFactorStepFunction = MTLTessellationFactorStepFunctionPerPatch;
+        pd.tessellationOutputWindingOrder = hi->cw ? MTLWindingCounterClockwise : MTLWindingClockwise;
+        pd.tessellationFactorFormat = MTLTessellationFactorFormatHalf;
+        pd.tessellationControlPointIndexType = MTLTessellationControlPointIndexTypeNone;
+        pd.maxTessellationFactor = 64;
+    } else if (gs_mode != 2) pd.vertexDescriptor = vd;
     const uint32_t* b = st.blend ? st.blend->desc : NULL;
     for (int i = 0; i < 8; i++) {
         if (!enc_rt[i] || gs_mode == 1) continue;
@@ -1522,7 +1575,7 @@ static int prepare_draw(void) {
     if (!(st.ok & OK_PSO)) { cur_pso = get_pso(); st.ok |= OK_PSO; }
     __unsafe_unretained id<MTLRenderPipelineState> p = cur_pso;
     if (!p) { skip_pso++; return 0; }
-    if ((st.gs && gs_mode != 2) || st.hs) { skip_stage++; return 0; }
+    if ((st.gs && gs_mode != 2) || (st.hs && gs_mode != 3)) { skip_stage++; return 0; }
     if (prof_frame) { prof_cw |= draw_writes_color(); prof_ps |= st.ps != NULL; if (st.ps) prof_psid = st.ps->sid; }
     if (labels_on > 0 && st.ps && !lbl_ps) lbl_ps = st.ps->sid;
     if (drawlog) {
@@ -1542,7 +1595,9 @@ static int prepare_draw(void) {
     if (!(st.ok & OK_ENC)) {
         if (ec.pso != (__bridge const void*)p) { [e setRenderPipelineState:p]; ec.pso = (__bridge const void*)p; }
         if (!(st.ok & OK_DSS)) { cur_dss = get_dss(); st.ok |= OK_DSS; }
-        __unsafe_unretained id<MTLDepthStencilState> dss = cur_dss;
+        static id<MTLDepthStencilState> dss_off;
+        if (!dss_off) dss_off = [dev newDepthStencilStateWithDescriptor:[MTLDepthStencilDescriptor new]];
+        __unsafe_unretained id<MTLDepthStencilState> dss = enc_ds ? cur_dss : dss_off;
         if (ec.dss != (__bridge const void*)dss) { [e setDepthStencilState:dss]; ec.dss = (__bridge const void*)dss; }
         if (ec.sref != st.stencil_ref) { [e setStencilReferenceValue:st.stencil_ref]; ec.sref = st.stencil_ref; }
         if (memcmp(ec.bc, st.blend_factor, sizeof ec.bc)) { [e setBlendColorRed:st.blend_factor[0] green:st.blend_factor[1] blue:st.blend_factor[2] alpha:st.blend_factor[3]]; memcpy(ec.bc, st.blend_factor, sizeof ec.bc); }
@@ -1693,22 +1748,13 @@ static int vs_capture_ready(res* vs) {
     free(so.msl);
     return vs->fn_cap != nil;
 }
-static void gs_draw(int indexed, uint32_t count, uint32_t first, int32_t base, uint32_t ninst, uint32_t first_inst) {
-    res* g = st.gs;
-    shader_ready(st.vs);
-    shader_ready(g);
-    if (!g->fn || !g->fn_pass || !g->xinfo || !st.vs || !vs_capture_ready(st.vs)) { skip_stage++; return; }
-    if (!g->cpso) {
-        NSError* err = nil;
-        g->cpso = [dev newComputePipelineStateWithFunction:g->fn error:&err];
-        if (!g->cpso) { fprintf(stderr, "[y0 d3d] GS pipeline error: %s\n", [[err localizedDescription] UTF8String]); return; }
-    }
-    const y0_spvx_info* gi = g->xinfo;
-    uint32_t nin = (uint32_t)gi->nin, topo = st.topology;
+static uint32_t* build_prims(int indexed, uint32_t count, uint32_t first, int32_t base, uint32_t nin, uint32_t* np_out) {
+    uint32_t topo = st.topology;
+    *np_out = 0;
     const uint8_t* ib = NULL;
     int wide = st.ib_format == 42;
     if (indexed) {
-        if (!st.ib || !st.ib->buf) return;
+        if (!st.ib || !st.ib->buf) return NULL;
         gpu_sync(st.ib);
         ib = (const uint8_t*)[st.ib->buf contents] + st.ib_offset;
     }
@@ -1720,9 +1766,9 @@ static void gs_draw(int indexed, uint32_t count, uint32_t first, int32_t base, u
     }
     uint32_t cap = count * 6 + 6, np = 0;
     uint32_t* prims = malloc(sizeof(uint32_t) * cap);
-    uint32_t want = topo == 1 ? 1 : (topo == 2 || topo == 3) ? 2 : (topo == 4 || topo == 5) ? 3 : topo == 10 ? 4 : topo == 12 ? 6 : 0;
+    uint32_t want = topo == 1 ? 1 : (topo == 2 || topo == 3) ? 2 : (topo == 4 || topo == 5) ? 3 : topo == 10 ? 4 : topo == 12 ? 6 : topo >= 33 && topo <= 64 ? topo - 32 : 0;
     if (want == nin) {
-        if (topo == 1 || topo == 2 || topo == 4 || topo == 10 || topo == 12) {
+        if (topo == 1 || topo == 2 || topo == 4 || topo == 10 || topo == 12 || topo >= 33) {
             for (uint32_t k = 0; k + nin <= count; k += nin) {
                 int bad = 0;
                 for (uint32_t j = 0; j < nin; j++) bad |= idx[k + j] == 0xffffffffu;
@@ -1744,7 +1790,49 @@ static void gs_draw(int indexed, uint32_t count, uint32_t first, int32_t base, u
         }
     }
     free(idx);
-    if (!np) { free(prims); return; }
+    if (!np) { free(prims); return NULL; }
+    *np_out = np;
+    return prims;
+}
+static void tess_draw(int indexed, uint32_t count, uint32_t first, int32_t base, uint32_t ninst, uint32_t first_inst);
+static int vs_capture_pass(uint32_t minv, uint32_t nverts, id<MTLBuffer> capbuf, uint32_t inst) {
+    uint32_t cparams[2] = { minv, (uint32_t)st.vs->xinfo->stride };
+    end_enc();
+    st.dirty_targets = 1;
+    begin_cmd();
+    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.renderTargetWidth = 1;
+    rp.renderTargetHeight = 1;
+    rp.defaultRasterSampleCount = 1;
+    id<MTLRenderCommandEncoder> ce = [cmd renderCommandEncoderWithDescriptor:rp];
+    gs_mode = 1;
+    id<MTLRenderPipelineState> cp = get_pso();
+    gs_mode = 0;
+    if (!cp) { [ce endEncoding]; skip_pso++; return 0; }
+    [ce setRenderPipelineState:cp];
+    for (int i = 0; i < 16; i++) if (st.vb[i].buf && st.vb[i].buf->buf) [ce setVertexBuffer:st.vb[i].buf->buf offset:st.vb[i].offset atIndex:VB_BASE + i];
+    [ce setVertexBuffer:zero_buf offset:0 atIndex:ZERO_VB];
+    bind_stage_res(ce, st.vs, 0, 0);
+    [ce setVertexBuffer:capbuf offset:0 atIndex:14];
+    [ce setVertexBuffer:[dev newBufferWithBytes:cparams length:sizeof cparams options:MTLResourceStorageModeShared] offset:0 atIndex:15];
+    [ce drawPrimitives:MTLPrimitiveTypePoint vertexStart:minv vertexCount:nverts instanceCount:1 baseInstance:inst];
+    [ce endEncoding];
+    return 1;
+}
+static void gs_draw(int indexed, uint32_t count, uint32_t first, int32_t base, uint32_t ninst, uint32_t first_inst) {
+    res* g = st.gs;
+    shader_ready(st.vs);
+    shader_ready(g);
+    if (!g->fn || !g->fn_pass || !g->xinfo || !st.vs || !vs_capture_ready(st.vs)) { skip_stage++; return; }
+    if (!g->cpso) {
+        NSError* err = nil;
+        g->cpso = [dev newComputePipelineStateWithFunction:g->fn error:&err];
+        if (!g->cpso) { fprintf(stderr, "[y0 d3d] GS pipeline error: %s\n", [[err localizedDescription] UTF8String]); return; }
+    }
+    const y0_spvx_info* gi = g->xinfo;
+    uint32_t nin = (uint32_t)gi->nin, np = 0;
+    uint32_t* prims = build_prims(indexed, count, first, base, nin, &np);
+    if (!prims) return;
     uint32_t minv = 0xffffffffu, maxv = 0;
     for (uint32_t k = 0; k < np * nin; k++) { if (prims[k] < minv) minv = prims[k]; if (prims[k] > maxv) maxv = prims[k]; }
     for (uint32_t k = 0; k < np * nin; k++) prims[k] -= minv;
@@ -1762,27 +1850,7 @@ static void gs_draw(int indexed, uint32_t count, uint32_t first, int32_t base, u
         uint32_t* ip = [idxbuf contents];
         for (uint32_t k = 0; k < nidx; k++) ip[k] = nout;
         uint32_t gparams[4] = { np, vstride, ostride, gin };
-        uint32_t cparams[2] = { minv, vstride };
-        end_enc();
-        st.dirty_targets = 1;
-        begin_cmd();
-        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.renderTargetWidth = 1;
-        rp.renderTargetHeight = 1;
-        rp.defaultRasterSampleCount = 1;
-        id<MTLRenderCommandEncoder> ce = [cmd renderCommandEncoderWithDescriptor:rp];
-        gs_mode = 1;
-        id<MTLRenderPipelineState> cp = get_pso();
-        gs_mode = 0;
-        if (!cp) { [ce endEncoding]; skip_pso++; return; }
-        [ce setRenderPipelineState:cp];
-        for (int i = 0; i < 16; i++) if (st.vb[i].buf && st.vb[i].buf->buf) [ce setVertexBuffer:st.vb[i].buf->buf offset:st.vb[i].offset atIndex:VB_BASE + i];
-        [ce setVertexBuffer:zero_buf offset:0 atIndex:ZERO_VB];
-        bind_stage_res(ce, st.vs, 0, 0);
-        [ce setVertexBuffer:capbuf offset:0 atIndex:14];
-        [ce setVertexBytes:cparams length:sizeof cparams atIndex:15];
-        [ce drawPrimitives:MTLPrimitiveTypePoint vertexStart:minv vertexCount:nverts instanceCount:1 baseInstance:first_inst + ii];
-        [ce endEncoding];
+        if (!vs_capture_pass(minv, nverts, capbuf, first_inst + ii)) return;
         id<MTLComputeCommandEncoder> ge = [cmd computeCommandEncoder];
         [ge setComputePipelineState:g->cpso];
         bind_stage_res(ge, g, 3, 1);
@@ -1790,7 +1858,7 @@ static void gs_draw(int indexed, uint32_t count, uint32_t first, int32_t base, u
         [ge setBuffer:outbuf offset:0 atIndex:17];
         [ge setBuffer:idxbuf offset:0 atIndex:18];
         [ge setBuffer:vbuf offset:0 atIndex:19];
-        [ge setBytes:gparams length:sizeof gparams atIndex:20];
+        [ge setBuffer:[dev newBufferWithBytes:gparams length:sizeof gparams options:MTLResourceStorageModeShared] offset:0 atIndex:20];
         [ge dispatchThreadgroups:MTLSizeMake((np + 63) / 64, gin, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
         [ge endEncoding];
         gs_mode = 2;
@@ -1808,7 +1876,68 @@ static void gs_draw(int indexed, uint32_t count, uint32_t first, int32_t base, u
         ec.vb[28] = ec.vb[29] = NULL;
     }
 }
+static void tess_draw(int indexed, uint32_t count, uint32_t first, int32_t base, uint32_t ninst, uint32_t first_inst) {
+    res* h = st.hs;
+    res* d = st.ds;
+    shader_ready(st.vs);
+    shader_ready(h);
+    shader_ready(d);
+    if (!d || !h->fn || !h->xinfo || !d->fn || !d->xinfo || !st.vs || !vs_capture_ready(st.vs)) { skip_stage++; return; }
+    if (!h->cpso) {
+        NSError* err = nil;
+        h->cpso = [dev newComputePipelineStateWithFunction:h->fn error:&err];
+        if (!h->cpso) { fprintf(stderr, "[y0 d3d] HS pipeline error: %s\n", [[err localizedDescription] UTF8String]); return; }
+    }
+    const y0_spvx_info* hi = h->xinfo;
+    if (hi->domain == 3) { skip_stage++; return; }
+    uint32_t nin = (uint32_t)hi->nin, np = 0;
+    uint32_t* prims = build_prims(indexed, count, first, base, nin, &np);
+    if (!prims) return;
+    uint32_t minv = 0xffffffffu, maxv = 0;
+    for (uint32_t k = 0; k < np * nin; k++) { if (prims[k] < minv) minv = prims[k]; if (prims[k] > maxv) maxv = prims[k]; }
+    for (uint32_t k = 0; k < np * nin; k++) prims[k] -= minv;
+    uint32_t nverts = maxv - minv + 1, vstride = (uint32_t)st.vs->xinfo->stride, nocp = (uint32_t)hi->maxout;
+    uint32_t ostride = (uint32_t)(hi->stride ? hi->stride : 1), pstride = (uint32_t)hi->pstride, nw = hi->domain == 2 ? 3 : 2;
+    id<MTLBuffer> vbuf = [dev newBufferWithBytes:prims length:sizeof(uint32_t) * np * nin options:MTLResourceStorageModeShared];
+    free(prims);
+    for (uint32_t ii = 0; ii < ninst; ii++) {
+        id<MTLBuffer> capbuf = [dev newBufferWithLength:(NSUInteger)nverts * (vstride ? vstride : 1) * 16 options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> cpbuf = [dev newBufferWithLength:(NSUInteger)np * nocp * ostride * 16 options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> patchbuf = [dev newBufferWithLength:(NSUInteger)np * pstride * 16 options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> facbuf = [dev newBufferWithLength:(NSUInteger)np * nw * 4 options:MTLResourceStorageModePrivate];
+        uint32_t hparams[3] = { vstride, ostride, pstride };
+        if (!vs_capture_pass(minv, nverts, capbuf, first_inst + ii)) return;
+        id<MTLComputeCommandEncoder> he = [cmd computeCommandEncoder];
+        [he setComputePipelineState:h->cpso];
+        bind_stage_res(he, h, 5, 1);
+        [he setBuffer:capbuf offset:0 atIndex:16];
+        [he setBuffer:cpbuf offset:0 atIndex:17];
+        [he setBuffer:patchbuf offset:0 atIndex:18];
+        [he setBuffer:facbuf offset:0 atIndex:19];
+        [he setBuffer:vbuf offset:0 atIndex:20];
+        [he setBuffer:[dev newBufferWithBytes:hparams length:sizeof hparams options:MTLResourceStorageModeShared] offset:0 atIndex:21];
+        [he dispatchThreadgroups:MTLSizeMake(np, 1, 1) threadsPerThreadgroup:MTLSizeMake(nocp, 1, 1)];
+        [he endEncoding];
+        gs_mode = 3;
+        st.ok &= ~(OK_PSO | OK_ENC);
+            if (prepare_draw()) {
+                    ec_vbuf(enc, cpbuf, 0, 29);
+            bind_stage_res(enc, d, 4, 0);
+            memset(ec.vb, 0, 16 * sizeof ec.vb[0]);
+            memset(ec.vt, 0, sizeof ec.vt);
+            memset(ec.vsm, 0, sizeof ec.vsm);
+            [enc setTessellationFactorBuffer:facbuf offset:0 instanceStride:0];
+            [enc drawPatches:nocp patchStart:0 patchCount:np patchIndexBuffer:nil patchIndexBufferOffset:0 instanceCount:1 baseInstance:0];
+        }
+        gs_mode = 0;
+        st.ok &= ~(OK_PSO | OK_ENC);
+        st.sy_vb = 0;
+        st.sy_cb[0] = st.sy_srv[0] = st.sy_samp[0] = 0;
+        ec.vb[29] = NULL;
+    }
+}
 M(ctx_Draw) {
+    if (st.hs && !st.gs) { draw_count++; tess_draw(0, (uint32_t)c->rdx, (uint32_t)c->r8, 0, 1, 0); return; }
     if (st.gs) { draw_count++; gs_draw(0, (uint32_t)c->rdx, (uint32_t)c->r8, 0, 1, 0); return; }
     draw_count++;
     cur_count = (uint32_t)c->rdx;
@@ -1818,6 +1947,7 @@ M(ctx_Draw) {
     if (drawlog) dump_after_draw();
 }
 M(ctx_DrawInstanced) {
+    if (st.hs && !st.gs) { draw_count++; tess_draw(0, (uint32_t)c->rdx, (uint32_t)c->r9, 0, (uint32_t)c->r8, (uint32_t)ARG(c, 4)); return; }
     if (st.gs) { draw_count++; gs_draw(0, (uint32_t)c->rdx, (uint32_t)c->r9, 0, (uint32_t)c->r8, (uint32_t)ARG(c, 4)); return; }
     draw_count++;
     cur_count = (uint32_t)c->rdx;
@@ -1850,6 +1980,7 @@ static void dump_after_draw(void) {
     if (f) { fwrite([tmp contents], 1, w * h * 4, f); fclose(f); }
 }
 static void draw_indexed(uint32_t count, uint32_t first, int32_t base, uint32_t inst, uint32_t first_inst) {
+    if (st.hs && !st.gs) { draw_count++; tess_draw(1, count, first, base, inst, first_inst); return; }
     if (st.gs) { draw_count++; gs_draw(1, count, first, base, inst, first_inst); return; }
     draw_count++;
     cur_count = count;
@@ -2226,7 +2357,14 @@ M(ctx_GSSetShader) { st.gs = R((com_obj*)c->rdx); }
 M(ctx_GSSetConstantBuffers) { set_cbs(3, c); }
 M(ctx_GSSetShaderResources) { set_srvs(3, c); }
 M(ctx_GSSetSamplers) { set_samps(3, c); }
-M(ctx_HSSetShader) { st.hs = c->rdx; }
+M(ctx_HSSetShader) { st.hs = R((com_obj*)c->rdx); }
+M(ctx_DSSetShader) { st.ds = R((com_obj*)c->rdx); }
+M(ctx_DSSetConstantBuffers) { set_cbs(4, c); }
+M(ctx_DSSetShaderResources) { set_srvs(4, c); }
+M(ctx_DSSetSamplers) { set_samps(4, c); }
+M(ctx_HSSetConstantBuffers) { set_cbs(5, c); }
+M(ctx_HSSetShaderResources) { set_srvs(5, c); }
+M(ctx_HSSetSamplers) { set_samps(5, c); }
 M(ctx_ClearState) { memset((void*)&st, 0, sizeof st); st.dirty_targets = 1; }
 
 M(ctx_ClearRenderTargetView) {
@@ -2486,9 +2624,9 @@ static const com_method ctx_methods[] = {
     { "ClearState", ctx_ClearState }, { "IASetInputLayout", ctx_IASetInputLayout }, { "IASetVertexBuffers", ctx_IASetVertexBuffers },
     { "IASetIndexBuffer", ctx_IASetIndexBuffer }, { "IASetPrimitiveTopology", ctx_IASetPrimitiveTopology },
     { "VSSetShader", ctx_VSSetShader }, { "PSSetShader", ctx_PSSetShader }, { "GSSetShader", ctx_GSSetShader },
-    { "HSSetShader", ctx_HSSetShader }, { "DSSetShader", ctx_Ignore }, { "CSSetShader", ctx_CSSetShader },
-    { "HSSetConstantBuffers", ctx_Ignore }, { "HSSetShaderResources", ctx_Ignore }, { "HSSetSamplers", ctx_Ignore },
-    { "DSSetConstantBuffers", ctx_Ignore }, { "DSSetShaderResources", ctx_Ignore }, { "DSSetSamplers", ctx_Ignore },
+    { "HSSetShader", ctx_HSSetShader }, { "DSSetShader", ctx_DSSetShader }, { "CSSetShader", ctx_CSSetShader },
+    { "HSSetConstantBuffers", ctx_HSSetConstantBuffers }, { "HSSetShaderResources", ctx_HSSetShaderResources }, { "HSSetSamplers", ctx_HSSetSamplers },
+    { "DSSetConstantBuffers", ctx_DSSetConstantBuffers }, { "DSSetShaderResources", ctx_DSSetShaderResources }, { "DSSetSamplers", ctx_DSSetSamplers },
     { "VSSetConstantBuffers", ctx_VSSetConstantBuffers }, { "PSSetConstantBuffers", ctx_PSSetConstantBuffers },
     { "GSSetConstantBuffers", ctx_GSSetConstantBuffers }, { "CSSetConstantBuffers", ctx_CSSetConstantBuffers },
     { "VSSetShaderResources", ctx_VSSetShaderResources }, { "PSSetShaderResources", ctx_PSSetShaderResources },

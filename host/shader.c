@@ -22,6 +22,7 @@ static unsigned base_for(enum vkd3d_shader_descriptor_type t) {
 
 static const uint32_t xbind_vs[][2] = { { Y0_SPVX_VS_OUT, 14 }, { Y0_SPVX_VS_PARAMS, 15 } };
 static const uint32_t xbind_gs[][2] = { { Y0_SPVX_GS_IN, 16 }, { Y0_SPVX_GS_OUT, 17 }, { Y0_SPVX_GS_IDX, 18 }, { Y0_SPVX_GS_VERTS, 19 }, { Y0_SPVX_GS_PARAMS, 20 } };
+static const uint32_t xbind_hs[][2] = { { Y0_SPVX_HS_IN, 16 }, { Y0_SPVX_HS_OUT, 17 }, { Y0_SPVX_HS_PATCH, 18 }, { Y0_SPVX_HS_FACTORS, 19 }, { Y0_SPVX_HS_VERTS, 20 }, { Y0_SPVX_HS_PARAMS, 21 } };
 static int spv_to_msl(const struct vkd3d_shader_code* spv, y0_shader_out* out, int point_size, int mode) {
     spvc_context ctx;
     spvc_context_create(&ctx);
@@ -56,8 +57,8 @@ static int spv_to_msl(const struct vkd3d_shader_code* spv, y0_shader_out* out, i
             spvc_compiler_msl_add_resource_binding(comp, &rb);
         }
     if (mode >= 2) {
-        const uint32_t (*xb)[2] = mode == 2 ? xbind_vs : xbind_gs;
-        int nx = mode == 2 ? 2 : 5;
+        const uint32_t (*xb)[2] = mode == 2 ? xbind_vs : mode == 3 ? xbind_gs : xbind_hs;
+        int nx = mode == 2 ? 2 : mode == 3 ? 5 : 6;
         for (int k = 0; k < nx; k++) {
             spvc_msl_resource_binding rb;
             spvc_msl_resource_binding_init(&rb);
@@ -154,9 +155,15 @@ int y0_translate_shader_ex(const void* dxbc, size_t len, y0_shader_out* out, int
     if (rc < 0) { fprintf(stderr, "[y0 shader] compile failed: %s\n", log ? log : ""); vkd3d_shader_free_messages(log); return -2; }
     vkd3d_shader_free_messages(log);
 
+    if (dual == 5) {
+        y0_spvx_inputs(spv.code, spv.size / 4, &out->xi);
+        rc = spv_to_msl(&spv, out, 1, 0);
+        vkd3d_shader_free_shader_code(&spv);
+        return rc;
+    }
     if (dual >= 2) {
         size_t on = 0;
-        uint32_t* x = dual == 2 ? y0_spvx_vs_capture(spv.code, spv.size / 4, &on, &out->xi) : y0_spvx_gs_compute(spv.code, spv.size / 4, &on, &out->xi);
+        uint32_t* x = dual == 2 ? y0_spvx_vs_capture(spv.code, spv.size / 4, &on, &out->xi) : dual == 3 ? y0_spvx_gs_compute(spv.code, spv.size / 4, &on, &out->xi) : y0_spvx_hs_compute(spv.code, spv.size / 4, &on, &out->xi);
         vkd3d_shader_free_shader_code(&spv);
         if (!x) return -4;
         struct vkd3d_shader_code xs = { x, on * 4 };

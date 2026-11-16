@@ -35,6 +35,8 @@ typedef struct {
     int32_t* loc;
     int32_t* builtin;
     uint8_t* is_ptr;
+    uint32_t* cval;
+    uint8_t* patch;
     uint32_t main_id, model;
     uint32_t t_void, t_bool, t_uint, t_int, t_float, t_uv3, t_uv4, t_fnvoid;
 } mod;
@@ -61,7 +63,7 @@ static int parse(mod* m, const uint32_t* w, size_t n) {
     m->bound = w[3];
     size_t cap = m->bound + 4096;
     m->ptr_sc = calloc(cap, 4); m->ptr_to = calloc(cap, 4); m->tkind = calloc(cap, 4); m->tcomp = calloc(cap, 4); m->telem = calloc(cap, 4);
-    m->var_sc = calloc(cap, 4); m->var_type = calloc(cap, 4); m->loc = malloc(cap * 4); m->builtin = malloc(cap * 4); m->is_ptr = calloc(cap, 1);
+    m->var_sc = calloc(cap, 4); m->var_type = calloc(cap, 4); m->loc = malloc(cap * 4); m->builtin = malloc(cap * 4); m->is_ptr = calloc(cap, 1); m->cval = calloc(cap, 4); m->patch = calloc(cap, 1);
     for (size_t i = 0; i < cap; i++) { m->loc[i] = -1; m->builtin[i] = -1; }
     int in_funcs = 0;
     for (size_t i = 5; i < n;) {
@@ -90,12 +92,14 @@ static int parse(mod* m, const uint32_t* w, size_t n) {
             if (a[2] == m->t_uint && a[3] == 3) m->t_uv3 = a[1];
             if (a[2] == m->t_uint && a[3] == 4) m->t_uv4 = a[1];
             break;
-        case SpvOpTypeArray: m->tkind[a[1]] = 5; m->telem[a[1]] = a[2]; break;
+        case SpvOpTypeArray: m->tkind[a[1]] = 5; m->telem[a[1]] = a[2]; m->tcomp[a[1]] = m->cval[a[3]]; break;
+        case SpvOpConstant: if (len == 4) m->cval[a[2]] = a[3]; break;
         case SpvOpTypePointer: m->ptr_sc[a[1]] = a[2]; m->ptr_to[a[1]] = a[3]; m->is_ptr[a[1]] = 1; break;
         case SpvOpVariable: if (!in_funcs) { m->var_sc[a[2]] = a[3]; m->var_type[a[2]] = m->ptr_to[a[1]]; } break;
         case SpvOpDecorate:
             if (a[2] == SpvDecorationLocation) m->loc[a[1]] = (int32_t)a[3];
             if (a[2] == SpvDecorationBuiltIn) m->builtin[a[1]] = (int32_t)a[3];
+            if (a[2] == SpvDecorationPatch) m->patch[a[1]] = 1;
             break;
         }
         i += len;
@@ -158,7 +162,7 @@ static void base_types(mod* m) {
     if (!m->t_fnvoid) { m->t_fnvoid = nid(m); ins(t, SpvOpTypeFunction, 2, m->t_fnvoid, m->t_void); }
 }
 
-typedef struct { uint32_t arr_u4, st_u4, p_st_u4, p_u4, arr_u, st_u, p_st_u, p_u; } ssbo_t;
+typedef struct { uint32_t arr_u4, st_u4, p_st_u4, p_u4, arr_u, st_u, p_st_u, p_u, p_st_u4_ro, p_st_u_ro; } ssbo_t;
 
 static void ssbo_types(mod* m, ssbo_t* s) {
     wb* t = &m->sec[S_TYPES];
@@ -173,6 +177,17 @@ static void ssbo_types(mod* m, ssbo_t* s) {
     ins(an, SpvOpDecorate, 2, s->st_u, SpvDecorationBufferBlock);
     ins(an, SpvOpMemberDecorate, 4, s->st_u4, 0, SpvDecorationOffset, 0);
     ins(an, SpvOpMemberDecorate, 4, s->st_u, 0, SpvDecorationOffset, 0);
+    uint32_t ro4 = nid(m), ro1 = nid(m);
+    ins(t, SpvOpTypeStruct, 2, ro4, s->arr_u4);
+    ins(t, SpvOpTypeStruct, 2, ro1, s->arr_u);
+    ins(an, SpvOpDecorate, 2, ro4, SpvDecorationBufferBlock);
+    ins(an, SpvOpDecorate, 2, ro1, SpvDecorationBufferBlock);
+    ins(an, SpvOpMemberDecorate, 4, ro4, 0, SpvDecorationOffset, 0);
+    ins(an, SpvOpMemberDecorate, 4, ro1, 0, SpvDecorationOffset, 0);
+    ins(an, SpvOpMemberDecorate, 3, ro4, 0, SpvDecorationNonWritable);
+    ins(an, SpvOpMemberDecorate, 3, ro1, 0, SpvDecorationNonWritable);
+    s->p_st_u4_ro = type_ptr(m, SpvStorageClassUniform, ro4);
+    s->p_st_u_ro = type_ptr(m, SpvStorageClassUniform, ro1);
     s->p_st_u4 = type_ptr(m, SpvStorageClassUniform, s->st_u4);
     s->p_u4 = type_ptr(m, SpvStorageClassUniform, m->t_uv4);
     s->p_st_u = type_ptr(m, SpvStorageClassUniform, s->st_u);
@@ -182,6 +197,7 @@ static void ssbo_types(mod* m, ssbo_t* s) {
 static uint32_t ssbo_var(mod* m, uint32_t ptype, uint32_t binding) {
     uint32_t v = nid(m);
     ins(&m->sec[S_TYPES], SpvOpVariable, 3, ptype, v, SpvStorageClassUniform);
+
     ins(&m->sec[S_ANNOT], SpvOpDecorate, 3, v, SpvDecorationDescriptorSet, 0);
     ins(&m->sec[S_ANNOT], SpvOpDecorate, 3, v, SpvDecorationBinding, binding);
     return v;
@@ -266,7 +282,7 @@ static int is_stage_var_decoration(uint32_t d) {
            d == SpvDecorationInvariant || d == SpvDecorationStream || d == SpvDecorationIndex;
 }
 
-static void privatize(mod* m, int inputs) {
+static void privatize_to(mod* m, int inputs, uint32_t out_sc) {
     wb t = { 0 };
     const wb* o = &m->sec[S_TYPES];
     for (size_t i = 0; i < o->n;) {
@@ -274,10 +290,12 @@ static void privatize(mod* m, int inputs) {
         size_t at = t.n;
         wcat(&t, o->w + i, len);
         if (op == SpvOpTypePointer && ((inputs && o->w[i + 2] == SpvStorageClassInput) || o->w[i + 2] == SpvStorageClassOutput)) {
-            t.w[at + 2] = SpvStorageClassPrivate;
-            m->ptr_sc[o->w[i + 1]] = SpvStorageClassPrivate;
+            uint32_t sc = o->w[i + 2] == SpvStorageClassOutput ? out_sc : SpvStorageClassPrivate;
+            t.w[at + 2] = sc;
+            m->ptr_sc[o->w[i + 1]] = sc;
         }
-        if (op == SpvOpVariable && ((inputs && o->w[i + 3] == SpvStorageClassInput) || o->w[i + 3] == SpvStorageClassOutput)) t.w[at + 3] = SpvStorageClassPrivate;
+        if (op == SpvOpVariable && ((inputs && o->w[i + 3] == SpvStorageClassInput) || o->w[i + 3] == SpvStorageClassOutput))
+            t.w[at + 3] = o->w[i + 3] == SpvStorageClassOutput ? out_sc : SpvStorageClassPrivate;
         i += len;
     }
     free(m->sec[S_TYPES].w);
@@ -295,13 +313,15 @@ static void privatize(mod* m, int inputs) {
     m->sec[S_ANNOT] = a;
 }
 
+static void privatize(mod* m, int inputs) { privatize_to(m, inputs, SpvStorageClassPrivate); }
+
 static uint32_t* finish(mod* m, size_t* outn) {
     wb o = { 0 };
     wput(&o, SpvMagicNumber); wput(&o, 0x00010000); wput(&o, 0); wput(&o, m->bound); wput(&o, 0);
     for (int s = 0; s < S_N; s++) wcat(&o, m->sec[s].w, m->sec[s].n);
     for (int s = 0; s < S_N; s++) free(m->sec[s].w);
     free(m->ptr_sc); free(m->ptr_to); free(m->tkind); free(m->tcomp); free(m->telem); free(m->var_sc); free(m->var_type);
-    free(m->loc); free(m->builtin); free(m->is_ptr);
+    free(m->loc); free(m->builtin); free(m->is_ptr); free(m->cval); free(m->patch);
     *outn = o.n;
     return o.w;
 }
@@ -321,7 +341,7 @@ uint32_t* y0_spvx_vs_capture(const uint32_t* w, size_t n, size_t* outn, y0_spvx_
     ssbo_t s;
     ssbo_types(m, &s);
     uint32_t outbuf = ssbo_var(m, s.p_st_u4, Y0_SPVX_VS_OUT);
-    uint32_t params = ssbo_var(m, s.p_st_u, Y0_SPVX_VS_PARAMS);
+    uint32_t params = ssbo_var(m, s.p_st_u_ro, Y0_SPVX_VS_PARAMS);
     uint32_t vidx = 0;
     for (uint32_t id = 1; id < m->bound; id++) if (m->var_sc[id] == SpvStorageClassInput && m->builtin[id] == SpvBuiltInVertexIndex) vidx = id;
     int added_vidx = 0;
@@ -444,11 +464,11 @@ uint32_t* y0_spvx_gs_compute(const uint32_t* w, size_t n, size_t* outn, y0_spvx_
     base_types(m);
     ssbo_t s;
     ssbo_types(m, &s);
-    uint32_t inbuf = ssbo_var(m, s.p_st_u4, Y0_SPVX_GS_IN);
+    uint32_t inbuf = ssbo_var(m, s.p_st_u4_ro, Y0_SPVX_GS_IN);
     uint32_t outbuf = ssbo_var(m, s.p_st_u4, Y0_SPVX_GS_OUT);
     uint32_t idxbuf = ssbo_var(m, s.p_st_u, Y0_SPVX_GS_IDX);
-    uint32_t verts = ssbo_var(m, s.p_st_u, Y0_SPVX_GS_VERTS);
-    uint32_t params = ssbo_var(m, s.p_st_u, Y0_SPVX_GS_PARAMS);
+    uint32_t verts = ssbo_var(m, s.p_st_u_ro, Y0_SPVX_GS_VERTS);
+    uint32_t params = ssbo_var(m, s.p_st_u_ro, Y0_SPVX_GS_PARAMS);
     uint32_t gid = nid(m);
     ins(&m->sec[S_TYPES], SpvOpVariable, 3, type_ptr(m, SpvStorageClassInput, m->t_uv3), gid, SpvStorageClassInput);
     ins(&m->sec[S_ANNOT], SpvOpDecorate, 3, gid, SpvDecorationBuiltIn, SpvBuiltInGlobalInvocationId);
@@ -589,6 +609,226 @@ uint32_t* y0_spvx_gs_compute(const uint32_t* w, size_t n, size_t* outn, y0_spvx_
         ins(&f, SpvOpStore, 2, v_strip, cu(m, 0));
         ins(&f, SpvOpReturn, 0);
         ins(&f, SpvOpFunctionEnd, 0);
+    }
+    free(m->sec[S_FUNCS].w);
+    m->sec[S_FUNCS] = f;
+    return finish(m, outn);
+}
+
+int y0_spvx_inputs(const uint32_t* w, size_t n, y0_spvx_info* info) {
+    mod mm, *m = &mm;
+    memset(info, 0, sizeof *info);
+    if (parse(m, w, n)) return -1;
+    for (uint32_t id = 1; id < m->bound && info->nslots < 40; id++) {
+        if (m->var_sc[id] != SpvStorageClassInput) continue;
+        uint32_t t = m->var_type[id];
+        if (m->tkind[t] == 5 && !m->patch[id]) { if (m->tcomp[t] > (uint32_t)info->nin) info->nin = (int)m->tcomp[t]; t = m->telem[t]; }
+        if (m->tkind[t] == 5 || !m->tkind[t]) continue;
+        y0_spvx_slot* s = &info->slots[info->nslots++];
+        s->slot = m->loc[id]; s->loc = m->loc[id]; s->builtin = m->builtin[id]; s->patch = m->patch[id]; s->kind = m->tkind[t]; s->comps = m->tcomp[t];
+    }
+    size_t on;
+    free(finish(m, &on));
+    return 0;
+}
+
+uint32_t* y0_spvx_hs_compute(const uint32_t* w, size_t n, size_t* outn, y0_spvx_info* info) {
+    mod mm, *m = &mm;
+    memset(info, 0, sizeof *info);
+    if (parse(m, w, n) || m->model != SpvExecutionModelTessellationControl) return NULL;
+    const wb* md = &m->sec[S_MODE];
+    for (size_t i = 0; i < md->n;) {
+        uint32_t op = md->w[i] & 0xffff, len = md->w[i] >> 16;
+        if (op == SpvOpExecutionMode && md->w[i + 1] == m->main_id) {
+            uint32_t mode = md->w[i + 2];
+            if (mode == SpvExecutionModeTriangles) info->domain = 1;
+            if (mode == SpvExecutionModeQuads) info->domain = 2;
+            if (mode == SpvExecutionModeIsolines) info->domain = 3;
+            if (mode == SpvExecutionModeOutputVertices) info->maxout = md->w[i + 3];
+            if (mode == SpvExecutionModeSpacingEqual) info->spacing = 0;
+            if (mode == SpvExecutionModeSpacingFractionalEven) info->spacing = 1;
+            if (mode == SpvExecutionModeSpacingFractionalOdd) info->spacing = 2;
+            if (mode == SpvExecutionModeVertexOrderCw) info->cw = 1;
+        }
+        i += len;
+    }
+    if (!info->domain || !info->maxout) return NULL;
+    uint32_t in_vars[64], nin_vars = 0, cp_outs[64], ncp = 0, pt_outs[64], npt = 0, outer = 0, inner = 0, invid = 0, primid = 0;
+    int pslot = 0;
+    for (uint32_t id = 1; id < m->bound; id++) {
+        uint32_t t = m->var_type[id];
+        if (m->var_sc[id] == SpvStorageClassInput) {
+            if (m->builtin[id] == SpvBuiltInInvocationId) invid = id;
+            else if (m->builtin[id] == SpvBuiltInPrimitiveId) primid = id;
+            else if (m->tkind[t] == 5 && slot_for(m, id) >= 0 && nin_vars < 64) { in_vars[nin_vars++] = id; info->nin = (int)m->tcomp[t]; }
+        } else if (m->var_sc[id] == SpvStorageClassOutput) {
+            if (m->builtin[id] == SpvBuiltInTessLevelOuter) outer = id;
+            else if (m->builtin[id] == SpvBuiltInTessLevelInner) inner = id;
+            else if (m->patch[id]) {
+                if (m->tkind[t] == 5 || npt >= 64 || m->loc[id] < 0) continue;
+                pt_outs[npt++] = id;
+                if (info->nslots < 40) {
+                    y0_spvx_slot* s = &info->slots[info->nslots++];
+                    s->slot = pslot++; s->loc = m->loc[id]; s->builtin = -1; s->patch = 1; s->kind = m->tkind[t]; s->comps = m->tcomp[t];
+                }
+            } else if (m->tkind[t] == 5 && slot_for(m, id) >= 0 && ncp < 64) {
+                uint32_t et = m->telem[t];
+                cp_outs[ncp++] = id;
+                info_add(info, slot_for(m, id), m->tkind[et], m->tcomp[et], m->builtin[id], m->loc[id]);
+            }
+        }
+    }
+    info->pstride = pslot ? pslot : 1;
+    privatize_to(m, 1, SpvStorageClassWorkgroup);
+    {
+        wb c = { 0 };
+        const wb* o = &m->sec[S_CAP];
+        int shader = 0;
+        for (size_t i = 0; i < o->n;) {
+            uint32_t len = o->w[i] >> 16, cp = o->w[i + 1];
+            if (cp == SpvCapabilityShader) shader = 1;
+            if (cp != SpvCapabilityTessellation && cp != SpvCapabilityTessellationPointSize) wcat(&c, o->w + i, len);
+            i += len;
+        }
+        if (!shader) ins(&c, SpvOpCapability, 1, SpvCapabilityShader);
+        free(m->sec[S_CAP].w);
+        m->sec[S_CAP] = c;
+    }
+    base_types(m);
+    ssbo_t s;
+    ssbo_types(m, &s);
+    uint32_t inbuf = ssbo_var(m, s.p_st_u4_ro, Y0_SPVX_HS_IN);
+    uint32_t outbuf = ssbo_var(m, s.p_st_u4, Y0_SPVX_HS_OUT);
+    uint32_t patchbuf = ssbo_var(m, s.p_st_u4, Y0_SPVX_HS_PATCH);
+    uint32_t facbuf = ssbo_var(m, s.p_st_u, Y0_SPVX_HS_FACTORS);
+    uint32_t verts = ssbo_var(m, s.p_st_u_ro, Y0_SPVX_HS_VERTS);
+    uint32_t params = ssbo_var(m, s.p_st_u_ro, Y0_SPVX_HS_PARAMS);
+    uint32_t wgid = nid(m), lid = nid(m);
+    ins(&m->sec[S_TYPES], SpvOpVariable, 3, type_ptr(m, SpvStorageClassInput, m->t_uv3), wgid, SpvStorageClassInput);
+    ins(&m->sec[S_TYPES], SpvOpVariable, 3, type_ptr(m, SpvStorageClassInput, m->t_uv3), lid, SpvStorageClassInput);
+    ins(&m->sec[S_ANNOT], SpvOpDecorate, 3, wgid, SpvDecorationBuiltIn, SpvBuiltInWorkgroupId);
+    ins(&m->sec[S_ANNOT], SpvOpDecorate, 3, lid, SpvDecorationBuiltIn, SpvBuiltInLocalInvocationId);
+    uint32_t glsl = 0;
+    for (size_t i = 0; i < m->sec[S_IMPORT].n;) {
+        uint32_t len = m->sec[S_IMPORT].w[i] >> 16;
+        if (!memcmp(m->sec[S_IMPORT].w + i + 2, "GLSL.std.450", 12)) glsl = m->sec[S_IMPORT].w[i + 1];
+        i += len;
+    }
+    if (!glsl) {
+        glsl = nid(m);
+        uint32_t nm[4];
+        memcpy(nm, "GLSL.std.450\0\0\0", 16);
+        ins(&m->sec[S_IMPORT], SpvOpExtInstImport, 5, glsl, nm[0], nm[1], nm[2], nm[3]);
+    }
+    uint32_t v2f = type_vec(m, m->t_float, 2);
+    uint32_t v_prim = priv_var(m, m->t_uint), v_iid = priv_var(m, m->t_uint);
+    free(m->sec[S_ENTRY].w);
+    memset(&m->sec[S_ENTRY], 0, sizeof m->sec[S_ENTRY]);
+    ins(&m->sec[S_ENTRY], SpvOpEntryPoint, 6, SpvExecutionModelGLCompute, m->main_id, 0x6e69616d, 0, wgid, lid);
+    free(m->sec[S_MODE].w);
+    memset(&m->sec[S_MODE], 0, sizeof m->sec[S_MODE]);
+    ins(&m->sec[S_MODE], SpvOpExecutionMode, 5, m->main_id, SpvExecutionModeLocalSize, (uint32_t)info->maxout, 1, 1);
+    wb f = { 0 };
+    const wb* src = &m->sec[S_FUNCS];
+    uint32_t cur_fn = 0;
+    int pending = 0, done = 0;
+    for (size_t i = 0; i < src->n;) {
+        uint32_t op = src->w[i] & 0xffff, len = src->w[i] >> 16;
+        if (op == SpvOpFunction) cur_fn = src->w[i + 2];
+        if (pending && op != SpvOpVariable) {
+            pending = 0;
+            uint32_t g = ld(m, &f, m->t_uv3, wgid), l = ld(m, &f, m->t_uv3, lid);
+            uint32_t p = nid(m), iid = nid(m);
+            ins(&f, SpvOpCompositeExtract, 4, m->t_uint, p, g, 0);
+            ins(&f, SpvOpCompositeExtract, 4, m->t_uint, iid, l, 0);
+            ins(&f, SpvOpStore, 2, v_prim, p);
+            ins(&f, SpvOpStore, 2, v_iid, iid);
+            if (invid) {
+                uint32_t t = m->var_type[invid], v = iid;
+                if (t != m->t_uint) { v = nid(m); ins(&f, SpvOpBitcast, 3, t, v, iid); }
+                ins(&f, SpvOpStore, 2, invid, v);
+            }
+            if (primid) {
+                uint32_t t = m->var_type[primid], v = p;
+                if (t != m->t_uint) { v = nid(m); ins(&f, SpvOpBitcast, 3, t, v, p); }
+                ins(&f, SpvOpStore, 2, primid, v);
+            }
+            uint32_t istride = load_u(m, &f, &s, params, cu(m, 0));
+            uint32_t vbase = bin(m, &f, SpvOpIMul, m->t_uint, p, cu(m, (uint32_t)info->nin));
+            for (uint32_t k = 0; k < nin_vars; k++) {
+                uint32_t var = in_vars[k], et = m->telem[m->var_type[var]];
+                uint32_t pe = type_ptr(m, SpvStorageClassPrivate, et);
+                for (int j = 0; j < info->nin; j++) {
+                    uint32_t vi = load_u(m, &f, &s, verts, bin(m, &f, SpvOpIAdd, m->t_uint, vbase, cu(m, (uint32_t)j)));
+                    uint32_t a = bin(m, &f, SpvOpIAdd, m->t_uint, bin(m, &f, SpvOpIMul, m->t_uint, vi, istride), cu(m, (uint32_t)slot_for(m, var)));
+                    uint32_t pp = nid(m);
+                    ins(&f, SpvOpAccessChain, 5, s.p_u4, pp, inbuf, cu(m, 0), a);
+                    uint32_t val = from_u4(m, &f, et, ld(m, &f, m->t_uv4, pp));
+                    uint32_t dst = nid(m);
+                    ins(&f, SpvOpAccessChain, 4, pe, dst, var, cu(m, (uint32_t)j));
+                    ins(&f, SpvOpStore, 2, dst, val);
+                }
+            }
+        }
+        if (op == SpvOpReturn && cur_fn == m->main_id) {
+            ins(&f, SpvOpControlBarrier, 3, cu(m, SpvScopeWorkgroup), cu(m, SpvScopeWorkgroup), cu(m, 0x108));
+            uint32_t p = ld(m, &f, m->t_uint, v_prim), iid = ld(m, &f, m->t_uint, v_iid);
+            uint32_t ostride = load_u(m, &f, &s, params, cu(m, 1));
+            uint32_t at = bin(m, &f, SpvOpIMul, m->t_uint, bin(m, &f, SpvOpIAdd, m->t_uint, bin(m, &f, SpvOpIMul, m->t_uint, p, cu(m, (uint32_t)info->maxout)), iid), ostride);
+            for (uint32_t k = 0; k < ncp; k++) {
+                uint32_t var = cp_outs[k], et = m->telem[m->var_type[var]];
+                uint32_t pe = type_ptr(m, SpvStorageClassWorkgroup, et), src_p = nid(m);
+                ins(&f, SpvOpAccessChain, 4, pe, src_p, var, iid);
+                uint32_t u = to_u4(m, &f, et, ld(m, &f, et, src_p));
+                uint32_t a = bin(m, &f, SpvOpIAdd, m->t_uint, at, cu(m, (uint32_t)slot_for(m, var)));
+                uint32_t pp = nid(m);
+                ins(&f, SpvOpAccessChain, 5, s.p_u4, pp, outbuf, cu(m, 0), a);
+                ins(&f, SpvOpStore, 2, pp, u);
+            }
+            uint32_t first = bin(m, &f, SpvOpIEqual, m->t_bool, iid, cu(m, 0));
+            uint32_t lp = nid(m), lafter = nid(m);
+            ins(&f, SpvOpSelectionMerge, 2, lafter, 0);
+            ins(&f, SpvOpBranchConditional, 3, first, lp, lafter);
+            ins(&f, SpvOpLabel, 1, lp);
+            uint32_t pstride = load_u(m, &f, &s, params, cu(m, 2));
+            uint32_t pat = bin(m, &f, SpvOpIMul, m->t_uint, p, pstride);
+            for (uint32_t k = 0; k < npt; k++) {
+                uint32_t var = pt_outs[k], t = m->var_type[var];
+                uint32_t u = to_u4(m, &f, t, ld(m, &f, t, var));
+                uint32_t pp = nid(m);
+                ins(&f, SpvOpAccessChain, 5, s.p_u4, pp, patchbuf, cu(m, 0), bin(m, &f, SpvOpIAdd, m->t_uint, pat, cu(m, k)));
+                ins(&f, SpvOpStore, 2, pp, u);
+            }
+            uint32_t pf = type_ptr(m, SpvStorageClassWorkgroup, m->t_float);
+            uint32_t lv[6], nl = info->domain == 2 ? 6 : 4;
+            for (uint32_t k = 0; k < 6; k++) lv[k] = 0;
+            for (uint32_t k = 0; k < nl; k++) {
+                uint32_t var = 0, idx = 0;
+                if (info->domain == 2) { var = k < 4 ? outer : inner; idx = k < 4 ? k : k - 4; }
+                else { var = k < 3 ? outer : inner; idx = k < 3 ? k : 0; }
+                if (!var) { lv[k] = 0; continue; }
+                uint32_t pp = nid(m);
+                ins(&f, SpvOpAccessChain, 4, pf, pp, var, cu(m, idx));
+                lv[k] = ld(m, &f, m->t_float, pp);
+            }
+            uint32_t zf = 0;
+            for (uint32_t k = 0; k < nl; k++) if (!lv[k]) {
+                if (!zf) { zf = nid(m); ins(&m->sec[S_TYPES], SpvOpConstant, 3, m->t_float, zf, 0); }
+                lv[k] = zf;
+            }
+            uint32_t nw = nl / 2;
+            for (uint32_t k = 0; k < nw; k++) {
+                uint32_t v = nid(m), packed = nid(m);
+                ins(&f, SpvOpCompositeConstruct, 4, v2f, v, lv[2 * k], lv[2 * k + 1]);
+                ins(&f, SpvOpExtInst, 5, m->t_uint, packed, glsl, 58, v);
+                store_u(m, &f, &s, facbuf, bin(m, &f, SpvOpIAdd, m->t_uint, bin(m, &f, SpvOpIMul, m->t_uint, p, cu(m, nw)), cu(m, k)), packed);
+            }
+            ins(&f, SpvOpBranch, 1, lafter);
+            ins(&f, SpvOpLabel, 1, lafter);
+        }
+        wcat(&f, src->w + i, len);
+        if (op == SpvOpLabel && cur_fn == m->main_id && !done) { pending = 1; done = 1; }
+        i += len;
     }
     free(m->sec[S_FUNCS].w);
     m->sec[S_FUNCS] = f;
