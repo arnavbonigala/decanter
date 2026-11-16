@@ -1,47 +1,89 @@
 # y0recomp
 
-Groundwork for a static recompiler that turns the x86-64 Windows build of
-Yakuza 0 into native ARM64 code, built around provable 1:1 correctness via
-differential verification against a reference x86-64 executor (Unicorn).
+Yakuza 0 running natively on Apple Silicon Macs. No Wine, no Rosetta, no emulator.
 
-This repo contains only tooling. No game bytes, disassembly, or lifted game
-code is committed; everything derived from the binary is written to `out/`
-(gitignored).
+y0recomp statically recompiles the x86-64 Windows executable into ARM64 C, then links it against a native macOS host that implements the Windows, Direct3D 11 and XAudio2 APIs the game calls on Cocoa, Metal and CoreAudio. The result is one ordinary macOS app that runs the game's own code at native speed.
 
-## Layout
-- `y0pe.py` - PE loader, section/import/export/TLS parsing, .pdata function table, unwind-info walk.
-- `analyze.py` - full static analysis, writes `out/analysis.json` (see REPORT.md).
-- `lift.py` - x86-64 -> C instruction lifter (register-file + flat memory model).
-- `liftfn.py` - function-level lifter: control flow, calls, .pdata and recursive-descent (non-pdata) functions.
-- `coverage.py` - how much of the binary the lifter handles; writes `out/coverage.json`.
-- `driver.c` - native ARM64 test driver: maps the image, runs a lifted function per forked child.
-- `harness.py` - function-level differential harness: pointer-rich random and edge-case inputs, Unicorn vs lifted, compares GPRs, flags, XMM and scratch memory. `Y0_CLOSURE=1` tests non-leaf functions together with their callee closure.
-- `isa_test.py` - instruction-level conformance suite: about 1,180 single-instruction snippets assembled with clang and differentially tested; known reference bugs are reported separately.
-- `emit.py` - emits the full lifted corpus as sharded C + dispatch table for the host runtime.
-- `include/y0ctx.h`, `include/y0rt.h` - the guest CPU-state ABI and lifter runtime helpers.
+This repository contains only tooling. You need your own copy of the game (the GOG release). No game files, disassembly or recompiled game code are included, and everything derived from your executable stays in `out/`, which git ignores.
 
-## Build / run
+## Status
+
+- Boots to the title screen, starts a new game, plays cutscenes with audio, and runs free roam.
+- Native macOS fullscreen, keyboard, mouse (including side buttons), and the same Discord "Playing" status the Windows build gets.
+- Performance on an Apple M3: cutscenes 105 to 240 fps, dialogue scenes around 100 fps, free roam in Kamurocho around 57 fps.
+- Combat, saving, loading and the full story have not yet been played through end to end.
+
+## How it works
+
+| Stage | What it does |
+|---|---|
+| Analysis | Parses the PE, the `.pdata` function table and unwind info, and finds every function including ones reached only through pointers |
+| Lifting | Translates all 54,784 functions to C over a guest CPU state, with promoted registers, per-flag liveness, NEON implementations of SSE, and x86 memory ordering (TSO) on loads and stores |
+| Verification | A differential harness runs each lifted function and the original x86-64 code (in Unicorn) on the same random inputs and compares registers, flags, vector state and memory |
+| Host | Maps the executable at its preferred base and implements its 244 imports natively: kernel, files, threads, windows and input on Cocoa, D3D11 and DXGI on Metal, shaders through vkd3d-shader and SPIRV-Cross, XAudio2 on CoreAudio, and Win64 structured exception handling over the game's own unwind data |
+| App | Packages the build as a double-clickable `.app` with the icon taken from your executable |
+
+More detail on the analysis and verification results is in [REPORT.md](REPORT.md), and on the runtime in [host/README.md](host/README.md).
+
+## Requirements
+
+- An Apple Silicon Mac (developed and tested on macOS 26)
+- Xcode command line tools and [Homebrew](https://brew.sh)
+- Yakuza 0 for Windows from GOG, installed or copied to a folder on the Mac
+- About 4 GB of free space for the build, plus the game itself
+
+## Build
+
 ```
-python3 -m venv .venv && .venv/bin/pip install capstone pefile unicorn
-.venv/bin/python analyze.py
-.venv/bin/python coverage.py
-.venv/bin/python harness.py <n_funcs> <iters> <seed>
-Y0_CLOSURE=1 .venv/bin/python harness.py <n_roots> <iters> <seed>
-.venv/bin/python isa_test.py <iters> <seed>
-.venv/bin/python emit.py
+git clone <this repository> y0recomp && cd y0recomp
+tools/setup.sh
+Y0_EXE=/path/to/Yakuza0/Yakuza0.exe tools/pipeline.sh
 ```
 
-## ABI
-Lifted functions are `void f_<rva_hex>(y0_ctx* c)`, Windows x64 calling
-convention on the guest state, identity memory mapping (guest pointer == host
-pointer), image mapped at its preferred base 0x140000000. Indirect
-calls/jumps and imports route through `y0_dispatch(c, va)`. See `include/`.
+`setup.sh` installs SPIRV-Cross and the Python packages, builds vkd3d-shader into `deps/`, and downloads the D3D11 and DXGI interface definitions from Wine. `pipeline.sh` recompiles the executable, runs the instruction-semantics tests and a sample of the differential harness, and links `out/build/y0game`. The first run takes a while: most of it is compiling the recompiled code.
 
-Lifted C compiles with `clang -std=gnu11 -O1 -ffp-contract=off -I include`.
-`-ffp-contract=off` is required: contracting a multiply and add into one fused
-instruction changes rounding. `-DY0_TSO` turns every guest load and store into
-acquire/release for x86 memory ordering under threads. `-DY0_NO_RETCHECK`
-drops the per-call check that a callee left its return address intact.
+## Play
 
-Test results, the list of bugs found, and what the tests do not prove are in
-REPORT.md.
+Build the app, then drag `out/Yakuza 0.app` into Applications:
+
+```
+tools/make_app.sh games/yakuza0
+```
+
+The first launch asks for your game folder and remembers it. Saves and settings live in `~/Library/Application Support/Yakuza0`, and the log goes to `~/Library/Logs/Yakuza 0.log`.
+
+To run from the terminal instead:
+
+```
+out/build/y0game /path/to/Yakuza0
+```
+
+## Options
+
+| Variable | Effect |
+|---|---|
+| `Y0_WINDOWED=1` | Keep a window when the game asks for fullscreen |
+| `Y0_NO_DISCORD=1` | Do not report Discord activity |
+| `Y0_ASSUME_ACTIVE=1` | Keep running while the window is in the background |
+| `Y0_CS=1` | Replay Direct3D calls on a separate thread |
+| `Y0_TRACE=1` | Log every imported API call |
+| `Y0_PASSPROF=1` | Print per-pass GPU timings |
+
+## Tests
+
+```
+.venv/bin/python harness.py <functions> <iterations> <seed>
+Y0_CLOSURE=1 .venv/bin/python harness.py <roots> <iterations> <seed>
+.venv/bin/python isa_test.py <iterations> <seed>
+tools/bench.sh games/yakuza0/walk.route
+```
+
+The harness and ISA suite compare the recompiled code against the original instructions, so a failure names the exact function or instruction that diverges. `bench.sh` drives the game through a scripted route and reports frame rate and GPU time.
+
+## Other games
+
+Game-specific settings live in `games/<name>/`: an `app.conf` with the app name, executable and Discord id, and benchmark routes. The lifter and host are not tied to Yakuza 0, though each new game will exercise Windows APIs and instructions the host does not cover yet.
+
+## Legal
+
+vkd3d and the Wine interface definitions fetched by `setup.sh` are under the LGPL 2.1 and remain separate downloads. Yakuza 0 is a trademark of SEGA; this project is not affiliated with or endorsed by SEGA or GOG.
