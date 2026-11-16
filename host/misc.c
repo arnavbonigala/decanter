@@ -1,3 +1,4 @@
+#include <dirent.h>
 #include "host.h"
 #include "com.h"
 #include <string.h>
@@ -66,6 +67,28 @@ static uint64_t steam_remote(y0_ctx* c, int slot) {
     case 13: case 14: remote_path((const char*)c->rdx, path, sizeof path); return stat(path, &sb) == 0;
     case 15: remote_path((const char*)c->rdx, path, sizeof path); return stat(path, &sb) == 0 ? (uint32_t)sb.st_size : 0;
     case 16: remote_path((const char*)c->rdx, path, sizeof path); return stat(path, &sb) == 0 ? (uint64_t)sb.st_mtime : 0;
+    case 18: case 19: {
+        static char names[256][256];
+        static int32_t sizes[256];
+        int n = 0;
+        remote_path("", path, sizeof path);
+        DIR* d = opendir(path);
+        struct dirent* e;
+        while (d && (e = readdir(d)) && n < 256) {
+            if (e->d_name[0] == '.') continue;
+            char full[1900];
+            snprintf(full, sizeof full, "%s/%s", path, e->d_name);
+            if (stat(full, &sb) || !S_ISREG(sb.st_mode)) continue;
+            snprintf(names[n], sizeof names[n], "%s", e->d_name);
+            sizes[n++] = (int32_t)sb.st_size;
+        }
+        if (d) closedir(d);
+        if (slot == 18) return n;
+        int i = (int)c->rdx;
+        if (i < 0 || i >= n) return 0;
+        if (c->r8) *(int32_t*)c->r8 = sizes[i];
+        return (uint64_t)names[i];
+    }
     case 20: if (c->rdx) *(uint64_t*)c->rdx = 1ull << 30; if (c->r8) *(uint64_t*)c->r8 = 1ull << 30; return 1;
     default: return 0;
     }
