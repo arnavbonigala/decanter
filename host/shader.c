@@ -9,7 +9,8 @@ typedef struct {
     char* msl;
     char entry[64];
     int stage;
-    uint32_t cb_mask, srv_mask, sampler_mask;
+    uint32_t cb_mask, srv_mask, sampler_mask, uav_mask, srv_buf_mask, uav_buf_mask;
+    uint32_t tg[3];
 } y0_shader_out;
 
 static unsigned base_for(enum vkd3d_shader_descriptor_type t) {
@@ -49,6 +50,9 @@ int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out) {
             if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV) out->cb_mask |= 1u << d->register_index;
             if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SRV) out->srv_mask |= 1u << d->register_index;
             if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER) out->sampler_mask |= 1u << d->register_index;
+            if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_UAV) out->uav_mask |= 1u << d->register_index;
+            if (d->resource_type == VKD3D_SHADER_RESOURCE_BUFFER && d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SRV) out->srv_buf_mask |= 1u << d->register_index;
+            if (d->resource_type == VKD3D_SHADER_RESOURCE_BUFFER && d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_UAV) out->uav_buf_mask |= 1u << d->register_index;
         }
     }
     unsigned nb = scan.descriptor_count;
@@ -83,20 +87,22 @@ int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out) {
     spvc_compiler_create_compiler_options(comp, &opts);
     spvc_compiler_options_set_uint(opts, SPVC_COMPILER_OPTION_MSL_VERSION, SPVC_MAKE_MSL_VERSION(2, 3, 0));
     spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ENABLE_DECORATION_BINDING, SPVC_FALSE);
+    spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_TEXTURE_BUFFER_NATIVE, SPVC_TRUE);
     spvc_compiler_install_compiler_options(comp, opts);
     SpvExecutionModel model = spvc_compiler_get_execution_model(comp);
-    out->stage = model == SpvExecutionModelVertex ? 1 : 0;
-    for (int kind = 0; kind < 3; kind++)
+    out->stage = model == SpvExecutionModelVertex ? 1 : model == SpvExecutionModelGLCompute ? 2 : 0;
+    for (int i = 0; i < 3; i++) out->tg[i] = spvc_compiler_get_execution_mode_argument_by_index(comp, SpvExecutionModeLocalSize, i);
+    for (int kind = 0; kind < 4; kind++)
         for (unsigned r = 0; r < 32; r++) {
-            uint32_t mask = kind == 0 ? out->cb_mask : kind == 1 ? out->srv_mask : out->sampler_mask;
+            uint32_t mask = kind == 0 ? out->cb_mask : kind == 1 ? out->srv_mask : kind == 2 ? out->sampler_mask : out->uav_mask;
             if (!(mask & (1u << r))) continue;
             spvc_msl_resource_binding rb;
             spvc_msl_resource_binding_init(&rb);
             rb.stage = model;
             rb.desc_set = 0;
-            rb.binding = (kind == 0 ? BIND_CBV : kind == 1 ? BIND_SRV : BIND_SAMPLER) + r;
-            rb.msl_buffer = r;
-            rb.msl_texture = r;
+            rb.binding = (kind == 0 ? BIND_CBV : kind == 1 ? BIND_SRV : kind == 2 ? BIND_SAMPLER : BIND_UAV) + r;
+            rb.msl_buffer = kind == 3 ? 16 + r : r;
+            rb.msl_texture = kind == 3 ? 64 + r : r;
             rb.msl_sampler = r;
             spvc_compiler_msl_add_resource_binding(comp, &rb);
         }

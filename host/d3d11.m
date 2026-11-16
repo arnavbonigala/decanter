@@ -11,7 +11,8 @@ typedef struct {
     char* msl;
     char entry[64];
     int stage;
-    uint32_t cb_mask, srv_mask, sampler_mask;
+    uint32_t cb_mask, srv_mask, sampler_mask, uav_mask, srv_buf_mask, uav_buf_mask;
+    uint32_t tg[3];
 } y0_shader_out;
 int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out);
 
@@ -93,7 +94,12 @@ typedef struct res {
     uint32_t blob_len;
     isgn sig[32];
     int nsig;
-    uint32_t cb_mask, srv_mask, sampler_mask;
+    uint32_t cb_mask, srv_mask, sampler_mask, uav_mask, srv_buf_mask, uav_buf_mask;
+    uint32_t tg[3];
+    id<MTLComputePipelineState> cpso;
+    id<MTLTexture> buf_tex;
+    __unsafe_unretained id<MTLBuffer> buf_tex_src;
+    int gpu_written;
     uint64_t id;
     com_obj* self;
     char* msl;
@@ -424,7 +430,7 @@ static void destroy_res_now(void* h) {
     live_res[r->kind]--;
     free(r->staging);
     free(r->blob);
-    r->tex = nil; r->view_tex = nil; r->buf = nil; r->fn = nil; r->samp = nil; r->rb_buf = nil; r->rb_cmd = nil;
+    r->tex = nil; r->view_tex = nil; r->buf = nil; r->fn = nil; r->samp = nil; r->rb_buf = nil; r->rb_cmd = nil; r->cpso = nil; r->buf_tex = nil;
     free(r);
 }
 
@@ -526,7 +532,7 @@ static com_obj* make_buffer(const uint32_t* desc, const uint8_t* init) {
     res* r = new_res(K_BUF);
     memcpy(r->desc, desc, 24);
     r->bytes = desc[0];
-    r->buf = [dev newBufferWithLength:r->bytes ? r->bytes : 16 options:MTLResourceStorageModeShared];
+    r->buf = [dev newBufferWithLength:r->bytes ? (r->bytes + 15) & ~15u : 16 options:MTLResourceStorageModeShared];
     if (init && *(uint64_t*)init) memcpy([r->buf contents], *(void**)init, r->bytes);
     return com_new(&cls_buffer, r);
 }
@@ -592,7 +598,7 @@ M(dev_CreateTexture3D) {
     td.pixelFormat = mtl_format(r->format, 0);
     if (td.pixelFormat == MTLPixelFormatInvalid) td.pixelFormat = MTLPixelFormatRGBA8Unorm;
     td.width = d[0]; td.height = d[1]; td.depth = d[2]; td.mipmapLevelCount = r->mips;
-    td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+    td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView | ((d[7] & 0x80) ? MTLTextureUsageShaderWrite : 0);
     r->tex = [dev newTextureWithDescriptor:td];
     const uint8_t* init = (const uint8_t*)c->r8;
     if (init && *(uint64_t*)init) {
@@ -662,7 +668,7 @@ static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len
     static uint32_t next_sid;
     r->sid = ++next_sid;
     if (code && len) { r->blob = malloc(len); memcpy(r->blob, code, len); r->blob_len = (uint32_t)len; }
-    if (cls == &cls_vs || cls == &cls_ps) {
+    if (cls == &cls_vs || cls == &cls_ps || cls == &cls_cs) {
         y0_shader_out so;
         double t0 = CACurrentMediaTime();
         if (y0_translate_shader(code, len, &so) == 0) {
@@ -698,11 +704,15 @@ static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len
             r->cb_mask = so.cb_mask;
             r->srv_mask = so.srv_mask;
             r->sampler_mask = so.sampler_mask;
+            r->uav_mask = so.uav_mask;
+            r->srv_buf_mask = so.srv_buf_mask;
+            r->uav_buf_mask = so.uav_buf_mask;
+            memcpy(r->tg, so.tg, sizeof r->tg);
             r->msl = so.msl;
             snprintf(r->entry, sizeof r->entry, "%s", so.entry);
             if (getenv("Y0_DUMP_SHADERS")) {
                 char path[128];
-                snprintf(path, sizeof path, "/tmp/y0dump/%s_%u.metal", cls == &cls_vs ? "vs" : "ps", r->sid);
+                snprintf(path, sizeof path, "/tmp/y0dump/%s_%u.metal", cls == &cls_vs ? "vs" : cls == &cls_cs ? "cs" : "ps", r->sid);
                 FILE* f = fopen(path, "w");
                 if (f) { fputs(so.msl, f); fclose(f); }
             }
@@ -857,10 +867,12 @@ static struct {
     uint32_t topology;
     res* vs;
     res* ps;
-    res* cb[2][16];
-    uint32_t cb_first[2][16];
-    res* srv[2][32];
-    res* samp[2][16];
+    res* cb[3][16];
+    uint32_t cb_first[3][16];
+    res* srv[3][32];
+    res* samp[3][16];
+    res* cs;
+    res* uav[8];
     res* rtv[8];
     res* dsv;
     res* blend;
@@ -873,7 +885,7 @@ static struct {
     int32_t scissor[4];
     int dirty_targets;
     uint64_t gs, hs;
-    uint32_t ok, sy_cb[2], sy_srv[2], sy_samp[2], sy_vb;
+    uint32_t ok, sy_cb[3], sy_srv[3], sy_samp[3], sy_vb;
 } st;
 static id<MTLTexture> enc_rt[8], enc_ds, enc_bound[8];
 enum { OK_PSO = 1, OK_DSS = 2, OK_ENC = 4 };
@@ -1563,6 +1575,104 @@ M(ctx_VSSetShaderResources) { set_srvs(0, c); }
 M(ctx_PSSetShaderResources) { set_srvs(1, c); }
 M(ctx_VSSetSamplers) { set_samps(0, c); }
 M(ctx_PSSetSamplers) { set_samps(1, c); }
+M(ctx_CSSetShader) { st.cs = R((com_obj*)c->rdx); }
+M(ctx_CSSetConstantBuffers) { set_cbs(2, c); }
+M(ctx_CSSetShaderResources) { set_srvs(2, c); }
+M(ctx_CSSetSamplers) { set_samps(2, c); }
+M(ctx_CSSetUnorderedAccessViews) {
+    uint32_t first = (uint32_t)c->rdx, n = (uint32_t)c->r8;
+    uint64_t* b = (uint64_t*)c->r9;
+    for (uint32_t i = 0; i < n && first + i < 8; i++) st.uav[first + i] = b ? R((com_obj*)b[i]) : NULL;
+}
+static uint32_t fmt_bytes(uint32_t f) {
+    if (f >= 1 && f <= 4) return 16;
+    if (f >= 5 && f <= 8) return 12;
+    if (f >= 9 && f <= 22) return 8;
+    if (f >= 23 && f <= 47) return 4;
+    if (f >= 48 && f <= 59) return 2;
+    if (f >= 60 && f <= 65) return 1;
+    return 4;
+}
+static id<MTLTexture> buffer_view(res* v, int write) {
+    res* t = v ? v->target : NULL;
+    if (!t || !t->buf) return nil;
+    if (v->buf_tex && v->buf_tex_src == t->buf) return v->buf_tex;
+    uint32_t f = v->desc[0], first = v->desc[2], num = v->desc[3], stride = t->desc[5];
+    MTLPixelFormat pf = f ? mtl_format(f, 0) : MTLPixelFormatR32Uint;
+    uint32_t eb = f ? fmt_bytes(f) : 4, off, width;
+    if (!f || f == 39 || f == 40 || f == 41 || f == 42) {
+        pf = (f == 41) ? MTLPixelFormatR32Float : (f == 43 ? MTLPixelFormatR32Sint : MTLPixelFormatR32Uint);
+        uint32_t es = (!f && stride) ? stride : 4;
+        off = first * es;
+        width = num * es / 4;
+        eb = 4;
+    } else {
+        off = first * eb;
+        width = num;
+    }
+    if (pf == MTLPixelFormatInvalid) pf = MTLPixelFormatR32Uint;
+    if (!width || off + width * eb > t->buf.length) width = (uint32_t)((t->buf.length - off) / eb);
+    MTLTextureDescriptor* td = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:pf width:width resourceOptions:MTLResourceStorageModeShared usage:MTLTextureUsageShaderRead | (write ? MTLTextureUsageShaderWrite : 0)];
+    v->buf_tex = [t->buf newTextureWithDescriptor:td offset:off bytesPerRow:(width * eb + 15) & ~15u];
+    v->buf_tex_src = t->buf;
+    return v->buf_tex;
+}
+static void gpu_sync(res* r) {
+    if (!r || !r->gpu_written) return;
+    end_enc();
+    st.dirty_targets = 1;
+    if (cmd) { [cmd commit]; cmd = nil; }
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    [cb commit];
+    [cb waitUntilCompleted];
+    r->gpu_written = 0;
+    n_readback_sync++;
+}
+static id<MTLTexture> dummy_buf_tex;
+M(ctx_Dispatch) {
+    n_dispatch++;
+    res* cs = st.cs;
+    if (!cs) return;
+    shader_ready(cs);
+    if (!cs->fn) return;
+    if (!cs->cpso) {
+        NSError* err = nil;
+        cs->cpso = [dev newComputePipelineStateWithFunction:cs->fn error:&err];
+        if (!cs->cpso) { fprintf(stderr, "[y0 d3d] compute pipeline error: %s\n", [[err localizedDescription] UTF8String]); return; }
+    }
+    if (!dummy_buf_tex) dummy_buf_tex = [zero_buf newTextureWithDescriptor:[MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:MTLPixelFormatR32Uint width:4 resourceOptions:MTLResourceStorageModeShared usage:MTLTextureUsageShaderRead] offset:0 bytesPerRow:16];
+    end_enc();
+    st.dirty_targets = 1;
+    begin_cmd();
+    id<MTLComputeCommandEncoder> ce = [cmd computeCommandEncoder];
+    [ce setComputePipelineState:cs->cpso];
+    for (uint32_t m = cs->cb_mask & 0xFFFF; m; m &= m - 1) {
+        int i = __builtin_ctz(m);
+        res* cr = st.cb[2][i];
+        [ce setBuffer:cr && cr->buf ? cr->buf : zero_buf offset:(NSUInteger)st.cb_first[2][i] * 16 atIndex:i];
+    }
+    for (uint32_t m = cs->srv_mask; m; m &= m - 1) {
+        int i = __builtin_ctz(m);
+        res* sr = st.srv[2][i];
+        id<MTLTexture> t = (cs->srv_buf_mask >> i) & 1 ? (buffer_view(sr, 0) ?: dummy_buf_tex) : (sr && sr->view_tex ? sr->view_tex : dummy_tex);
+        [ce setTexture:t atIndex:i];
+    }
+    for (uint32_t m = cs->sampler_mask & 0xFFFF; m; m &= m - 1) {
+        int i = __builtin_ctz(m);
+        res* sr = st.samp[2][i];
+        [ce setSamplerState:sr && sr->samp ? sr->samp : dummy_samp atIndex:i];
+    }
+    for (uint32_t m = cs->uav_mask & 0xFF; m; m &= m - 1) {
+        int i = __builtin_ctz(m);
+        res* u = st.uav[i];
+        id<MTLTexture> t = (cs->uav_buf_mask >> i) & 1 ? buffer_view(u, 1) : (u ? u->view_tex : nil);
+        if (!t) { [ce endEncoding]; skip_noenc++; return; }
+        if (u->target) { u->target->wgen = cmd_gen; u->target->gpu_written = 1; }
+        [ce setTexture:t atIndex:64 + i];
+    }
+    [ce dispatchThreadgroups:MTLSizeMake((uint32_t)c->rdx, (uint32_t)c->r8, (uint32_t)c->r9) threadsPerThreadgroup:MTLSizeMake(cs->tg[0] ? cs->tg[0] : 1, cs->tg[1] ? cs->tg[1] : 1, cs->tg[2] ? cs->tg[2] : 1)];
+    [ce endEncoding];
+}
 static void put(uint64_t slot, res* r) {
     if (!slot) return;
     com_obj* o = r ? r->self : NULL;
@@ -1775,7 +1885,7 @@ M(ctx_CopyResource) {
     res* s = R((com_obj*)c->r8);
     if (!d || !s) return;
     n_copy++;
-    if (d->buf && s->buf) { memcpy([d->buf contents], [s->buf contents], d->bytes < s->bytes ? d->bytes : s->bytes); return; }
+    if (d->buf && s->buf) { gpu_sync(s); memcpy([d->buf contents], [s->buf contents], d->bytes < s->bytes ? d->bytes : s->bytes); return; }
     if (!d->tex || !s->tex) { n_copy_skip++; return; }
     if (!(d->tex.pixelFormat == s->tex.pixelFormat && d->tex.width == s->tex.width && d->tex.height == s->tex.height && d->tex.sampleCount == s->tex.sampleCount)) n_copy_skip++;
     end_enc();
@@ -1792,6 +1902,7 @@ M(ctx_CopySubresourceRegion) {
     res* s = R((com_obj*)ARG(c, 6));
     n_copy++;
     if (d && s && d->buf && s->buf) {
+        gpu_sync(s);
         const uint32_t* bx = (const uint32_t*)ARG(c, 8);
         uint32_t dx = (uint32_t)c->r9, so = bx ? bx[0] : 0, len = bx ? bx[3] - bx[0] : s->bytes;
         if (so > s->bytes || dx > d->bytes) return;
@@ -1866,7 +1977,6 @@ M(ctx_GetContextFlags) { RET(c, 0); }
 M(ctx_Flush) { end_enc(); if (cmd) { [cmd commit]; cmd = nil; } st.dirty_targets = 1; }
 
 static void ctx_ExecuteCommandList(y0_ctx* c);
-static void ctx_Dispatch(y0_ctx* c) { n_dispatch++; }
 static const com_method ctx_methods[] = {
     { "ExecuteCommandList", ctx_ExecuteCommandList },
     { "ClearRenderTargetView", ctx_ClearRenderTargetView }, { "ClearDepthStencilView", ctx_ClearDepthStencilView },
@@ -1877,15 +1987,15 @@ static const com_method ctx_methods[] = {
     { "ClearState", ctx_ClearState }, { "IASetInputLayout", ctx_IASetInputLayout }, { "IASetVertexBuffers", ctx_IASetVertexBuffers },
     { "IASetIndexBuffer", ctx_IASetIndexBuffer }, { "IASetPrimitiveTopology", ctx_IASetPrimitiveTopology },
     { "VSSetShader", ctx_VSSetShader }, { "PSSetShader", ctx_PSSetShader }, { "GSSetShader", ctx_GSSetShader },
-    { "HSSetShader", ctx_HSSetShader }, { "DSSetShader", ctx_Ignore }, { "CSSetShader", ctx_Ignore },
+    { "HSSetShader", ctx_HSSetShader }, { "DSSetShader", ctx_Ignore }, { "CSSetShader", ctx_CSSetShader },
     { "HSSetConstantBuffers", ctx_Ignore }, { "HSSetShaderResources", ctx_Ignore }, { "HSSetSamplers", ctx_Ignore },
     { "DSSetConstantBuffers", ctx_Ignore }, { "DSSetShaderResources", ctx_Ignore }, { "DSSetSamplers", ctx_Ignore },
     { "VSSetConstantBuffers", ctx_VSSetConstantBuffers }, { "PSSetConstantBuffers", ctx_PSSetConstantBuffers },
-    { "GSSetConstantBuffers", ctx_Ignore }, { "CSSetConstantBuffers", ctx_Ignore },
+    { "GSSetConstantBuffers", ctx_Ignore }, { "CSSetConstantBuffers", ctx_CSSetConstantBuffers },
     { "VSSetShaderResources", ctx_VSSetShaderResources }, { "PSSetShaderResources", ctx_PSSetShaderResources },
-    { "GSSetShaderResources", ctx_Ignore }, { "CSSetShaderResources", ctx_Ignore }, { "VSSetSamplers", ctx_VSSetSamplers },
-    { "PSSetSamplers", ctx_PSSetSamplers }, { "GSSetSamplers", ctx_Ignore }, { "CSSetSamplers", ctx_Ignore },
-    { "CSSetUnorderedAccessViews", ctx_Ignore }, { "OMSetRenderTargets", ctx_OMSetRenderTargets },
+    { "GSSetShaderResources", ctx_Ignore }, { "CSSetShaderResources", ctx_CSSetShaderResources }, { "VSSetSamplers", ctx_VSSetSamplers },
+    { "PSSetSamplers", ctx_PSSetSamplers }, { "GSSetSamplers", ctx_Ignore }, { "CSSetSamplers", ctx_CSSetSamplers },
+    { "CSSetUnorderedAccessViews", ctx_CSSetUnorderedAccessViews }, { "OMSetRenderTargets", ctx_OMSetRenderTargets },
     { "OMSetRenderTargetsAndUnorderedAccessViews", ctx_OMSetRenderTargets }, { "OMSetBlendState", ctx_OMSetBlendState },
     { "OMSetDepthStencilState", ctx_OMSetDepthStencilState }, { "RSSetState", ctx_RSSetState },
     { "RSSetViewports", ctx_RSSetViewports }, { "RSSetScissorRects", ctx_RSSetScissorRects }, { "SetPredication", ctx_Ignore },
