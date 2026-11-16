@@ -242,6 +242,9 @@ static uint32_t vtx_size(uint32_t f) {
 }
 
 static uint64_t cmd_gen, frame_no;
+static uint32_t max_latency = 3;
+static pthread_mutex_t frame_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t frame_cv = PTHREAD_COND_INITIALIZER;
 static double gpu_ms_sum;
 static _Atomic uint64_t frame_done;
 static void begin_cmd(void) {
@@ -2309,7 +2312,12 @@ M(swap_Present) {
         begin_cmd();
         static int headless = -1;
         if (headless < 0 || frame_no % 60 == 0) headless = getenv("Y0_HEADLESS") || !access("/tmp/y0headless", F_OK);
-        if (headless) while (frame_done + 2 < frame_no) usleep(200);
+        static int lat_env = -1;
+        if (lat_env < 0) lat_env = getenv("Y0_MAXLAT") ? atoi(getenv("Y0_MAXLAT")) : 0;
+        uint32_t lat = headless ? 2 : lat_env ? (uint32_t)lat_env : max_latency;
+        pthread_mutex_lock(&frame_lock);
+        while (frame_no - frame_done >= lat) pthread_cond_wait(&frame_cv, &frame_lock);
+        pthread_mutex_unlock(&frame_lock);
         static _Atomic int unshown;
         id<CAMetalDrawable> d = nil;
         if (!headless && (sync || unshown < 2)) {
@@ -2328,7 +2336,7 @@ M(swap_Present) {
             [cmd presentDrawable:d];
         }
         uint64_t fn = ++frame_no;
-        [cmd addCompletedHandler:^(id<MTLCommandBuffer> b) { frame_done = fn; }];
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> b) { pthread_mutex_lock(&frame_lock); frame_done = fn; pthread_cond_broadcast(&frame_cv); pthread_mutex_unlock(&frame_lock); }];
         [cmd commit];
         if (getenv("Y0_PASSPROF")) [cmd waitUntilCompleted];
         cmd = nil;
@@ -2582,7 +2590,6 @@ M(dxd_QueryInterface) {
     com_out(c->r8, r);
     RET(c, HR_OK);
 }
-static uint32_t max_latency = 3;
 M(dxd_SetMaximumFrameLatency) { max_latency = (uint32_t)c->rdx ? (uint32_t)c->rdx : 3; RET(c, HR_OK); }
 M(dxd_GetMaximumFrameLatency) { if (c->rdx) *(uint32_t*)c->rdx = max_latency; RET(c, HR_OK); }
 M(dxd_GetParent) { addref(the_adapter); com_out(c->r8, the_adapter); RET(c, HR_OK); }

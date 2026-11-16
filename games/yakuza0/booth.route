@@ -1,0 +1,12 @@
+until present #
+wait 20
+0d
+wait 4
+0d
+wait 3
+0d
+wait 3
+0d
+wait 3
+0d
+wait 20
