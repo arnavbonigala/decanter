@@ -71,6 +71,7 @@ typedef struct res {
     id<MTLTexture> view_tex;
     id<MTLBuffer> buf;
     id<MTLFunction> fn;
+    dispatch_group_t compiling;
     id<MTLSamplerState> samp;
     uint32_t desc[80];
     uint32_t format;
@@ -418,6 +419,7 @@ static void com_defer_cs(void (*fn)(void*), void* arg) { if (cs_on) grave_push(f
 static void enc_forget(struct res* r);
 static void destroy_res_now(void* h) {
     res* r = h;
+    if (r->compiling) dispatch_group_wait(r->compiling, DISPATCH_TIME_FOREVER);
     enc_forget(r);
     live_res[r->kind]--;
     free(r->staging);
@@ -662,6 +664,7 @@ static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len
     if (code && len) { r->blob = malloc(len); memcpy(r->blob, code, len); r->blob_len = (uint32_t)len; }
     if (cls == &cls_vs || cls == &cls_ps) {
         y0_shader_out so;
+        double t0 = CACurrentMediaTime();
         if (y0_translate_shader(code, len, &so) == 0) {
             const char* od = getenv("Y0_SHADER_OVERRIDE");
             if (od) {
@@ -679,12 +682,19 @@ static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len
                     fprintf(stderr, "[y0 d3d] shader override %s\n", path);
                 }
             }
-            NSError* err = nil;
             MTLCompileOptions* o = [MTLCompileOptions new];
             o.languageVersion = MTLLanguageVersion2_3;
-            id<MTLLibrary> lib = [dev newLibraryWithSource:@(so.msl) options:o error:&err];
-            if (lib) r->fn = [lib newFunctionWithName:@(so.entry)];
-            else fprintf(stderr, "[y0 d3d] MSL compile error: %s\n", [[err localizedDescription] UTF8String]);
+            dispatch_group_t g = dispatch_group_create();
+            r->compiling = g;
+            dispatch_group_enter(g);
+            NSString* entry = @(so.entry);
+            [dev newLibraryWithSource:@(so.msl) options:o completionHandler:^(id<MTLLibrary> lib, NSError* err) {
+                if (lib) r->fn = [lib newFunctionWithName:entry];
+                else fprintf(stderr, "[y0 d3d] MSL compile error: %s\n", [[err localizedDescription] UTF8String]);
+                dispatch_group_leave(g);
+            }];
+            double dt = (CACurrentMediaTime() - t0) * 1000;
+            if (dt > 2 && getenv("Y0_HITCH")) fprintf(stderr, "[y0 hitch] shader %u %.1f ms\n", r->sid, dt);
             r->cb_mask = so.cb_mask;
             r->srv_mask = so.srv_mask;
             r->sampler_mask = so.sampler_mask;
@@ -1125,7 +1135,12 @@ static int link_shaders(res* vs, res* ps, id<MTLFunction>* vfn, id<MTLFunction>*
 }
 
 static MTLBlendFactor blend_factor(uint32_t d);
+static void shader_ready(res* r) {
+    if (r && r->compiling) { dispatch_group_wait(r->compiling, DISPATCH_TIME_FOREVER); r->compiling = nil; }
+}
 static id<MTLRenderPipelineState> get_pso(void) {
+    shader_ready(st.vs);
+    shader_ready(st.ps);
     if (!st.vs || !st.vs->fn) return nil;
     struct { uint64_t vs, ps, lay; uint32_t stride[16], rt[8], ds, samples, has_blend, blend[66]; } key;
     memset(&key, 0, sizeof key);
@@ -1196,7 +1211,10 @@ static id<MTLRenderPipelineState> get_pso(void) {
         if (enc_ds.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) pd.stencilAttachmentPixelFormat = enc_ds.pixelFormat;
     }
     NSError* err = nil;
+    double t0 = CACurrentMediaTime();
     p = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
+    double dt = (CACurrentMediaTime() - t0) * 1000;
+    if (dt > 2 && getenv("Y0_HITCH")) fprintf(stderr, "[y0 hitch] pso #%d %.1f ms\n", pso_count, dt);
     if (!p && st.ps) {
         id<MTLFunction> lv, lf;
         if (link_shaders(st.vs, st.ps, &lv, &lf)) { pd.vertexFunction = lv; pd.fragmentFunction = lf; err = nil; p = [dev newRenderPipelineStateWithDescriptor:pd error:&err]; }
