@@ -2,7 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 step() { echo "== $*"; }
-if [ "${1:-}" != "--no-lift" ]; then
+[ -f "${Y0_EXE:-$HOME/Games/Yakuza0/Yakuza0.exe}" ] || { echo "set Y0_EXE to your Yakuza0.exe"; exit 1; }
+tools/setup.sh
+if [ ! -f out/lifted/funcs.h ]; then
+    step lift
+    .venv/bin/python emit.py
+    .venv/bin/python tools/fix_labels.py out/lifted/shard_*.c
+elif [ "${1:-}" != "--no-lift" ]; then
     step relift
     .venv/bin/python tools/relift.py "."
 fi
