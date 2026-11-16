@@ -49,6 +49,16 @@ static pdata** pdata_find(void* obj, const void* guid) {
     while (*p && ((*p)->obj != obj || memcmp((*p)->guid, guid, 16))) p = &(*p)->next;
     return p;
 }
+void (*com_defer)(void (*fn)(void*), void* arg);
+static void com_free_now(void* obj) {
+    pthread_mutex_lock(&pdata_lock);
+    for (pdata** p = &pdata_list; *p;) {
+        if ((*p)->obj == obj) { pdata* d = *p; *p = d->next; free(d->data); free(d); }
+        else p = &(*p)->next;
+    }
+    pthread_mutex_unlock(&pdata_lock);
+    free(obj);
+}
 static void pdata_set(void* obj, const void* guid, uint32_t size, const void* data) {
     pthread_mutex_lock(&pdata_lock);
     pdata** p = pdata_find(obj, guid);
@@ -136,7 +146,10 @@ static void com_call_inner(y0_ctx* c, const char* iface, const char* meth, int k
     if (!strcmp(meth, "AddRef")) { RET(c, __atomic_add_fetch(&o->refs, 1, __ATOMIC_ACQ_REL)); return; }
     if (!strcmp(meth, "Release")) {
         int64_t r = __atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL);
-        if (r == 0 && o->cls->destroy) o->cls->destroy(o->host);
+        if (r == 0 && o->cls->destroy) {
+            o->cls->destroy(o->host);
+            if (com_defer) com_defer(com_free_now, o); else com_free_now(o);
+        }
         RET(c, r < 0 ? 0 : r);
         return;
     }

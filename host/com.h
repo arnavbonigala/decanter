@@ -27,6 +27,7 @@ typedef struct com_obj {
 } com_obj;
 
 void com_call(y0_ctx* c, const char* iface, const char* meth, int kind);
+extern void (*com_defer)(void (*fn)(void*), void* arg);
 const void* com_memo(const void* a, const void* b, const void* (*compute)(const void* a, const void* b));
 com_obj* com_new(const com_class* cls, void* host);
 com_obj* com_this(y0_ctx* c);

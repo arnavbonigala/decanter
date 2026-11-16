@@ -414,6 +414,7 @@ static void grave_push(void (*fn)(void*), void* host) {
 }
 static void destroy_res_now(void* h);
 static void destroy_res(void* h) { if (cs_on) grave_push(destroy_res_now, h); else destroy_res_now(h); }
+static void com_defer_cs(void (*fn)(void*), void* arg) { if (cs_on) grave_push(fn, arg); else fn(arg); }
 static void enc_forget(struct res* r);
 static void destroy_res_now(void* h) {
     res* r = h;
@@ -2660,6 +2661,7 @@ static void h_D3D11CreateDevice(y0_ctx* c) {
     if (!the_device) {
         the_device = com_new(&cls_device, NULL);
         cs_on = !getenv("Y0_CS") || atoi(getenv("Y0_CS")) != 0;
+        com_defer = com_defer_cs;
         if (cs_on) {
             the_ctx = com_new(&cls_ictx, &front_dc);
             pthread_t t;
