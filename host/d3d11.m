@@ -660,6 +660,22 @@ static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len
     if (cls == &cls_vs || cls == &cls_ps) {
         y0_shader_out so;
         if (y0_translate_shader(code, len, &so) == 0) {
+            const char* od = getenv("Y0_SHADER_OVERRIDE");
+            if (od) {
+                char path[512];
+                snprintf(path, sizeof path, "%s/%s_%u.metal", od, cls == &cls_vs ? "vs" : "ps", r->sid);
+                FILE* f = fopen(path, "r");
+                if (f) {
+                    fseek(f, 0, SEEK_END);
+                    long n = ftell(f);
+                    fseek(f, 0, SEEK_SET);
+                    char* m = calloc(1, (size_t)n + 1);
+                    fread(m, 1, (size_t)n, f);
+                    fclose(f);
+                    so.msl = m;
+                    fprintf(stderr, "[y0 d3d] shader override %s\n", path);
+                }
+            }
             NSError* err = nil;
             MTLCompileOptions* o = [MTLCompileOptions new];
             o.languageVersion = MTLLanguageVersion2_3;
@@ -879,12 +895,20 @@ static int getenv_cached_nocw(void) {
     return v;
 }
 static void enc_forget(res* r) { for (int i = 0; i < 8; i++) if (enc_rv[i] == r) enc_rv[i] = NULL; }
+static int labels_on = -1;
+static unsigned lbl_ps;
 static void pass_close(void) {
+    if (labels_on < 0) labels_on = getenv("Y0_LABELS") != NULL;
+    if (labels_on && enc) {
+        id<MTLTexture> t0 = enc_rt[0] ? enc_rt[0] : enc_ds;
+        enc.label = [NSString stringWithFormat:@"ps%u %lux%lu rt%d ds%d draws%d cw%d", lbl_ps, (unsigned long)t0.width, (unsigned long)t0.height, enc_rt[0] != nil, enc_ds != nil, pass_draws, pass_cw];
+    }
     for (int i = 0; i < 8; i++) {
         if (enc_rv[i] && pass_draws) enc_rv[i]->nocw = !pass_cw;
         enc_rv[i] = NULL;
     }
     pass_cw = pass_draws = 0;
+    lbl_ps = 0;
 }
 static int draw_writes_color(void) {
     if (!st.ps) return 0;
@@ -1304,6 +1328,7 @@ static int prepare_draw(void) {
     if (!p) { skip_pso++; return 0; }
     if (st.gs || st.hs) { skip_stage++; return 0; }
     if (prof_frame) { prof_cw |= draw_writes_color(); prof_ps |= st.ps != NULL; if (st.ps) prof_psid = st.ps->sid; }
+    if (labels_on > 0 && st.ps && !lbl_ps) lbl_ps = st.ps->sid;
     if (drawlog) {
         const uint32_t* rs0 = st.raster ? st.raster->desc : NULL;
         id<MTLTexture> t = enc_rt[0] ? enc_rt[0] : enc_ds;
