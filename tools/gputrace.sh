@@ -19,7 +19,9 @@ for row in re.findall(r'<row>(.*?)</row>', t, re.S):
         else: vals.append(idv.get(r, ('', '')))
     lab = [v[0] for v in vals if re.search(r'ps\d+ \d+x\d+', v[0])]
     if not lab or not vals[1][1].isdigit(): continue
-    key = re.search(r'(ps\d+ \d+x\d+ rt\d ds\d draws\d+ cw\d)', lab[0]).group(1)
+    m = re.search(r'(ps\d+ \d+x\d+ rt\d ds\d draws\d+ cw\d)', lab[0])
+    if not m: continue
+    key = m.group(1)
     (frag if vals[2][0] == 'Fragment' else vert)[key] += int(vals[1][1])
 fr = [int(x) for x in re.findall(r'Frame (\d+)', t)]
 n = max(fr) - min(fr) + 1
