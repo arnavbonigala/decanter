@@ -11,10 +11,11 @@ typedef struct {
     char* msl;
     char entry[64];
     int stage;
-    uint32_t cb_mask, srv_mask, sampler_mask, uav_mask, srv_buf_mask, uav_buf_mask;
+    uint32_t cb_mask, srv_mask, sampler_mask, uav_mask, srv_buf_mask, uav_buf_mask, counter_mask;
     uint32_t tg[3];
 } y0_shader_out;
 int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out);
+int y0_translate_shader_ex(const void* dxbc, size_t len, y0_shader_out* out, int dual);
 
 static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
@@ -94,9 +95,12 @@ typedef struct res {
     uint32_t blob_len;
     isgn sig[32];
     int nsig;
-    uint32_t cb_mask, srv_mask, sampler_mask, uav_mask, srv_buf_mask, uav_buf_mask;
+    uint32_t cb_mask, srv_mask, sampler_mask, uav_mask, srv_buf_mask, uav_buf_mask, counter_mask;
     uint32_t tg[3];
     id<MTLComputePipelineState> cpso;
+    id<MTLFunction> fn_dual;
+    id<MTLBuffer> counter;
+    id<MTLTexture> counter_tex;
     id<MTLTexture> buf_tex;
     __unsafe_unretained id<MTLBuffer> buf_tex_src;
     int gpu_written;
@@ -443,6 +447,7 @@ static void destroy_res_now(void* h) {
     free(r->staging);
     free(r->blob);
     r->tex = nil; r->view_tex = nil; r->buf = nil; r->fn = nil; r->samp = nil; r->rb_buf = nil; r->rb_cmd = nil; r->cpso = nil; r->buf_tex = nil;
+    r->fn_dual = nil; r->counter = nil; r->counter_tex = nil;
     free(r);
 }
 
@@ -558,7 +563,7 @@ static com_obj* make_tex2d(const uint32_t* desc, const uint8_t* init) {
     r->array = desc[3] ? desc[3] : 1;
     r->format = desc[4];
     uint32_t bind = desc[8];
-    int depth = (bind & 0x40) != 0;
+    int depth = (bind & 0x40) != 0 || r->format == 40 || r->format == 55 || r->format == 20;
     if (!r->mips) {
         uint32_t m = 1, s = r->width > r->height ? r->width : r->height;
         while (s > 1) { s >>= 1; m++; }
@@ -636,6 +641,26 @@ static com_obj* make_view(const com_class* cls, com_obj* target, const uint32_t*
         v->view_tex = t->tex;
         if (cls == &cls_view_srv && pf != MTLPixelFormatInvalid && pf != t->tex.pixelFormat && !is_depth_format(t->tex.pixelFormat))
             v->view_tex = [t->tex newTextureViewWithPixelFormat:pf];
+        if (cls == &cls_view_srv && desc && t->tex.textureType != MTLTextureType2DMultisample) {
+            uint32_t dim = desc[1], most = 0, levels = ~0u, first = 0, count = ~0u;
+            if (dim == 2 || dim == 4 || dim == 8 || dim == 9) { most = desc[2]; levels = desc[3]; }
+            else if (dim == 3 || dim == 5) { most = desc[2]; levels = desc[3]; first = desc[4]; count = desc[5]; }
+            else if (dim == 10) { most = desc[2]; levels = desc[3]; first = desc[4]; count = desc[5] * 6; }
+            MTLTextureType type = t->tex.textureType;
+            NSUInteger total = t->tex.mipmapLevelCount;
+            NSUInteger slices = type == MTLTextureTypeCube ? 6 : type == MTLTextureTypeCubeArray ? t->tex.arrayLength * 6 : type == MTLTextureType2DArray ? t->tex.arrayLength : 1;
+            if (most >= total) most = 0;
+            if (levels == ~0u || most + levels > total || !levels) levels = (uint32_t)(total - most);
+            if (count == ~0u || first + count > slices || !count) count = (uint32_t)(slices - first);
+            if (dim == 4 && type == MTLTextureType2DArray) { type = MTLTextureType2D; count = 1; }
+            else if (dim == 5 && type == MTLTextureType2D) type = MTLTextureType2DArray;
+            else if (dim == 5 && (type == MTLTextureTypeCube || type == MTLTextureTypeCubeArray)) type = MTLTextureType2DArray;
+            else if (dim == 9 && type == MTLTextureTypeCubeArray) { type = MTLTextureTypeCube; count = 6; }
+            if (most || levels != total || type != t->tex.textureType || first || count != slices) {
+                MTLPixelFormat vf = v->view_tex.pixelFormat;
+                v->view_tex = [t->tex newTextureViewWithPixelFormat:vf textureType:type levels:NSMakeRange(most, levels) slices:NSMakeRange(first, count)];
+            }
+        }
         if ((cls == &cls_view_rtv || cls == &cls_view_dsv) && desc) {
             int dsv = cls == &cls_view_dsv;
             uint32_t dim = desc[1], mip = desc[dsv ? 3 : 2], first = desc[dsv ? 4 : 3];
@@ -646,6 +671,10 @@ static com_obj* make_view(const com_class* cls, com_obj* target, const uint32_t*
             else if (arr && t->tex.textureType != MTLTextureType2D)
                 v->view_tex = [t->tex newTextureViewWithPixelFormat:t->tex.pixelFormat textureType:MTLTextureType2D levels:NSMakeRange(mip, 1) slices:NSMakeRange(first, 1)];
         }
+    }
+    if (cls == &cls_view_uav && desc && t && t->buf && desc[1] == 1 && (desc[4] & 6)) {
+        v->counter = [dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
+        v->counter_tex = [v->counter newTextureWithDescriptor:[MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:MTLPixelFormatR32Uint width:1 resourceOptions:MTLResourceStorageModeShared usage:MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite] offset:0 bytesPerRow:16];
     }
     return com_new(cls, v);
 }
@@ -719,9 +748,10 @@ static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len
             r->uav_mask = so.uav_mask;
             r->srv_buf_mask = so.srv_buf_mask;
             r->uav_buf_mask = so.uav_buf_mask;
+            r->counter_mask = so.counter_mask;
             memcpy(r->tg, so.tg, sizeof r->tg);
             r->msl = so.msl;
-            r->writes_layer = so.msl && strstr(so.msl, "[[render_target_array_index]]") != NULL;
+            r->writes_layer = so.msl && (strstr(so.msl, "[[render_target_array_index]]") || strstr(so.msl, "[[viewport_array_index]]"));
             snprintf(r->entry, sizeof r->entry, "%s", so.entry);
             if (getenv("Y0_DUMP_SHADERS")) {
                 char path[128];
@@ -833,6 +863,7 @@ M(dev_CheckFeatureSupport) {
     memset(d, 0, n);
     if (f == 0 && n >= 8) { d[0] = 1; d[1] = 1; }
     if (f == 4 && n >= 4) d[0] = 1;
+    if (f == 15 && n >= 4) d[0] = 1;
     RET(c, HR_OK);
 }
 M(dev_GetFeatureLevel) { RET(c, 0xb000); }
@@ -896,6 +927,8 @@ static struct {
     uint32_t sample_mask;
     res* raster;
     float viewport[6];
+    float viewports[16][6];
+    uint32_t nvp;
     int32_t scissor[4];
     int dirty_targets;
     uint64_t gs, hs;
@@ -1185,6 +1218,12 @@ static int link_shaders(res* vs, res* ps, id<MTLFunction>* vfn, id<MTLFunction>*
 }
 
 static MTLBlendFactor blend_factor(uint32_t d);
+static int blend_uses_src1(const uint32_t* b) {
+    const uint32_t* rt = b + 2;
+    if (!rt[0]) return 0;
+    for (int k = 1; k <= 5; k++) if (k != 3 && rt[k] >= 16 && rt[k] <= 19) return 1;
+    return 0;
+}
 static void shader_ready(res* r) {
     if (r && r->compiling) { dispatch_group_wait(r->compiling, DISPATCH_TIME_FOREVER); r->compiling = nil; }
 }
@@ -1211,6 +1250,20 @@ static id<MTLRenderPipelineState> get_pso(void) {
     MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
     pd.vertexFunction = st.vs->fn;
     pd.fragmentFunction = st.ps ? st.ps->fn : nil;
+    if (st.ps && st.blend && blend_uses_src1(st.blend->desc)) {
+        if (!st.ps->fn_dual && st.ps->blob) {
+            y0_shader_out so;
+            if (y0_translate_shader_ex(st.ps->blob, st.ps->blob_len, &so, 1) == 0) {
+                MTLCompileOptions* o = [MTLCompileOptions new];
+                o.languageVersion = MTLLanguageVersion2_3;
+                NSError* err = nil;
+                id<MTLLibrary> lib = [dev newLibraryWithSource:@(so.msl) options:o error:&err];
+                if (lib) st.ps->fn_dual = [lib newFunctionWithName:@(so.entry)];
+                free(so.msl);
+            }
+        }
+        if (st.ps->fn_dual) pd.fragmentFunction = st.ps->fn_dual;
+    }
     pd.rasterSampleCount = samples;
     if (key.topo) pd.inputPrimitiveTopology = key.topo == 1 ? MTLPrimitiveTopologyClassPoint : key.topo == 2 ? MTLPrimitiveTopologyClassLine : MTLPrimitiveTopologyClassTriangle;
     for (int i = 0; i < 31; i++) { pd.vertexBuffers[i].mutability = MTLMutabilityImmutable; pd.fragmentBuffers[i].mutability = MTLMutabilityImmutable; }
@@ -1443,7 +1496,12 @@ static int prepare_draw(void) {
         double tw = t0.width, th = t0.height;
         MTLViewport vp = { st.viewport[0], st.viewport[1], st.viewport[2], st.viewport[3], st.viewport[4], st.viewport[5] };
         if (vp.width <= 0 || vp.height <= 0) vp = (MTLViewport){ 0, 0, tw, th, 0, 1 };
-        if (memcmp(&ec.vp, &vp, sizeof vp)) { [e setViewport:vp]; ec.vp = vp; }
+        if (st.nvp > 1) {
+            MTLViewport vps[16];
+            for (uint32_t i = 0; i < st.nvp; i++) vps[i] = (MTLViewport){ st.viewports[i][0], st.viewports[i][1], st.viewports[i][2], st.viewports[i][3], st.viewports[i][4], st.viewports[i][5] };
+            [e setViewports:vps count:st.nvp];
+            memset(&ec.vp, 0xff, sizeof ec.vp);
+        } else if (memcmp(&ec.vp, &vp, sizeof vp)) { [e setViewport:vp]; ec.vp = vp; }
         MTLScissorRect sc = { 0, 0, (NSUInteger)tw, (NSUInteger)th };
         if (rs && rs[7]) {
             int32_t x0 = st.scissor[0] < 0 ? 0 : st.scissor[0], y0 = st.scissor[1] < 0 ? 0 : st.scissor[1];
@@ -1511,6 +1569,7 @@ static int prepare_draw(void) {
             if (u->target) { u->target->wgen = cmd_gen; u->target->gpu_written = 1; }
             [e setFragmentTexture:t atIndex:64 + i];
             if ((st.ps->uav_buf_mask >> i) & 1) [e setFragmentBuffer:u->target->buf offset:u->buf_off atIndex:16 + i];
+            if (((st.ps->counter_mask >> i) & 1) && u->counter) { [e setFragmentTexture:u->counter_tex atIndex:72 + i]; [e setFragmentBuffer:u->counter offset:0 atIndex:24 + i]; }
         }
     }
     return 1;
@@ -1645,10 +1704,37 @@ M(ctx_CSSetShader) { st.cs = R((com_obj*)c->rdx); }
 M(ctx_CSSetConstantBuffers) { set_cbs(2, c); }
 M(ctx_CSSetShaderResources) { set_srvs(2, c); }
 M(ctx_CSSetSamplers) { set_samps(2, c); }
+static void set_counter(res* v, uint32_t value) {
+    if (!v || !v->counter || value == 0xffffffffu) return;
+    end_enc();
+    st.dirty_targets = 1;
+    begin_cmd();
+    id<MTLBuffer> tmp = [dev newBufferWithBytes:&value length:4 options:MTLResourceStorageModeShared];
+    id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
+    [bl copyFromBuffer:tmp sourceOffset:0 toBuffer:v->counter destinationOffset:0 size:4];
+    [bl endEncoding];
+}
 M(ctx_CSSetUnorderedAccessViews) {
     uint32_t first = (uint32_t)c->rdx, n = (uint32_t)c->r8;
     uint64_t* b = (uint64_t*)c->r9;
-    for (uint32_t i = 0; i < n && first + i < 8; i++) st.uav[first + i] = b ? R((com_obj*)b[i]) : NULL;
+    const uint32_t* init = (const uint32_t*)ARG(c, 4);
+    for (uint32_t i = 0; i < n && first + i < 8; i++) {
+        st.uav[first + i] = b ? R((com_obj*)b[i]) : NULL;
+        if (init && st.uav[first + i]) set_counter(st.uav[first + i], init[i]);
+    }
+}
+M(ctx_CopyStructureCount) {
+    res* d = R((com_obj*)c->rdx);
+    res* v = R((com_obj*)c->r9);
+    if (!d || !d->buf || !v || !v->counter) return;
+    end_enc();
+    st.dirty_targets = 1;
+    begin_cmd();
+    id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
+    [bl copyFromBuffer:v->counter sourceOffset:0 toBuffer:d->buf destinationOffset:(uint32_t)c->r8 size:4];
+    [bl endEncoding];
+    d->wgen = cmd_gen;
+    d->gpu_written = 1;
 }
 static uint32_t fmt_bytes(uint32_t f) {
     if (f >= 1 && f <= 4) return 16;
@@ -1740,6 +1826,7 @@ static void dispatch(MTLSize groups, id<MTLBuffer> ind, NSUInteger ind_off) {
         if (u->target) { u->target->wgen = cmd_gen; u->target->gpu_written = 1; }
         [ce setTexture:t atIndex:64 + i];
         if ((cs->uav_buf_mask >> i) & 1) [ce setBuffer:u->target->buf offset:u->buf_off atIndex:16 + i];
+        if (((cs->counter_mask >> i) & 1) && u->counter) { [ce setTexture:u->counter_tex atIndex:72 + i]; [ce setBuffer:u->counter offset:0 atIndex:24 + i]; }
     }
     MTLSize tg = MTLSizeMake(cs->tg[0] ? cs->tg[0] : 1, cs->tg[1] ? cs->tg[1] : 1, cs->tg[2] ? cs->tg[2] : 1);
     if (ind) [ce dispatchThreadgroupsWithIndirectBuffer:ind indirectBufferOffset:ind_off threadsPerThreadgroup:tg];
@@ -1883,8 +1970,12 @@ M(ctx_OMSetRenderTargetsAndUnorderedAccessViews) {
     }
     uint32_t start = (uint32_t)ARG(c, 4), nu = (uint32_t)ARG(c, 5);
     uint64_t* u = (uint64_t*)ARG(c, 6);
+    const uint32_t* init = (const uint32_t*)ARG(c, 7);
     if (nu != 0xffffffffu)
-        for (uint32_t i = 0; i < 8; i++) st.ps_uav[i] = (u && i >= start && i < start + nu) ? R((com_obj*)u[i - start]) : NULL;
+        for (uint32_t i = 0; i < 8; i++) {
+            st.ps_uav[i] = (u && i >= start && i < start + nu) ? R((com_obj*)u[i - start]) : NULL;
+            if (init && st.ps_uav[i]) set_counter(st.ps_uav[i], init[i - start]);
+        }
 }
 M(ctx_OMSetBlendState) {
     st.blend = R((com_obj*)c->rdx);
@@ -1895,7 +1986,15 @@ M(ctx_OMSetBlendState) {
 }
 M(ctx_OMSetDepthStencilState) { st.depth = R((com_obj*)c->rdx); st.stencil_ref = (uint32_t)c->r8; st.ok &= ~(OK_DSS | OK_ENC); }
 M(ctx_RSSetState) { st.raster = R((com_obj*)c->rdx); st.ok &= ~OK_ENC; }
-M(ctx_RSSetViewports) { if ((uint32_t)c->rdx && c->r8) { memcpy(st.viewport, (void*)c->r8, 24); st.ok &= ~OK_ENC; } }
+M(ctx_RSSetViewports) {
+    uint32_t n = (uint32_t)c->rdx;
+    if (!n || !c->r8) return;
+    if (n > 16) n = 16;
+    memcpy(st.viewport, (void*)c->r8, 24);
+    memcpy(st.viewports, (void*)c->r8, 24 * n);
+    st.nvp = n;
+    st.ok &= ~OK_ENC;
+}
 M(ctx_RSSetScissorRects) { if ((uint32_t)c->rdx && c->r8) { memcpy(st.scissor, (void*)c->r8, 16); st.ok &= ~OK_ENC; } }
 M(ctx_GSSetShader) { st.gs = c->rdx; }
 M(ctx_HSSetShader) { st.hs = c->rdx; }
@@ -1936,7 +2035,7 @@ static void readback(res* r, uint32_t sub, uint32_t mip, uint32_t w, uint32_t h,
 }
 static void stage_capture(res* d, uint32_t sub) {
     d->rb_valid = 0;
-    if (d->desc[7] != 3 || d->tex.textureType != MTLTextureType2D || mtl_is_depth(d->tex.pixelFormat)) return;
+    if (d->desc[7] != 3 || d->tex.textureType != MTLTextureType2D || d->tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) return;
     uint32_t mip = sub % d->mips, w = d->width >> mip, h = d->height >> mip;
     if (!w) w = 1;
     if (!h) h = 1;
@@ -1983,7 +2082,7 @@ M(ctx_Map) {
         r->staging = calloc(1, (size_t)pitch * rows * dp + 64);
         r->staging_sub = sub;
         r->staging_type = type;
-        if ((type == 1 || type == 3) && !mtl_is_depth(r->tex.pixelFormat)) readback(r, sub, mip, w, h, dp, pitch, rows);
+        if ((type == 1 || type == 3) && r->tex.pixelFormat != MTLPixelFormatDepth32Float_Stencil8) readback(r, sub, mip, w, h, dp, pitch, rows);
         memcpy(m, &r->staging, 8);
         uint32_t depth = pitch * rows;
         memcpy(m + 8, &pitch, 4);
@@ -2181,7 +2280,7 @@ static const com_method ctx_methods[] = {
     { "OMGetBlendState", ctx_OMGetBlendState }, { "OMGetDepthStencilState", ctx_OMGetDepthStencilState },
     { "RSGetState", ctx_RSGetState }, { "RSGetViewports", ctx_RSGetViewports }, { "RSGetScissorRects", ctx_RSGetScissorRects },
     { "ClearUnorderedAccessViewUint", ctx_ClearUnorderedAccessViewUint }, { "ClearUnorderedAccessViewFloat", ctx_ClearUnorderedAccessViewFloat },
-    { "DrawInstancedIndirect", ctx_DrawInstancedIndirect }, { "DrawIndexedInstancedIndirect", ctx_DrawIndexedInstancedIndirect }, { "DispatchIndirect", ctx_DispatchIndirect }, { NULL, NULL } };
+    { "DrawInstancedIndirect", ctx_DrawInstancedIndirect }, { "DrawIndexedInstancedIndirect", ctx_DrawIndexedInstancedIndirect }, { "DispatchIndirect", ctx_DispatchIndirect }, { "CopyStructureCount", ctx_CopyStructureCount }, { NULL, NULL } };
 static const com_class cls_ctx = { "Context", "ID3D11DeviceContext", ctx_methods, NULL, NULL, 1 };
 
 typedef struct dcmd {

@@ -3,13 +3,13 @@
 #include <vkd3d_shader.h>
 #include <spirv_cross/spirv_cross_c.h>
 
-enum { BIND_CBV = 0, BIND_SRV = 100, BIND_SAMPLER = 200, BIND_UAV = 300 };
+enum { BIND_CBV = 0, BIND_SRV = 100, BIND_SAMPLER = 200, BIND_UAV = 300, BIND_COUNTER = 400 };
 
 typedef struct {
     char* msl;
     char entry[64];
     int stage;
-    uint32_t cb_mask, srv_mask, sampler_mask, uav_mask, srv_buf_mask, uav_buf_mask;
+    uint32_t cb_mask, srv_mask, sampler_mask, uav_mask, srv_buf_mask, uav_buf_mask, counter_mask;
     uint32_t tg[3];
 } y0_shader_out;
 
@@ -37,17 +37,17 @@ static int spv_to_msl(const struct vkd3d_shader_code* spv, y0_shader_out* out, i
     SpvExecutionModel model = spvc_compiler_get_execution_model(comp);
     out->stage = model == SpvExecutionModelVertex ? 1 : model == SpvExecutionModelGLCompute ? 2 : 0;
     for (int i = 0; i < 3; i++) out->tg[i] = spvc_compiler_get_execution_mode_argument_by_index(comp, SpvExecutionModeLocalSize, i);
-    for (int kind = 0; kind < 4; kind++)
+    for (int kind = 0; kind < 5; kind++)
         for (unsigned r = 0; r < 32; r++) {
-            uint32_t mask = kind == 0 ? out->cb_mask : kind == 1 ? out->srv_mask : kind == 2 ? out->sampler_mask : out->uav_mask;
+            uint32_t mask = kind == 0 ? out->cb_mask : kind == 1 ? out->srv_mask : kind == 2 ? out->sampler_mask : kind == 3 ? out->uav_mask : out->counter_mask;
             if (!(mask & (1u << r))) continue;
             spvc_msl_resource_binding rb;
             spvc_msl_resource_binding_init(&rb);
             rb.stage = model;
             rb.desc_set = 0;
-            rb.binding = (kind == 0 ? BIND_CBV : kind == 1 ? BIND_SRV : kind == 2 ? BIND_SAMPLER : BIND_UAV) + r;
-            rb.msl_buffer = kind == 3 ? 16 + r : r;
-            rb.msl_texture = kind == 3 ? 64 + r : r;
+            rb.binding = (kind == 0 ? BIND_CBV : kind == 1 ? BIND_SRV : kind == 2 ? BIND_SAMPLER : kind == 3 ? BIND_UAV : BIND_COUNTER) + r;
+            rb.msl_buffer = kind == 3 ? 16 + r : kind == 4 ? 24 + r : r;
+            rb.msl_texture = kind == 3 ? 64 + r : kind == 4 ? 72 + r : r;
             rb.msl_sampler = r;
             spvc_compiler_msl_add_resource_binding(comp, &rb);
         }
@@ -61,7 +61,9 @@ done:
     return rc;
 }
 
-int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out) {
+int y0_translate_shader_ex(const void* dxbc, size_t len, y0_shader_out* out, int dual);
+int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out) { return y0_translate_shader_ex(dxbc, len, out, 0); }
+int y0_translate_shader_ex(const void* dxbc, size_t len, y0_shader_out* out, int dual) {
     memset(out, 0, sizeof *out);
     struct vkd3d_shader_scan_descriptor_info scan = { .type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_DESCRIPTOR_INFO };
     struct vkd3d_shader_compile_info ci = {
@@ -94,11 +96,22 @@ int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out) {
             if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SRV) out->srv_mask |= 1u << d->register_index;
             if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER) out->sampler_mask |= 1u << d->register_index;
             if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_UAV) out->uav_mask |= 1u << d->register_index;
+            if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_UAV && (d->flags & VKD3D_SHADER_DESCRIPTOR_INFO_FLAG_UAV_COUNTER)) out->counter_mask |= 1u << d->register_index;
             if (d->resource_type == VKD3D_SHADER_RESOURCE_BUFFER && d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SRV) out->srv_buf_mask |= 1u << d->register_index;
             if (d->resource_type == VKD3D_SHADER_RESOURCE_BUFFER && d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_UAV) out->uav_buf_mask |= 1u << d->register_index;
         }
     }
     unsigned nb = scan.descriptor_count;
+    struct vkd3d_shader_uav_counter_binding cnt[32];
+    unsigned ncnt = 0;
+    for (unsigned r = 0; r < 32; r++) if (out->counter_mask & (1u << r)) {
+        memset(&cnt[ncnt], 0, sizeof cnt[ncnt]);
+        cnt[ncnt].register_index = r;
+        cnt[ncnt].shader_visibility = VKD3D_SHADER_VISIBILITY_ALL;
+        cnt[ncnt].binding.binding = BIND_COUNTER + r;
+        cnt[ncnt].binding.count = 1;
+        ncnt++;
+    }
     vkd3d_shader_free_scan_descriptor_info(&scan);
 
     static const enum vkd3d_shader_spirv_extension exts[] = { VKD3D_SHADER_SPIRV_EXTENSION_EXT_VIEWPORT_INDEX_LAYER };
@@ -107,12 +120,15 @@ int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out) {
         .environment = VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_0,
         .extensions = exts,
         .extension_count = 1,
+        .dual_source_blending = dual != 0,
     };
     struct vkd3d_shader_interface_info ii = {
         .type = VKD3D_SHADER_STRUCTURE_TYPE_INTERFACE_INFO,
         .next = &ti,
         .bindings = b,
         .binding_count = nb,
+        .uav_counters = cnt,
+        .uav_counter_count = ncnt,
     };
     ci.next = &ii;
     struct vkd3d_shader_code spv = { 0 };
@@ -122,7 +138,7 @@ int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out) {
     vkd3d_shader_free_messages(log);
 
     rc = spv_to_msl(&spv, out, 1);
-    if (!rc && out->stage == 1 && strstr(out->msl, "[[render_target_array_index]]") && strstr(out->msl, "[[point_size]]")) rc = spv_to_msl(&spv, out, 0);
+    if (!rc && out->stage == 1 && (strstr(out->msl, "[[render_target_array_index]]") || strstr(out->msl, "[[viewport_array_index]]")) && strstr(out->msl, "[[point_size]]")) rc = spv_to_msl(&spv, out, 0);
     vkd3d_shader_free_shader_code(&spv);
     return rc;
 }
