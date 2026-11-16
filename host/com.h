@@ -15,6 +15,7 @@ typedef struct com_class {
     const com_method* impl;
     void (*destroy)(void* host);
     void (*fallback)(y0_ctx* c, const char* meth, int kind);
+    int nopool;
 } com_class;
 
 typedef struct com_obj {

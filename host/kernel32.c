@@ -342,7 +342,16 @@ static int64_t timeout_wait(hobj* o, uint32_t ms) {
     }
 }
 
+void* objc_autoreleasePoolPush(void);
+void objc_autoreleasePoolPop(void* pool);
+static __thread void* thread_pool;
+static void drain_thread_pool(void) {
+    if (!thread_pool) return;
+    objc_autoreleasePoolPop(thread_pool);
+    thread_pool = objc_autoreleasePoolPush();
+}
 static void h_WaitForSingleObject(y0_ctx* c) {
+    drain_thread_pool();
     hobj* o = hget(c->rcx);
     if (c->rcx == (uint64_t)-1 || c->rcx == (uint64_t)-2) {
         uint32_t ms = (uint32_t)c->rdx;
@@ -413,6 +422,7 @@ static void h_ReleaseMutex(y0_ctx* c) {
 }
 
 static void h_Sleep(y0_ctx* c) {
+    drain_thread_pool();
     uint32_t ms = (uint32_t)c->rcx;
     if (ms == 0) sched_yield();
     else if (ms == 0xffffffffu) for (;;) pause();
@@ -440,7 +450,10 @@ static void* thread_main(void* arg) {
     pthread_mutex_lock(&o->m);
     while (o->suspended) pthread_cond_wait(&o->cv, &o->m);
     pthread_mutex_unlock(&o->m);
+    thread_pool = objc_autoreleasePoolPush();
     y0_dispatch(c, ts.start);
+    objc_autoreleasePoolPop(thread_pool);
+    thread_pool = NULL;
     pthread_mutex_lock(&o->m);
     o->exit_code = (uint32_t)c->rax;
     o->signaled = 1;

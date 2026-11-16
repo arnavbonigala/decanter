@@ -242,6 +242,7 @@ static uint32_t vtx_size(uint32_t f) {
 }
 
 static uint64_t cmd_gen, frame_no;
+static _Atomic long live_res[5];
 static uint32_t max_latency = 3;
 static pthread_mutex_t frame_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t frame_cv = PTHREAD_COND_INITIALIZER;
@@ -417,13 +418,14 @@ static void enc_forget(struct res* r);
 static void destroy_res_now(void* h) {
     res* r = h;
     enc_forget(r);
+    live_res[r->kind]--;
     free(r->staging);
     free(r->blob);
     r->tex = nil; r->view_tex = nil; r->buf = nil; r->fn = nil; r->samp = nil; r->rb_buf = nil; r->rb_cmd = nil;
     free(r);
 }
 
-static res* new_res(int kind) { res* r = calloc(1, sizeof *r); r->kind = kind; r->id = next_id++; return r; }
+static res* new_res(int kind) { res* r = calloc(1, sizeof *r); r->kind = kind; r->id = next_id++; live_res[kind]++; return r; }
 
 #define M(n) static void n(y0_ctx* c)
 
@@ -1879,7 +1881,7 @@ static const com_method ctx_methods[] = {
     { "OMGetBlendState", ctx_OMGetBlendState }, { "OMGetDepthStencilState", ctx_OMGetDepthStencilState },
     { "RSGetState", ctx_RSGetState }, { "RSGetViewports", ctx_RSGetViewports }, { "RSGetScissorRects", ctx_RSGetScissorRects },
     { "ClearUnorderedAccessViewUint", ctx_Ignore }, { "ClearUnorderedAccessViewFloat", ctx_Ignore }, { NULL, NULL } };
-static const com_class cls_ctx = { "Context", "ID3D11DeviceContext", ctx_methods, NULL };
+static const com_class cls_ctx = { "Context", "ID3D11DeviceContext", ctx_methods, NULL, NULL, 1 };
 
 typedef struct dcmd {
     struct dcmd* next;
@@ -2086,7 +2088,7 @@ static void dctx_fallback(y0_ctx* c, const char* meth, int kind) {
     dlist_push(&dc->cur, d);
     RET(c, kind == COM_HR ? HR_OK : 0);
 }
-static const com_class cls_dctx = { "DeferredContext", "ID3D11DeviceContext", NULL, NULL, dctx_fallback };
+static const com_class cls_dctx = { "DeferredContext", "ID3D11DeviceContext", NULL, NULL, dctx_fallback, 1 };
 
 static void cmdlist_destroy_now(void* host) { dlist_free(host); free(host); }
 static void cmdlist_destroy(void* host) { if (cs_on) grave_push(cmdlist_destroy_now, host); else cmdlist_destroy_now(host); }
@@ -2273,7 +2275,7 @@ static void ictx_fallback(y0_ctx* c, const char* meth, int kind) {
     }
     if (dm->fn == ctx_ExecuteCommandList || dm->fn == ctx_Flush) cs_submit(0);
 }
-static const com_class cls_ictx = { "Context", "ID3D11DeviceContext", NULL, NULL, ictx_fallback };
+static const com_class cls_ictx = { "Context", "ID3D11DeviceContext", NULL, NULL, ictx_fallback, 1 };
 
 M(ctx_ExecuteCommandList) {
     dlist* l = c->rdx ? ((com_obj*)c->rdx)->host : NULL;
@@ -2381,7 +2383,7 @@ M(swap_Present) {
     if (++frames % 120 == 1) {
         fprintf(stderr, "[y0 d3d] vsync presents %u, immediate %u, cs syncs %llu\n", sync_seen[1], sync_seen[0], n_cs_sync);
         for (int i = 0; i < 64 && sync_why[i]; i++) fprintf(stderr, "[y0 d3d]   sync %s %u\n", sync_why[i], sync_cnt[i]);
-        fprintf(stderr, "[y0 d3d] %.1f fps, gpu %.1f ms/frame, sync readbacks %llu, passes %.1f clears %.1f per frame\n", last_t ? 120 / (now_t - last_t) : 0, gpu_ms_sum / 120, n_readback_sync, n_pass / 120.0, n_clear / 120.0);
+        fprintf(stderr, "[y0 d3d] %.1f fps, gpu %.1f ms/frame, sync readbacks %llu, passes %.1f clears %.1f per frame; live tex %ld buf %ld view %ld state %ld shader %ld; gpu alloc %lu MB\n", last_t ? 120 / (now_t - last_t) : 0, gpu_ms_sum / 120, n_readback_sync, n_pass / 120.0, n_clear / 120.0, (long)live_res[0], (long)live_res[1], (long)live_res[2], (long)live_res[3], (long)live_res[4], (unsigned long)(dev.currentAllocatedSize >> 20));
         n_pass = n_clear = 0;
         gpu_ms_sum = 0;
         last_t = now_t;
@@ -2443,7 +2445,12 @@ M(swap_GetFullscreenState) {
 }
 M(swap_ResizeTarget) { RET(c, HR_OK); }
 M(swap_GetContainingOutput) { addref(the_output); com_out(c->rdx, the_output); RET(c, HR_OK); }
+void* objc_autoreleasePoolPush(void);
+void objc_autoreleasePoolPop(void* pool);
+static __thread void* frame_pool;
 M(front_Present) {
+    if (frame_pool) objc_autoreleasePoolPop(frame_pool);
+    frame_pool = objc_autoreleasePoolPush();
     if (!cs_on) { swap_Present(c); return; }
     dcmd* d = dcmd_new(&front_dc.cur, swap_Present, 0);
     for (int i = 0; i < 12; i++) d->a[i] = ARG(c, i);
@@ -2462,7 +2469,7 @@ static const com_method swap_methods[] = {
     { "GetDesc1", swap_GetDesc1 }, { "GetFullscreenDesc", swap_GetFullscreenDesc }, { "GetHwnd", swap_GetHwnd },
     { "Present1", front_Present },
     { NULL, NULL } };
-static const com_class cls_swap = { "SwapChain", "IDXGISwapChain1", swap_methods, NULL };
+static const com_class cls_swap = { "SwapChain", "IDXGISwapChain1", swap_methods, NULL, NULL, 2 };
 
 static void swap_create(y0_ctx* c, swapc* s, uint64_t out);
 M(fac_CreateSwapChain) {

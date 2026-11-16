@@ -116,7 +116,17 @@ static const void* fallback_ok(const void* a, const void* meth) {
     return strcmp(meth, "AddRef") && strcmp(meth, "Release") && strcmp(meth, "QueryInterface") && !strstr(meth, "PrivateData") ? &no_method : NULL;
 }
 
+void* objc_autoreleasePoolPush(void);
+void objc_autoreleasePoolPop(void* pool);
+static void com_call_inner(y0_ctx* c, const char* iface, const char* meth, int kind);
 void com_call(y0_ctx* c, const char* iface, const char* meth, int kind) {
+    com_obj* o = com_this(c);
+    if (o && o->cls && (o->cls->nopool == 1 || (o->cls->nopool == 2 && !strncmp(meth, "Present", 7)))) { com_call_inner(c, iface, meth, kind); return; }
+    void* pool = objc_autoreleasePoolPush();
+    com_call_inner(c, iface, meth, kind);
+    objc_autoreleasePoolPop(pool);
+}
+static void com_call_inner(y0_ctx* c, const char* iface, const char* meth, int kind) {
     com_obj* o = com_this(c);
     if (o && o->cls && o->cls->impl) {
         const com_method* m = com_memo(o->cls, meth, find_impl);
