@@ -6,8 +6,11 @@ SRCS = selftest.c discord.c main.c loader.c thunks.c kernel32.c misc.c rt.c com.
 FUNCS ?= nofuncs.c
 FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore -framework AudioToolbox
 
+../out/gen/com_gen.c: ../tools/gen_com.py
+	@mkdir -p ../out/gen
+	python3 ../tools/gen_com.py ../out/idl $@ > /dev/null
+
 $(OUT)/y0host: $(SRCS) user32.m d3d11.m $(FUNCS) host.h com.h ../tools/gen_com.py
-	python3 ../tools/gen_com.py ../out/idl ../out/gen/com_gen.c > /dev/null
 	@mkdir -p $(OUT)
 	clang -std=gnu11 $(CFLAGS) -c $(SRCS) $(FUNCS)
 	clang $(CFLAGS) -fobjc-arc -c user32.m d3d11.m
@@ -25,7 +28,6 @@ $(LIFT_OBJ)/%.o: $(LIFTED)/%.c
 	@clang $(LIFT_CFLAGS) -c $< -o $@
 
 game: $(LIFT_OBJS) $(SRCS) user32.m d3d11.m host.h com.h ../tools/gen_com.py
-	python3 ../tools/gen_com.py ../out/idl ../out/gen/com_gen.c > /dev/null
 	@mkdir -p $(OUT)
 	clang -std=gnu11 $(CFLAGS) -c $(SRCS)
 	clang $(CFLAGS) -fobjc-arc -c user32.m d3d11.m
