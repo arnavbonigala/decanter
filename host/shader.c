@@ -18,6 +18,49 @@ static unsigned base_for(enum vkd3d_shader_descriptor_type t) {
          : t == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER ? BIND_SAMPLER : BIND_UAV;
 }
 
+static int spv_to_msl(const struct vkd3d_shader_code* spv, y0_shader_out* out, int point_size) {
+    spvc_context ctx;
+    spvc_context_create(&ctx);
+    spvc_parsed_ir ir;
+    spvc_compiler comp;
+    spvc_compiler_options opts;
+    const char* src = NULL;
+    int rc = -3;
+    if (spvc_context_parse_spirv(ctx, (const SpvId*)spv->code, spv->size / 4, &ir) != SPVC_SUCCESS) goto done;
+    if (spvc_context_create_compiler(ctx, SPVC_BACKEND_MSL, ir, SPVC_CAPTURE_MODE_TAKE_OWNERSHIP, &comp) != SPVC_SUCCESS) goto done;
+    spvc_compiler_create_compiler_options(comp, &opts);
+    spvc_compiler_options_set_uint(opts, SPVC_COMPILER_OPTION_MSL_VERSION, SPVC_MAKE_MSL_VERSION(2, 3, 0));
+    spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ENABLE_DECORATION_BINDING, SPVC_FALSE);
+    spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_TEXTURE_BUFFER_NATIVE, SPVC_TRUE);
+    if (!point_size) spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ENABLE_POINT_SIZE_BUILTIN, SPVC_FALSE);
+    spvc_compiler_install_compiler_options(comp, opts);
+    SpvExecutionModel model = spvc_compiler_get_execution_model(comp);
+    out->stage = model == SpvExecutionModelVertex ? 1 : model == SpvExecutionModelGLCompute ? 2 : 0;
+    for (int i = 0; i < 3; i++) out->tg[i] = spvc_compiler_get_execution_mode_argument_by_index(comp, SpvExecutionModeLocalSize, i);
+    for (int kind = 0; kind < 4; kind++)
+        for (unsigned r = 0; r < 32; r++) {
+            uint32_t mask = kind == 0 ? out->cb_mask : kind == 1 ? out->srv_mask : kind == 2 ? out->sampler_mask : out->uav_mask;
+            if (!(mask & (1u << r))) continue;
+            spvc_msl_resource_binding rb;
+            spvc_msl_resource_binding_init(&rb);
+            rb.stage = model;
+            rb.desc_set = 0;
+            rb.binding = (kind == 0 ? BIND_CBV : kind == 1 ? BIND_SRV : kind == 2 ? BIND_SAMPLER : BIND_UAV) + r;
+            rb.msl_buffer = kind == 3 ? 16 + r : r;
+            rb.msl_texture = kind == 3 ? 64 + r : r;
+            rb.msl_sampler = r;
+            spvc_compiler_msl_add_resource_binding(comp, &rb);
+        }
+    if (spvc_compiler_compile(comp, &src) != SPVC_SUCCESS) { fprintf(stderr, "[y0 shader] spirv-cross: %s\n", spvc_context_get_last_error_string(ctx)); goto done; }
+    free(out->msl);
+    out->msl = strdup(src);
+    snprintf(out->entry, sizeof out->entry, "%s", spvc_compiler_get_cleansed_entry_point_name(comp, "main", model));
+    rc = 0;
+done:
+    spvc_context_destroy(ctx);
+    return rc;
+}
+
 int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out) {
     memset(out, 0, sizeof *out);
     struct vkd3d_shader_scan_descriptor_info scan = { .type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_DESCRIPTOR_INFO };
@@ -58,9 +101,12 @@ int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out) {
     unsigned nb = scan.descriptor_count;
     vkd3d_shader_free_scan_descriptor_info(&scan);
 
+    static const enum vkd3d_shader_spirv_extension exts[] = { VKD3D_SHADER_SPIRV_EXTENSION_EXT_VIEWPORT_INDEX_LAYER };
     struct vkd3d_shader_spirv_target_info ti = {
         .type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_TARGET_INFO,
         .environment = VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_0,
+        .extensions = exts,
+        .extension_count = 1,
     };
     struct vkd3d_shader_interface_info ii = {
         .type = VKD3D_SHADER_STRUCTURE_TYPE_INTERFACE_INFO,
@@ -75,43 +121,8 @@ int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out) {
     if (rc < 0) { fprintf(stderr, "[y0 shader] compile failed: %s\n", log ? log : ""); vkd3d_shader_free_messages(log); return -2; }
     vkd3d_shader_free_messages(log);
 
-    spvc_context ctx;
-    spvc_context_create(&ctx);
-    spvc_parsed_ir ir;
-    spvc_compiler comp;
-    spvc_compiler_options opts;
-    const char* src = NULL;
-    rc = -3;
-    if (spvc_context_parse_spirv(ctx, (const SpvId*)spv.code, spv.size / 4, &ir) != SPVC_SUCCESS) goto done;
-    if (spvc_context_create_compiler(ctx, SPVC_BACKEND_MSL, ir, SPVC_CAPTURE_MODE_TAKE_OWNERSHIP, &comp) != SPVC_SUCCESS) goto done;
-    spvc_compiler_create_compiler_options(comp, &opts);
-    spvc_compiler_options_set_uint(opts, SPVC_COMPILER_OPTION_MSL_VERSION, SPVC_MAKE_MSL_VERSION(2, 3, 0));
-    spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ENABLE_DECORATION_BINDING, SPVC_FALSE);
-    spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_TEXTURE_BUFFER_NATIVE, SPVC_TRUE);
-    spvc_compiler_install_compiler_options(comp, opts);
-    SpvExecutionModel model = spvc_compiler_get_execution_model(comp);
-    out->stage = model == SpvExecutionModelVertex ? 1 : model == SpvExecutionModelGLCompute ? 2 : 0;
-    for (int i = 0; i < 3; i++) out->tg[i] = spvc_compiler_get_execution_mode_argument_by_index(comp, SpvExecutionModeLocalSize, i);
-    for (int kind = 0; kind < 4; kind++)
-        for (unsigned r = 0; r < 32; r++) {
-            uint32_t mask = kind == 0 ? out->cb_mask : kind == 1 ? out->srv_mask : kind == 2 ? out->sampler_mask : out->uav_mask;
-            if (!(mask & (1u << r))) continue;
-            spvc_msl_resource_binding rb;
-            spvc_msl_resource_binding_init(&rb);
-            rb.stage = model;
-            rb.desc_set = 0;
-            rb.binding = (kind == 0 ? BIND_CBV : kind == 1 ? BIND_SRV : kind == 2 ? BIND_SAMPLER : BIND_UAV) + r;
-            rb.msl_buffer = kind == 3 ? 16 + r : r;
-            rb.msl_texture = kind == 3 ? 64 + r : r;
-            rb.msl_sampler = r;
-            spvc_compiler_msl_add_resource_binding(comp, &rb);
-        }
-    if (spvc_compiler_compile(comp, &src) != SPVC_SUCCESS) { fprintf(stderr, "[y0 shader] spirv-cross: %s\n", spvc_context_get_last_error_string(ctx)); goto done; }
-    out->msl = strdup(src);
-    snprintf(out->entry, sizeof out->entry, "%s", spvc_compiler_get_cleansed_entry_point_name(comp, "main", model));
-    rc = 0;
-done:
-    spvc_context_destroy(ctx);
+    rc = spv_to_msl(&spv, out, 1);
+    if (!rc && out->stage == 1 && strstr(out->msl, "[[render_target_array_index]]") && strstr(out->msl, "[[point_size]]")) rc = spv_to_msl(&spv, out, 0);
     vkd3d_shader_free_shader_code(&spv);
     return rc;
 }
