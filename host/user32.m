@@ -686,21 +686,26 @@ static void h_GetCursorPos(y0_ctx* c) {
     memcpy((void*)c->rcx, v, 8);
     RET(c, 1);
 }
+static _Atomic int cursor_count;
 static void h_GetCursorInfo(y0_ctx* c) {
     uint8_t* ci = (uint8_t*)c->rcx;
-    uint32_t fl = 1;
+    uint32_t fl = cursor_count >= 0;
     memcpy(ci + 4, &fl, 4);
     c->rcx = (uint64_t)(ci + 16);
     h_GetCursorPos(c);
     RET(c, 1);
 }
-static int cursor_count;
+static void cursor_apply(void) {
+    static int hidden;
+    int want = cursor_count < 0;
+    if (want == hidden) return;
+    hidden = want;
+    if (want) [NSCursor hide]; else [NSCursor unhide];
+}
 static void h_ShowCursor(y0_ctx* c) {
-    int show = (int)(uint32_t)c->rcx;
-    cursor_count += show ? 1 : -1;
-    if (show && cursor_count == 0) [NSCursor unhide];
-    if (!show && cursor_count == -1) [NSCursor hide];
-    RET(c, cursor_count);
+    int n = cursor_count += (uint32_t)c->rcx ? 1 : -1;
+    if (pthread_main_np()) cursor_apply(); else dispatch_async(dispatch_get_main_queue(), ^{ cursor_apply(); });
+    RET(c, n);
 }
 static void h_ClipCursor(y0_ctx* c) { RET(c, 1); }
 static void h_LoadCursorW(y0_ctx* c) { RET(c, 0x30001); }
