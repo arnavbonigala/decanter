@@ -1,3 +1,4 @@
+#include "spvx.h"
 #include <pthread.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -13,6 +14,7 @@ typedef struct {
     int stage;
     uint32_t cb_mask, srv_mask, sampler_mask, uav_mask, srv_buf_mask, uav_buf_mask, counter_mask;
     uint32_t tg[3];
+    y0_spvx_info xi;
 } y0_shader_out;
 int y0_translate_shader(const void* dxbc, size_t len, y0_shader_out* out);
 int y0_translate_shader_ex(const void* dxbc, size_t len, y0_shader_out* out, int dual);
@@ -99,6 +101,10 @@ typedef struct res {
     uint32_t tg[3];
     id<MTLComputePipelineState> cpso;
     id<MTLFunction> fn_dual;
+    id<MTLFunction> fn_cap;
+    id<MTLFunction> fn_pass;
+    y0_spvx_info* xinfo;
+    int cap_tried;
     id<MTLBuffer> counter;
     id<MTLTexture> counter_tex;
     id<MTLTexture> buf_tex;
@@ -117,6 +123,8 @@ typedef struct res {
 } res;
 
 static id<MTLTexture> buffer_view(res* v, int write);
+struct res;
+static void gpu_sync(struct res* r);
 static id<MTLTexture> dummy_buf(void);
 static uint64_t next_id = 1;
 static res* R(com_obj* o) {
@@ -261,6 +269,7 @@ static uint32_t vtx_size(uint32_t f) {
 }
 
 static uint64_t cmd_gen, frame_no;
+static int gs_mode;
 static _Atomic long live_res[5];
 static uint32_t max_latency = 3;
 static pthread_mutex_t frame_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -447,7 +456,8 @@ static void destroy_res_now(void* h) {
     free(r->staging);
     free(r->blob);
     r->tex = nil; r->view_tex = nil; r->buf = nil; r->fn = nil; r->samp = nil; r->rb_buf = nil; r->rb_cmd = nil; r->cpso = nil; r->buf_tex = nil;
-    r->fn_dual = nil; r->counter = nil; r->counter_tex = nil;
+    r->fn_dual = nil; r->counter = nil; r->counter_tex = nil; r->fn_cap = nil; r->fn_pass = nil;
+    free(r->xinfo);
     free(r);
 }
 
@@ -704,11 +714,57 @@ static void parse_isgn(res* r) {
     }
 }
 
+static id<MTLFunction> make_gs_pass(const y0_spvx_info* xi, int* writes_layer) {
+    NSMutableString* m = [NSMutableString stringWithString:@"#include <metal_stdlib>\nusing namespace metal;\nstruct O {\n"];
+    NSMutableString* body = [NSMutableString string];
+    static const char* const kn[] = { "", "float", "int", "uint", "uint" };
+    *writes_layer = 0;
+    for (int i = 0; i < xi->nslots; i++) {
+        const y0_spvx_slot* sl = &xi->slots[i];
+        char ty[16], attr[48], cast[64];
+        const char* k = kn[sl->kind < 5 ? sl->kind : 1];
+        if (sl->comps > 1) snprintf(ty, sizeof ty, "%s%u", k, sl->comps); else snprintf(ty, sizeof ty, "%s", k);
+        static const char* const sw[] = { "", ".x", ".xy", ".xyz", "" };
+        if (sl->builtin == 0) { snprintf(attr, sizeof attr, "[[position]]"); snprintf(ty, sizeof ty, "float4"); }
+        else if (sl->builtin == 9) { snprintf(attr, sizeof attr, "[[render_target_array_index]]"); snprintf(ty, sizeof ty, "uint"); *writes_layer = 1; }
+        else if (sl->builtin == 10) { snprintf(attr, sizeof attr, "[[viewport_array_index]]"); snprintf(ty, sizeof ty, "uint"); *writes_layer = 1; }
+        else snprintf(attr, sizeof attr, "[[user(locn%d)]]", sl->loc);
+        int comps = sl->builtin == 0 ? 4 : (sl->builtin == 9 || sl->builtin == 10) ? 1 : (int)sl->comps;
+        const char* vk = (sl->builtin == 0) ? "float" : (sl->builtin == 9 || sl->builtin == 10) ? "uint" : k;
+        snprintf(cast, sizeof cast, "as_type<%s4>(b[at + %d])%s", vk, sl->slot, sw[comps < 4 ? comps : 4]);
+        [m appendFormat:@"    %s m%d %s;\n", ty, i, attr];
+        [body appendFormat:@"    o.m%d = %s;\n", i, cast];
+    }
+    [m appendString:@"};\nvertex O gs_pass(uint vid [[vertex_id]], const device uint4* b [[buffer(29)]], const device uint* p [[buffer(28)]]) {\n    O o;\n    uint at = vid * p[0];\n"];
+    [m appendString:body];
+    [m appendString:@"    return o;\n}\n"];
+    NSError* err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:m options:nil error:&err];
+    if (!lib) { fprintf(stderr, "[y0 d3d] GS passthrough compile error: %s\n%s\n", [[err localizedDescription] UTF8String], [m UTF8String]); return nil; }
+    return [lib newFunctionWithName:@"gs_pass"];
+}
 static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len) {
     res* r = new_res(K_SHADER);
     static uint32_t next_sid;
     r->sid = ++next_sid;
     if (code && len) { r->blob = malloc(len); memcpy(r->blob, code, len); r->blob_len = (uint32_t)len; }
+    if (cls == &cls_gs) {
+        y0_shader_out so;
+        if (y0_translate_shader_ex(code, len, &so, 3) == 0) {
+            NSError* err = nil;
+            MTLCompileOptions* o = [MTLCompileOptions new];
+            o.languageVersion = MTLLanguageVersion2_3;
+            id<MTLLibrary> lib = [dev newLibraryWithSource:@(so.msl) options:o error:&err];
+            if (lib) r->fn = [lib newFunctionWithName:@(so.entry)];
+            else fprintf(stderr, "[y0 d3d] GS kernel compile error: %s\n", [[err localizedDescription] UTF8String]);
+            r->cb_mask = so.cb_mask; r->srv_mask = so.srv_mask; r->sampler_mask = so.sampler_mask; r->srv_buf_mask = so.srv_buf_mask;
+            r->xinfo = malloc(sizeof *r->xinfo);
+            *r->xinfo = so.xi;
+            r->fn_pass = make_gs_pass(r->xinfo, &r->writes_layer);
+            r->msl = so.msl;
+        } else fprintf(stderr, "[y0 d3d] GS translation failed\n");
+        return com_new(cls, r);
+    }
     if (cls == &cls_vs || cls == &cls_ps || cls == &cls_cs) {
         y0_shader_out so;
         double t0 = CACurrentMediaTime();
@@ -911,10 +967,10 @@ static struct {
     uint32_t topology;
     res* vs;
     res* ps;
-    res* cb[3][16];
-    uint32_t cb_first[3][16];
-    res* srv[3][32];
-    res* samp[3][16];
+    res* cb[4][16];
+    uint32_t cb_first[4][16];
+    res* srv[4][32];
+    res* samp[4][16];
     res* cs;
     res* uav[8];
     res* ps_uav[8];
@@ -931,8 +987,9 @@ static struct {
     uint32_t nvp;
     int32_t scissor[4];
     int dirty_targets;
-    uint64_t gs, hs;
-    uint32_t ok, sy_cb[3], sy_srv[3], sy_samp[3], sy_vb;
+    res* gs;
+    uint64_t hs;
+    uint32_t ok, sy_cb[4], sy_srv[4], sy_samp[4], sy_vb;
 } st;
 static id<MTLTexture> enc_rt[8], enc_ds, enc_bound[8];
 enum { OK_PSO = 1, OK_DSS = 2, OK_ENC = 4 };
@@ -1231,6 +1288,8 @@ static id<MTLRenderPipelineState> get_pso(void) {
     shader_ready(st.vs);
     shader_ready(st.ps);
     if (!st.vs || !st.vs->fn) return nil;
+    if (gs_mode == 1 && !st.vs->fn_cap) return nil;
+    if (gs_mode == 2 && (!st.gs || !st.gs->fn_pass)) return nil;
     struct { uint64_t vs, ps, lay; uint32_t stride[16], rt[8], ds, samples, has_blend, topo, blend[66]; } key;
     memset(&key, 0, sizeof key);
     key.vs = st.vs->id;
@@ -1243,14 +1302,24 @@ static id<MTLRenderPipelineState> get_pso(void) {
     key.samples = samples;
     if (st.vs->writes_layer) key.topo = st.topology <= 1 ? 1 : st.topology <= 3 ? 2 : 3;
     if (st.blend) { key.has_blend = 1; memcpy(key.blend, st.blend->desc, sizeof key.blend); }
+    if (gs_mode == 1) {
+        key.vs |= 1ull << 62; key.ps = 0; key.ds = 0; key.samples = 1; key.has_blend = 0; key.topo = 0;
+        memset(key.rt, 0, sizeof key.rt); memset(key.blend, 0, sizeof key.blend);
+        samples = 1;
+    } else if (gs_mode == 2) {
+        key.vs = st.gs->id | (2ull << 62); key.lay = 0;
+        memset(key.stride, 0, sizeof key.stride);
+        key.topo = st.gs->writes_layer ? (st.gs->xinfo->out_topo == 1 ? 1 : st.gs->xinfo->out_topo == 2 ? 2 : 3) : 0;
+    }
     void** slot = kc_slot(&pso_cache, &key, sizeof key);
     if (*slot == &pso_failed) return nil;
     if (*slot) return (__bridge id<MTLRenderPipelineState>)*slot;
     id p;
     MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
-    pd.vertexFunction = st.vs->fn;
-    pd.fragmentFunction = st.ps ? st.ps->fn : nil;
-    if (st.ps && st.blend && blend_uses_src1(st.blend->desc)) {
+    pd.vertexFunction = gs_mode == 1 ? st.vs->fn_cap : gs_mode == 2 ? st.gs->fn_pass : st.vs->fn;
+    pd.fragmentFunction = st.ps && gs_mode != 1 ? st.ps->fn : nil;
+    if (gs_mode == 1) pd.rasterizationEnabled = NO;
+    if (st.ps && gs_mode != 1 && st.blend && blend_uses_src1(st.blend->desc)) {
         if (!st.ps->fn_dual && st.ps->blob) {
             y0_shader_out so;
             if (y0_translate_shader_ex(st.ps->blob, st.ps->blob_len, &so, 1) == 0) {
@@ -1267,6 +1336,7 @@ static id<MTLRenderPipelineState> get_pso(void) {
     pd.rasterSampleCount = samples;
     if (key.topo) pd.inputPrimitiveTopology = key.topo == 1 ? MTLPrimitiveTopologyClassPoint : key.topo == 2 ? MTLPrimitiveTopologyClassLine : MTLPrimitiveTopologyClassTriangle;
     for (int i = 0; i < 31; i++) { pd.vertexBuffers[i].mutability = MTLMutabilityImmutable; pd.fragmentBuffers[i].mutability = MTLMutabilityImmutable; }
+    if (gs_mode == 1) pd.vertexBuffers[14].mutability = MTLMutabilityMutable;
     MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
     layout_el* els = st.layout ? (layout_el*)st.layout->blob : NULL;
     uint32_t nels = st.layout ? st.layout->blob_len : 0;
@@ -1292,10 +1362,10 @@ static id<MTLRenderPipelineState> get_pso(void) {
         }
     }
     if (need_zero) { vd.layouts[ZERO_VB].stride = 16; vd.layouts[ZERO_VB].stepFunction = MTLVertexStepFunctionConstant; vd.layouts[ZERO_VB].stepRate = 0; }
-    pd.vertexDescriptor = vd;
+    if (gs_mode != 2) pd.vertexDescriptor = vd;
     const uint32_t* b = st.blend ? st.blend->desc : NULL;
     for (int i = 0; i < 8; i++) {
-        if (!enc_rt[i]) continue;
+        if (!enc_rt[i] || gs_mode == 1) continue;
         MTLRenderPipelineColorAttachmentDescriptor* ca = pd.colorAttachments[i];
         ca.pixelFormat = enc_rt[i].pixelFormat;
         if (!b) continue;
@@ -1311,7 +1381,7 @@ static id<MTLRenderPipelineState> get_pso(void) {
         ca.writeMask = ((wm & 1) ? MTLColorWriteMaskRed : 0) | ((wm & 2) ? MTLColorWriteMaskGreen : 0) | ((wm & 4) ? MTLColorWriteMaskBlue : 0) | ((wm & 8) ? MTLColorWriteMaskAlpha : 0);
     }
     if (b) pd.alphaToCoverageEnabled = b[0] != 0;
-    if (enc_ds) {
+    if (enc_ds && gs_mode != 1) {
         pd.depthAttachmentPixelFormat = enc_ds.pixelFormat;
         if (enc_ds.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) pd.stencilAttachmentPixelFormat = enc_ds.pixelFormat;
     }
@@ -1452,7 +1522,7 @@ static int prepare_draw(void) {
     if (!(st.ok & OK_PSO)) { cur_pso = get_pso(); st.ok |= OK_PSO; }
     __unsafe_unretained id<MTLRenderPipelineState> p = cur_pso;
     if (!p) { skip_pso++; return 0; }
-    if (st.gs || st.hs) { skip_stage++; return 0; }
+    if ((st.gs && gs_mode != 2) || st.hs) { skip_stage++; return 0; }
     if (prof_frame) { prof_cw |= draw_writes_color(); prof_ps |= st.ps != NULL; if (st.ps) prof_psid = st.ps->sid; }
     if (labels_on > 0 && st.ps && !lbl_ps) lbl_ps = st.ps->sid;
     if (drawlog) {
@@ -1585,7 +1655,161 @@ static MTLPrimitiveType prim(void) {
     }
 }
 
+static void bind_stage_res(id e, res* sh, int s, int compute) {
+    for (uint32_t m = sh->cb_mask & 0xFFFF; m; m &= m - 1) {
+        int i = __builtin_ctz(m);
+        res* cr = st.cb[s][i];
+        id<MTLBuffer> b = cr && cr->buf ? cr->buf : zero_buf;
+        NSUInteger off = (NSUInteger)st.cb_first[s][i] * 16;
+        if (compute) [(id<MTLComputeCommandEncoder>)e setBuffer:b offset:off atIndex:i]; else [(id<MTLRenderCommandEncoder>)e setVertexBuffer:b offset:off atIndex:i];
+    }
+    for (uint32_t m = sh->srv_mask; m; m &= m - 1) {
+        int i = __builtin_ctz(m);
+        res* sr = st.srv[s][i];
+        id<MTLTexture> t = (sh->srv_buf_mask >> i) & 1 ? (buffer_view(sr, 0) ?: dummy_buf()) : (sr && sr->view_tex ? sr->view_tex : dummy_tex);
+        if (compute) [(id<MTLComputeCommandEncoder>)e setTexture:t atIndex:i]; else [(id<MTLRenderCommandEncoder>)e setVertexTexture:t atIndex:i];
+    }
+    for (uint32_t m = sh->sampler_mask & 0xFFFF; m; m &= m - 1) {
+        int i = __builtin_ctz(m);
+        res* sr = st.samp[s][i];
+        id<MTLSamplerState> sp = sr && sr->samp ? sr->samp : dummy_samp;
+        if (compute) [(id<MTLComputeCommandEncoder>)e setSamplerState:sp atIndex:i]; else [(id<MTLRenderCommandEncoder>)e setVertexSamplerState:sp atIndex:i];
+    }
+}
+static int vs_capture_ready(res* vs) {
+    if (vs->fn_cap) return 1;
+    if (vs->cap_tried || !vs->blob) return 0;
+    vs->cap_tried = 1;
+    y0_shader_out so;
+    if (y0_translate_shader_ex(vs->blob, vs->blob_len, &so, 2)) { fprintf(stderr, "[y0 d3d] VS capture translation failed\n"); return 0; }
+    MTLCompileOptions* o = [MTLCompileOptions new];
+    o.languageVersion = MTLLanguageVersion2_3;
+    NSError* err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:@(so.msl) options:o error:&err];
+    if (!lib) { fprintf(stderr, "[y0 d3d] VS capture compile error: %s\n", [[err localizedDescription] UTF8String]); free(so.msl); return 0; }
+    vs->fn_cap = [lib newFunctionWithName:@(so.entry)];
+    vs->xinfo = malloc(sizeof *vs->xinfo);
+    *vs->xinfo = so.xi;
+    free(so.msl);
+    return vs->fn_cap != nil;
+}
+static void gs_draw(int indexed, uint32_t count, uint32_t first, int32_t base, uint32_t ninst, uint32_t first_inst) {
+    res* g = st.gs;
+    shader_ready(st.vs);
+    shader_ready(g);
+    if (!g->fn || !g->fn_pass || !g->xinfo || !st.vs || !vs_capture_ready(st.vs)) { skip_stage++; return; }
+    if (!g->cpso) {
+        NSError* err = nil;
+        g->cpso = [dev newComputePipelineStateWithFunction:g->fn error:&err];
+        if (!g->cpso) { fprintf(stderr, "[y0 d3d] GS pipeline error: %s\n", [[err localizedDescription] UTF8String]); return; }
+    }
+    const y0_spvx_info* gi = g->xinfo;
+    uint32_t nin = (uint32_t)gi->nin, topo = st.topology;
+    const uint8_t* ib = NULL;
+    int wide = st.ib_format == 42;
+    if (indexed) {
+        if (!st.ib || !st.ib->buf) return;
+        gpu_sync(st.ib);
+        ib = (const uint8_t*)[st.ib->buf contents] + st.ib_offset;
+    }
+    uint32_t* idx = malloc(sizeof(uint32_t) * (count + 1));
+    for (uint32_t k = 0; k < count; k++) {
+        if (!indexed) { idx[k] = first + k; continue; }
+        uint32_t v = wide ? ((const uint32_t*)ib)[first + k] : ((const uint16_t*)ib)[first + k];
+        idx[k] = (wide ? v == 0xffffffffu : v == 0xffffu) ? 0xffffffffu : (uint32_t)((int32_t)v + base);
+    }
+    uint32_t cap = count * 6 + 6, np = 0;
+    uint32_t* prims = malloc(sizeof(uint32_t) * cap);
+    uint32_t want = topo == 1 ? 1 : (topo == 2 || topo == 3) ? 2 : (topo == 4 || topo == 5) ? 3 : topo == 10 ? 4 : topo == 12 ? 6 : 0;
+    if (want == nin) {
+        if (topo == 1 || topo == 2 || topo == 4 || topo == 10 || topo == 12) {
+            for (uint32_t k = 0; k + nin <= count; k += nin) {
+                int bad = 0;
+                for (uint32_t j = 0; j < nin; j++) bad |= idx[k + j] == 0xffffffffu;
+                if (bad) continue;
+                for (uint32_t j = 0; j < nin; j++) prims[np * nin + j] = idx[k + j];
+                np++;
+            }
+        } else {
+            uint32_t run = 0;
+            for (uint32_t k = 0; k < count; k++) {
+                if (idx[k] == 0xffffffffu) { run = 0; continue; }
+                run++;
+                if (run < nin) continue;
+                if (nin == 2) { prims[np * 2] = idx[k - 1]; prims[np * 2 + 1] = idx[k]; }
+                else if ((run - 3) & 1) { prims[np * 3] = idx[k - 1]; prims[np * 3 + 1] = idx[k - 2]; prims[np * 3 + 2] = idx[k]; }
+                else { prims[np * 3] = idx[k - 2]; prims[np * 3 + 1] = idx[k - 1]; prims[np * 3 + 2] = idx[k]; }
+                np++;
+            }
+        }
+    }
+    free(idx);
+    if (!np) { free(prims); return; }
+    uint32_t minv = 0xffffffffu, maxv = 0;
+    for (uint32_t k = 0; k < np * nin; k++) { if (prims[k] < minv) minv = prims[k]; if (prims[k] > maxv) maxv = prims[k]; }
+    for (uint32_t k = 0; k < np * nin; k++) prims[k] -= minv;
+    uint32_t nverts = maxv - minv + 1, vstride = (uint32_t)st.vs->xinfo->stride, ostride = (uint32_t)gi->stride, gin = (uint32_t)gi->ninst, maxout = (uint32_t)gi->maxout;
+    uint32_t nout = np * gin * maxout, nidx = np * gin * (uint32_t)gi->idx_per_prim;
+    id<MTLBuffer> vbuf = [dev newBufferWithBytes:prims length:sizeof(uint32_t) * np * nin options:MTLResourceStorageModeShared];
+    free(prims);
+    MTLPrimitiveType ptype = gi->out_topo == 1 ? MTLPrimitiveTypePoint : gi->out_topo == 2 ? MTLPrimitiveTypeLine : MTLPrimitiveTypeTriangle;
+    for (uint32_t ii = 0; ii < ninst; ii++) {
+        id<MTLBuffer> capbuf = [dev newBufferWithLength:(NSUInteger)nverts * (vstride ? vstride : 1) * 16 options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> outbuf = [dev newBufferWithLength:(NSUInteger)(nout + 1) * (ostride ? ostride : 1) * 16 options:MTLResourceStorageModeShared];
+        float dead[4] = { 2, 2, 2, 1 };
+        memcpy((uint8_t*)[outbuf contents] + (NSUInteger)nout * ostride * 16, dead, 16);
+        id<MTLBuffer> idxbuf = [dev newBufferWithLength:(NSUInteger)(nidx ? nidx : 1) * 4 options:MTLResourceStorageModeShared];
+        uint32_t* ip = [idxbuf contents];
+        for (uint32_t k = 0; k < nidx; k++) ip[k] = nout;
+        uint32_t gparams[4] = { np, vstride, ostride, gin };
+        uint32_t cparams[2] = { minv, vstride };
+        end_enc();
+        st.dirty_targets = 1;
+        begin_cmd();
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.renderTargetWidth = 1;
+        rp.renderTargetHeight = 1;
+        rp.defaultRasterSampleCount = 1;
+        id<MTLRenderCommandEncoder> ce = [cmd renderCommandEncoderWithDescriptor:rp];
+        gs_mode = 1;
+        id<MTLRenderPipelineState> cp = get_pso();
+        gs_mode = 0;
+        if (!cp) { [ce endEncoding]; skip_pso++; return; }
+        [ce setRenderPipelineState:cp];
+        for (int i = 0; i < 16; i++) if (st.vb[i].buf && st.vb[i].buf->buf) [ce setVertexBuffer:st.vb[i].buf->buf offset:st.vb[i].offset atIndex:VB_BASE + i];
+        [ce setVertexBuffer:zero_buf offset:0 atIndex:ZERO_VB];
+        bind_stage_res(ce, st.vs, 0, 0);
+        [ce setVertexBuffer:capbuf offset:0 atIndex:14];
+        [ce setVertexBytes:cparams length:sizeof cparams atIndex:15];
+        [ce drawPrimitives:MTLPrimitiveTypePoint vertexStart:minv vertexCount:nverts instanceCount:1 baseInstance:first_inst + ii];
+        [ce endEncoding];
+        id<MTLComputeCommandEncoder> ge = [cmd computeCommandEncoder];
+        [ge setComputePipelineState:g->cpso];
+        bind_stage_res(ge, g, 3, 1);
+        [ge setBuffer:capbuf offset:0 atIndex:16];
+        [ge setBuffer:outbuf offset:0 atIndex:17];
+        [ge setBuffer:idxbuf offset:0 atIndex:18];
+        [ge setBuffer:vbuf offset:0 atIndex:19];
+        [ge setBytes:gparams length:sizeof gparams atIndex:20];
+        [ge dispatchThreadgroups:MTLSizeMake((np + 63) / 64, gin, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [ge endEncoding];
+        gs_mode = 2;
+        st.ok &= ~(OK_PSO | OK_ENC);
+        int ok = prepare_draw();
+        if (ok) {
+            id<MTLBuffer> pb = [dev newBufferWithBytes:&ostride length:4 options:MTLResourceStorageModeShared];
+            ec_vbuf(enc, outbuf, 0, 29);
+            ec_vbuf(enc, pb, 0, 28);
+            [enc drawIndexedPrimitives:ptype indexCount:nidx indexType:MTLIndexTypeUInt32 indexBuffer:idxbuf indexBufferOffset:0];
+        }
+        gs_mode = 0;
+        st.ok &= ~(OK_PSO | OK_ENC);
+        st.sy_vb = 0;
+        ec.vb[28] = ec.vb[29] = NULL;
+    }
+}
 M(ctx_Draw) {
+    if (st.gs) { draw_count++; gs_draw(0, (uint32_t)c->rdx, (uint32_t)c->r8, 0, 1, 0); return; }
     draw_count++;
     cur_count = (uint32_t)c->rdx;
     if (!prepare_draw()) return;
@@ -1594,6 +1818,7 @@ M(ctx_Draw) {
     if (drawlog) dump_after_draw();
 }
 M(ctx_DrawInstanced) {
+    if (st.gs) { draw_count++; gs_draw(0, (uint32_t)c->rdx, (uint32_t)c->r9, 0, (uint32_t)c->r8, (uint32_t)ARG(c, 4)); return; }
     draw_count++;
     cur_count = (uint32_t)c->rdx;
     if (!prepare_draw()) return;
@@ -1625,6 +1850,7 @@ static void dump_after_draw(void) {
     if (f) { fwrite([tmp contents], 1, w * h * 4, f); fclose(f); }
 }
 static void draw_indexed(uint32_t count, uint32_t first, int32_t base, uint32_t inst, uint32_t first_inst) {
+    if (st.gs) { draw_count++; gs_draw(1, count, first, base, inst, first_inst); return; }
     draw_count++;
     cur_count = count;
     if (!st.ib || !st.ib->buf || !prepare_draw()) return;
@@ -1996,7 +2222,10 @@ M(ctx_RSSetViewports) {
     st.ok &= ~OK_ENC;
 }
 M(ctx_RSSetScissorRects) { if ((uint32_t)c->rdx && c->r8) { memcpy(st.scissor, (void*)c->r8, 16); st.ok &= ~OK_ENC; } }
-M(ctx_GSSetShader) { st.gs = c->rdx; }
+M(ctx_GSSetShader) { st.gs = R((com_obj*)c->rdx); }
+M(ctx_GSSetConstantBuffers) { set_cbs(3, c); }
+M(ctx_GSSetShaderResources) { set_srvs(3, c); }
+M(ctx_GSSetSamplers) { set_samps(3, c); }
 M(ctx_HSSetShader) { st.hs = c->rdx; }
 M(ctx_ClearState) { memset((void*)&st, 0, sizeof st); st.dirty_targets = 1; }
 
@@ -2261,10 +2490,10 @@ static const com_method ctx_methods[] = {
     { "HSSetConstantBuffers", ctx_Ignore }, { "HSSetShaderResources", ctx_Ignore }, { "HSSetSamplers", ctx_Ignore },
     { "DSSetConstantBuffers", ctx_Ignore }, { "DSSetShaderResources", ctx_Ignore }, { "DSSetSamplers", ctx_Ignore },
     { "VSSetConstantBuffers", ctx_VSSetConstantBuffers }, { "PSSetConstantBuffers", ctx_PSSetConstantBuffers },
-    { "GSSetConstantBuffers", ctx_Ignore }, { "CSSetConstantBuffers", ctx_CSSetConstantBuffers },
+    { "GSSetConstantBuffers", ctx_GSSetConstantBuffers }, { "CSSetConstantBuffers", ctx_CSSetConstantBuffers },
     { "VSSetShaderResources", ctx_VSSetShaderResources }, { "PSSetShaderResources", ctx_PSSetShaderResources },
-    { "GSSetShaderResources", ctx_Ignore }, { "CSSetShaderResources", ctx_CSSetShaderResources }, { "VSSetSamplers", ctx_VSSetSamplers },
-    { "PSSetSamplers", ctx_PSSetSamplers }, { "GSSetSamplers", ctx_Ignore }, { "CSSetSamplers", ctx_CSSetSamplers },
+    { "GSSetShaderResources", ctx_GSSetShaderResources }, { "CSSetShaderResources", ctx_CSSetShaderResources }, { "VSSetSamplers", ctx_VSSetSamplers },
+    { "PSSetSamplers", ctx_PSSetSamplers }, { "GSSetSamplers", ctx_GSSetSamplers }, { "CSSetSamplers", ctx_CSSetSamplers },
     { "CSSetUnorderedAccessViews", ctx_CSSetUnorderedAccessViews }, { "OMSetRenderTargets", ctx_OMSetRenderTargets },
     { "OMSetRenderTargetsAndUnorderedAccessViews", ctx_OMSetRenderTargetsAndUnorderedAccessViews }, { "OMSetBlendState", ctx_OMSetBlendState },
     { "OMSetDepthStencilState", ctx_OMSetDepthStencilState }, { "RSSetState", ctx_RSSetState },

@@ -2,6 +2,7 @@
 #include <string.h>
 #include <vkd3d_shader.h>
 #include <spirv_cross/spirv_cross_c.h>
+#include "spvx.h"
 
 enum { BIND_CBV = 0, BIND_SRV = 100, BIND_SAMPLER = 200, BIND_UAV = 300, BIND_COUNTER = 400 };
 
@@ -11,6 +12,7 @@ typedef struct {
     int stage;
     uint32_t cb_mask, srv_mask, sampler_mask, uav_mask, srv_buf_mask, uav_buf_mask, counter_mask;
     uint32_t tg[3];
+    y0_spvx_info xi;
 } y0_shader_out;
 
 static unsigned base_for(enum vkd3d_shader_descriptor_type t) {
@@ -18,7 +20,9 @@ static unsigned base_for(enum vkd3d_shader_descriptor_type t) {
          : t == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER ? BIND_SAMPLER : BIND_UAV;
 }
 
-static int spv_to_msl(const struct vkd3d_shader_code* spv, y0_shader_out* out, int point_size) {
+static const uint32_t xbind_vs[][2] = { { Y0_SPVX_VS_OUT, 14 }, { Y0_SPVX_VS_PARAMS, 15 } };
+static const uint32_t xbind_gs[][2] = { { Y0_SPVX_GS_IN, 16 }, { Y0_SPVX_GS_OUT, 17 }, { Y0_SPVX_GS_IDX, 18 }, { Y0_SPVX_GS_VERTS, 19 }, { Y0_SPVX_GS_PARAMS, 20 } };
+static int spv_to_msl(const struct vkd3d_shader_code* spv, y0_shader_out* out, int point_size, int mode) {
     spvc_context ctx;
     spvc_context_create(&ctx);
     spvc_parsed_ir ir;
@@ -51,6 +55,19 @@ static int spv_to_msl(const struct vkd3d_shader_code* spv, y0_shader_out* out, i
             rb.msl_sampler = r;
             spvc_compiler_msl_add_resource_binding(comp, &rb);
         }
+    if (mode >= 2) {
+        const uint32_t (*xb)[2] = mode == 2 ? xbind_vs : xbind_gs;
+        int nx = mode == 2 ? 2 : 5;
+        for (int k = 0; k < nx; k++) {
+            spvc_msl_resource_binding rb;
+            spvc_msl_resource_binding_init(&rb);
+            rb.stage = model;
+            rb.desc_set = 0;
+            rb.binding = xb[k][0];
+            rb.msl_buffer = xb[k][1];
+            spvc_compiler_msl_add_resource_binding(comp, &rb);
+        }
+    }
     if (spvc_compiler_compile(comp, &src) != SPVC_SUCCESS) { fprintf(stderr, "[y0 shader] spirv-cross: %s\n", spvc_context_get_last_error_string(ctx)); goto done; }
     free(out->msl);
     out->msl = strdup(src);
@@ -120,7 +137,7 @@ int y0_translate_shader_ex(const void* dxbc, size_t len, y0_shader_out* out, int
         .environment = VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_0,
         .extensions = exts,
         .extension_count = 1,
-        .dual_source_blending = dual != 0,
+        .dual_source_blending = dual == 1,
     };
     struct vkd3d_shader_interface_info ii = {
         .type = VKD3D_SHADER_STRUCTURE_TYPE_INTERFACE_INFO,
@@ -137,8 +154,18 @@ int y0_translate_shader_ex(const void* dxbc, size_t len, y0_shader_out* out, int
     if (rc < 0) { fprintf(stderr, "[y0 shader] compile failed: %s\n", log ? log : ""); vkd3d_shader_free_messages(log); return -2; }
     vkd3d_shader_free_messages(log);
 
-    rc = spv_to_msl(&spv, out, 1);
-    if (!rc && out->stage == 1 && (strstr(out->msl, "[[render_target_array_index]]") || strstr(out->msl, "[[viewport_array_index]]")) && strstr(out->msl, "[[point_size]]")) rc = spv_to_msl(&spv, out, 0);
+    if (dual >= 2) {
+        size_t on = 0;
+        uint32_t* x = dual == 2 ? y0_spvx_vs_capture(spv.code, spv.size / 4, &on, &out->xi) : y0_spvx_gs_compute(spv.code, spv.size / 4, &on, &out->xi);
+        vkd3d_shader_free_shader_code(&spv);
+        if (!x) return -4;
+        struct vkd3d_shader_code xs = { x, on * 4 };
+        rc = spv_to_msl(&xs, out, dual == 2 ? 0 : 1, dual);
+        free(x);
+        return rc;
+    }
+    rc = spv_to_msl(&spv, out, 1, 0);
+    if (!rc && out->stage == 1 && (strstr(out->msl, "[[render_target_array_index]]") || strstr(out->msl, "[[viewport_array_index]]")) && strstr(out->msl, "[[point_size]]")) rc = spv_to_msl(&spv, out, 0, 0);
     vkd3d_shader_free_shader_code(&spv);
     return rc;
 }
