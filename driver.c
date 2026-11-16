@@ -39,6 +39,7 @@ void y0_dispatch(y0_ctx *c, uint64_t target_va) {
     if (!f) _exit(43);
     f(c);
 }
+void y0_dispatch_ic(y0_ctx *c, uint64_t va, const y0_ic_ent **slot) { (void)slot; y0_dispatch(c, va); }
 static y0_eh_frame *eh_top;
 void y0_eh_enter(y0_eh_frame *f, y0_ctx *c, uint32_t s, uint32_t e) { f->c = c; f->start = IMAGE_BASE + s; f->end = IMAGE_BASE + e; f->entry_rsp = c->rsp; f->resume = 0; f->prev = eh_top; eh_top = f; }
 void y0_eh_leave(y0_eh_frame *f) { eh_top = f->prev; }
