@@ -8,10 +8,10 @@ This repository contains only tooling. You need your own copy of the game (the G
 
 ## Status
 
-- Boots to the title screen, starts a new game, plays cutscenes with audio, and runs free roam.
+- Boots to the title screen, starts a new game, plays cutscenes with audio, runs free roam, and saves and loads at phone booths.
 - Native macOS fullscreen, keyboard, mouse (including side buttons), and the same Discord "Playing" status the Windows build gets.
 - Performance on an Apple M3: cutscenes 105 to 240 fps, dialogue scenes around 100 fps, free roam in Kamurocho around 57 fps.
-- Combat, saving, loading and the full story have not yet been played through end to end.
+- Combat and the full story have not yet been played through end to end.
 
 ## How it works
 
@@ -65,9 +65,10 @@ out/build/y0game /path/to/Yakuza0
 | `Y0_WINDOWED=1` | Keep a window when the game asks for fullscreen |
 | `Y0_NO_DISCORD=1` | Do not report Discord activity |
 | `Y0_ASSUME_ACTIVE=1` | Keep running while the window is in the background |
-| `Y0_CS=1` | Replay Direct3D calls on a separate thread |
+| `Y0_CS=0` | Replay Direct3D calls on the game thread instead of a separate thread |
 | `Y0_TRACE=1` | Log every imported API call |
 | `Y0_PASSPROF=1` | Print per-pass GPU timings |
+| `Y0_LABELS=1` | Name render passes for Metal System Trace (`tools/gputrace.sh` ranks them) |
 
 ## Tests
 
