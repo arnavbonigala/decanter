@@ -47,3 +47,57 @@ VO vs_point(VI i) { VO o; o.pos = float4(i.pos, 0.5, 1); o.col = i.col; return o
     v.pos = p[0].pos + float4(-d, -d, 0, 0); s.Append(v);
     v.pos = p[0].pos + float4(d, -d, 0, 0); s.Append(v);
 }
+
+StructuredBuffer<float4> sb : register(t0);
+float4 ps_sbuf(VT i) : SV_Target { return sb[(uint)(i.pos.x / 8)]; }
+
+Buffer<float4> vpos : register(t0);
+VO vs_pull(uint id : SV_VertexID) { VO o; float4 p = vpos[id]; o.pos = float4(p.xy, 0.5, 1); o.col = float4(p.zw, 1 - p.z, 1); return o; }
+
+RWTexture2D<float4> ps_uav_out : register(u1);
+float4 ps_uav(VT i) : SV_Target { ps_uav_out[uint2(i.pos.xy)] = float4(i.uv, 0.5, 1); return float4(1, 0, 1, 1); }
+
+RWByteAddressBuffer counter : register(u0);
+[numthreads(64, 1, 1)] void cs_atomic(uint3 t : SV_DispatchThreadID) {
+    uint old;
+    counter.InterlockedAdd(0, 1, old);
+    counter.InterlockedAdd(4 + (t.x % 8) * 4, t.x, old);
+    counter.InterlockedMax(40, t.x * 3, old);
+}
+
+Texture2DArray ta : register(t0);
+float4 ps_array(VT i) : SV_Target { return ta.SampleLevel(smp, float3(i.uv, floor(i.uv.x * 4)), 0); }
+
+struct VOA { float4 pos : SV_Position; float4 col : COLOR; uint rt : SV_RenderTargetArrayIndex; };
+VOA vs_layer(VI i) { VOA o; o.pos = float4(i.pos, 0.5, 1); o.col = i.col; o.rt = 2; return o; }
+float4 ps_layer(VOA i) : SV_Target { return i.col; }
+
+TextureCube tc : register(t0);
+float4 ps_cube(VT i) : SV_Target {
+    float2 a = (i.uv + 0.01) * float2(6.2831853, 3.1415926);
+    float3 d = float3(cos(a.x) * sin(a.y), cos(a.y), sin(a.x) * sin(a.y));
+    return tc.SampleLevel(smp, d, 0);
+}
+
+struct MRT { float4 a : SV_Target0; float4 b : SV_Target1; };
+MRT ps_mrt(VT i) { MRT o; o.a = float4(i.uv, 0, 1); o.b = float4(0, i.uv.yx, 1); return o; }
+
+Texture2D<float> dtex : register(t0);
+SamplerComparisonState cmp : register(s0);
+float4 ps_shadow(VT i) : SV_Target { float s = dtex.SampleCmpLevelZero(cmp, i.uv, 0.5); return float4(s, s, s, 1); }
+
+float4 ps_grad(VT i) : SV_Target { return float4(i.uv, 1 - i.uv.x, 0.5); }
+
+float4 ps_gather(VT i) : SV_Target { return tex.GatherRed(smp, i.uv); }
+
+struct VOI { float4 pos : SV_Position; nointerpolation uint inst : INST; };
+VOI vs_iid(VI i, uint inst : SV_InstanceID) { VOI o; o.pos = float4(i.pos * 0.5 + float2(inst * 0.9 - 0.45, 0), 0.5, 1); o.inst = inst; return o; }
+float4 ps_iid(VOI i, uint prim : SV_PrimitiveID) : SV_Target { return float4(i.inst * 0.5 + 0.25, prim * 0.25 + 0.25, 0, 1); }
+
+float4 ps_discard(VT i) : SV_Target { if (frac(i.uv.x * 4) < 0.5) discard; return float4(1, 1, 0, 1); }
+
+Texture3D t3 : register(t0);
+float4 ps_3d(VT i) : SV_Target { return t3.SampleLevel(smp, float3(i.uv, i.uv.x * 0.7 + 0.1), 0); }
+
+Texture2DMS<float4> msx : register(t0);
+float4 ps_msload(VT i) : SV_Target { return msx.Load(int2(i.pos.xy), 2); }
