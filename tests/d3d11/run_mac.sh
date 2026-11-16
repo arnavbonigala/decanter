@@ -1,0 +1,13 @@
+#!/bin/bash
+cd "$(dirname "$0")"
+root=$(cd ../.. && pwd)
+if [ "${1:-}" = "--build" ]; then (cd "$root/host" && make -s game GAME_OUT="$PWD/../tests/d3d11/build/out") || exit 1; fi
+rm -rf mac && mkdir mac
+rm -f build/*.bin build/d3dt.log
+Y0_EXE_NAME=d3dt.exe Y0_NO_DISCORD=1 ./build/out/build/y0game "$PWD/build" > mac/run.log 2>&1 &
+p=$!
+for i in $(seq 60); do kill -0 $p 2>/dev/null || break; sleep 1; done
+kill -9 $p 2>/dev/null
+mv build/*.bin build/d3dt.log mac/ 2>/dev/null
+grep -E "fatal|error|unimplemented" mac/run.log | sort | uniq -c | head
+"$root/.venv/bin/python" compare.py ref mac
