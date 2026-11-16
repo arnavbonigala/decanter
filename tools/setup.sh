@@ -6,7 +6,7 @@ WINE_TAG=wine-10.0
 
 command -v brew >/dev/null || { echo "Homebrew is required: https://brew.sh"; exit 1; }
 brew list spirv-cross >/dev/null 2>&1 || brew install spirv-cross
-for p in autoconf automake libtool pkg-config; do brew list $p >/dev/null 2>&1 || brew install $p; done
+for p in autoconf automake libtool pkg-config bison flex; do brew list $p >/dev/null 2>&1 || brew install $p; done
 
 [ -x .venv/bin/python ] || python3 -m venv .venv
 .venv/bin/pip install -q capstone pefile unicorn
@@ -15,8 +15,8 @@ mkdir -p deps
 if [ ! -f deps/vkd3d-$VKD3D_VER/.libs/libvkd3d-shader.a ]; then
     curl -fL -o deps/vkd3d-$VKD3D_VER.tar.xz https://dl.winehq.org/vkd3d/source/vkd3d-$VKD3D_VER.tar.xz
     tar -C deps -xf deps/vkd3d-$VKD3D_VER.tar.xz
-    (cd deps/vkd3d-$VKD3D_VER && ./configure --disable-tests --disable-doxygen-doc --with-spirv-tools=no \
-        CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib >/dev/null && make -j"$(sysctl -n hw.ncpu)" libvkd3d-shader.la >/dev/null)
+    (cd deps/vkd3d-$VKD3D_VER && export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH" && ./configure --disable-tests --disable-doxygen-doc --with-spirv-tools=no \
+        CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null)
 fi
 
 mkdir -p out/idl out/gen
