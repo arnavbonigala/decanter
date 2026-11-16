@@ -10,7 +10,7 @@ This repository contains only tooling. You need your own copy of the game (the G
 
 - Boots to the title screen, starts a new game, plays cutscenes with audio, runs free roam, and saves and loads at phone booths.
 - Native macOS fullscreen, keyboard, mouse (including side buttons), and the same Discord "Playing" status the Windows build gets.
-- Performance on an Apple M3: cutscenes 105 to 240 fps, dialogue scenes around 100 fps, free roam in Kamurocho around 57 fps.
+- Performance on an Apple M3 in fullscreen: cutscenes 105 to 240 fps, dialogue scenes around 100 fps, free roam in Kamurocho 80 to 95 fps, limited by the GPU.
 - Combat and the full story have not yet been played through end to end.
 
 ## How it works
