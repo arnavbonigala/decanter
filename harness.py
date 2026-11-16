@@ -14,7 +14,7 @@ from unicorn.x86_const import *
 from y0pe import Image
 from liftfn import FnLifter
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
+OUT = os.environ.get("Y0_OUT") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
 INC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "include")
 
 IMAGE_BASE = 0x140000000

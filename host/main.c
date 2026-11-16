@@ -170,9 +170,12 @@ int main(int argc, char** argv) {
     const char* root = argc > 1 ? argv[1] : getenv("Y0_GAME_DIR");
     if (!root) { fprintf(stderr, "usage: %s <game dir>\n", argv[0]); return 2; }
     y0_discord_start();
-    char exe[1024];
-    snprintf(exe, sizeof exe, "%s/Yakuza0.exe", root);
-    y0_k32_init(root, "C:\\Yakuza0\\Yakuza0.exe");
+    const char* exe_name = getenv("Y0_EXE_NAME") ? getenv("Y0_EXE_NAME") : "Yakuza0.exe";
+    snprintf(y0_game_name, sizeof y0_game_name, "%.*s", (int)(strcspn(exe_name, ".")), exe_name);
+    char exe[1024], winexe[256];
+    snprintf(exe, sizeof exe, "%s/%s", root, exe_name);
+    snprintf(winexe, sizeof winexe, "C:\\%s\\%s", y0_game_name, exe_name);
+    y0_k32_init(root, winexe);
     int missing = y0_load_image(exe, &y0_main);
     if (missing < 0) { fprintf(stderr, "failed to load %s (%d)\n", exe, missing); return 1; }
     int impl, total = y0_thunk_count(&impl);

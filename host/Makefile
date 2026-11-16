@@ -1,4 +1,5 @@
-OUT ?= ../out/build
+GAME_OUT ?= ../out
+OUT ?= $(GAME_OUT)/build
 VKD3D ?= ../deps/vkd3d-1.19
 CFLAGS = -O2 -g -Wall -Wno-unused-parameter -D_DARWIN_C_SOURCE -I../include -I$(VKD3D)/include -I/opt/homebrew/include
 LIBS = $(VKD3D)/.libs/libvkd3d-shader.a $(VKD3D)/.libs/libvkd3d-common.a -L/opt/homebrew/opt/spirv-cross/lib -lspirv-cross-c -lspirv-cross-msl -lspirv-cross-hlsl -lspirv-cross-cpp -lspirv-cross-glsl -lspirv-cross-reflect -lspirv-cross-util -lspirv-cross-core -lc++
@@ -17,8 +18,8 @@ $(OUT)/y0host: $(SRCS) user32.m d3d11.m $(FUNCS) host.h com.h ../tools/gen_com.p
 	clang -o $@ *.o $(FRAMEWORKS) $(LIBS)
 	@rm -f *.o
 
-LIFTED ?= ../out/lifted
-LIFT_OBJ = ../out/lifted_obj
+LIFTED ?= $(GAME_OUT)/lifted
+LIFT_OBJ = $(GAME_OUT)/lifted_obj
 LIFT_CFLAGS ?= -std=gnu11 -O2 -gline-tables-only -mcpu=apple-m1 -DY0_TSO -w -fno-strict-aliasing -I../include -I$(LIFTED)
 LIFT_SRCS = $(wildcard $(LIFTED)/*.c)
 LIFT_OBJS = $(patsubst $(LIFTED)/%.c,$(LIFT_OBJ)/%.o,$(LIFT_SRCS))

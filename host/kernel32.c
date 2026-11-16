@@ -98,6 +98,7 @@ static size_t u2w(const char* s, uint16_t* out, size_t cap) {
 }
 
 static char game_root[1024];
+char y0_game_name[64] = "Yakuza0";
 static char user_root[1024];
 
 static void winpath(const char* in, char* out, size_t cap) {
@@ -108,7 +109,8 @@ static void winpath(const char* in, char* out, size_t cap) {
     int drive = ((s[0] | 32) >= 'a' && (s[0] | 32) <= 'z') && s[1] == ':';
     if (!drive) { snprintf(out, cap, "%s", s); return; }
     s += 2;
-    if (!strncasecmp(s, "/yakuza0", 8) && (s[8] == '/' || !s[8])) snprintf(out, cap, "%s%s", game_root, s + 8);
+    size_t gl = strlen(y0_game_name);
+    if (s[0] == '/' && !strncasecmp(s + 1, y0_game_name, gl) && (s[gl + 1] == '/' || !s[gl + 1])) snprintf(out, cap, "%s%s", game_root, s + gl + 1);
     else if (!strncasecmp(s, "/users/player", 13) && (s[13] == '/' || !s[13])) snprintf(out, cap, "%s/home%s", user_root, s + 13);
     else snprintf(out, cap, "%s/c%s", user_root, s);
 }
@@ -725,6 +727,9 @@ static void do_unlink(const char* u, y0_ctx* c) {
     if (unlink(p)) { last_error = errno_to_win(errno); RET(c, 0); return; }
     RET(c, 1);
 }
+static void h_lstrlenA(y0_ctx* c) { RET(c, c->rcx ? strlen((const char*)c->rcx) : 0); }
+static void h_lstrcpyA(y0_ctx* c) { strcpy((char*)c->rcx, (const char*)c->rdx); RET(c, c->rcx); }
+static void h_lstrcatA(y0_ctx* c) { strcat((char*)c->rcx, (const char*)c->rdx); RET(c, c->rcx); }
 static void h_DeleteFileA(y0_ctx* c) { do_unlink((const char*)c->rcx, c); }
 static void h_DeleteFileW(y0_ctx* c) { char b[1024]; w2u((const uint16_t*)c->rcx, b, sizeof b); do_unlink(b, c); }
 static void h_MoveFileA(y0_ctx* c) {
@@ -825,7 +830,8 @@ static void h_GetModuleFileNameW(y0_ctx* c) {
     RET(c, n);
 }
 static void h_GetCurrentDirectoryA(y0_ctx* c) {
-    const char* s = "C:\\Yakuza0";
+    char s[80];
+    snprintf(s, sizeof s, "C:\\%s", y0_game_name);
     snprintf((char*)c->rdx, (uint32_t)c->rcx, "%s", s);
     RET(c, strlen(s));
 }
@@ -846,7 +852,8 @@ static uint64_t module_for(const char* name) {
     size_t i = 0;
     for (; b[i] && i < sizeof low - 1; i++) low[i] = (char)(b[i] >= 'A' && b[i] <= 'Z' ? b[i] + 32 : b[i]);
     low[i] = 0;
-    if (!strcmp(low, "yakuza0.exe") || !strcmp(low, "yakuza0")) return y0_main.image_base;
+    size_t gl = strlen(y0_game_name);
+    if (!strncasecmp(low, y0_game_name, gl) && (!low[gl] || !strcmp(low + gl, ".exe"))) return y0_main.image_base;
     size_t n;
     const y0_export* ex = y0_exports(&n);
     char stem[128];
@@ -1080,7 +1087,7 @@ void y0_k32_init(const char* root, const char* exe_win_path) {
     snprintf(game_root, sizeof game_root, "%s", root);
     const char* home = getenv("HOME");
     char d[1200];
-    snprintf(user_root, sizeof user_root, "%s/Library/Application Support/Yakuza0", home ? home : "/tmp");
+    snprintf(user_root, sizeof user_root, "%s/Library/Application Support/%s", home ? home : "/tmp", y0_game_name);
     mkdir(user_root, 0755);
     static const char* const profile[] = { "home", "home/Documents", "home/AppData", "home/AppData/Local", "home/AppData/LocalLow",
                                            "home/AppData/Roaming", "home/Saved Games", "home/Desktop", "home/Music", "home/Pictures",
@@ -1112,7 +1119,7 @@ const y0_export y0_k32_exports[] = {
     X(GetExitCodeThread) X(ExitThread) X(CloseHandle) X(CreateFileA) X(CreateFileW) X(_lopen) X(ReadFile) X(WriteFile)
     X(GetFileSize) X(GetFileSizeEx) X(SetFilePointer) X(SetFilePointerEx) X(SetEndOfFile) X(FlushFileBuffers) X(GetFileType)
     X(GetStdHandle) X(SetStdHandle) X(GetConsoleMode) X(GetConsoleCP) X(ReadConsoleW) X(WriteConsoleW) X(GetFileInformationByHandle)
-    X(GetFileAttributesA) X(GetFileAttributesW) X(CreateDirectoryA) X(CreateDirectoryW) X(DeleteFileA) X(DeleteFileW) X(MoveFileA)
+    X(GetFileAttributesA) X(GetFileAttributesW) X(CreateDirectoryA) X(CreateDirectoryW) X(DeleteFileA) X(DeleteFileW) X(lstrlenA) X(lstrcpyA) X(lstrcatA) X(MoveFileA)
     X(FindFirstFileA) X(FindNextFileA) X(FindClose) X(CreateFileMappingA) X(MapViewOfFile) X(UnmapViewOfFile) X(GetCommandLineA)
     X(GetCommandLineW) X(GetModuleFileNameA) X(GetModuleFileNameW) X(GetCurrentDirectoryA) X(GetEnvironmentStringsW)
     X(FreeEnvironmentStringsW) X(GetStartupInfoW) X(GetModuleHandleW) X(GetModuleHandleA) X(GetModuleHandleExW) X(GetProcAddress)

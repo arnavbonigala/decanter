@@ -45,6 +45,7 @@ int y0_thunk_implemented(uint64_t va);
 int y0_thunk_count(int* implemented);
 void y0_thunk_dump_missing(FILE* f);
 void y0_call_thunk(y0_ctx* c, uint64_t va);
+extern char y0_game_name[64];
 
 uint64_t y0_new_teb(uint64_t stack_base, uint64_t stack_limit);
 void y0_thread_tls_init(uint64_t teb);

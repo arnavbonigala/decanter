@@ -10,7 +10,7 @@ from y0pe import Image
 from liftfn import FnLifter, CFLOW
 from lift import Unsupported
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
+OUT = os.environ.get("Y0_OUT") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
 
 
 def main(limit=None):

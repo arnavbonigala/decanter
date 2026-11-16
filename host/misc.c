@@ -33,7 +33,7 @@ static uint64_t steam_new(int kind) {
 static void remote_path(const char* name, char* out, size_t cap) {
     const char* home = getenv("HOME");
     char dir[1024];
-    snprintf(dir, sizeof dir, "%s/Library/Application Support/Yakuza0/steam_remote", home ? home : "/tmp");
+    snprintf(dir, sizeof dir, "%s/Library/Application Support/%s/steam_remote", home ? home : "/tmp", y0_game_name);
     mkdir(dir, 0755);
     char clean[512];
     size_t k = 0;

@@ -7,7 +7,7 @@ from capstone import x86_const as X
 from y0pe import Image
 from liftfn import FnLifter, CFLOW
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
+OUT = os.environ.get("Y0_OUT") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
 LIFTED_FINAL = os.path.join(OUT, "lifted")
 LIFTED = os.path.join(OUT, "lifted.tmp")
 SHARD = 500
