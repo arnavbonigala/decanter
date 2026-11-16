@@ -27,3 +27,15 @@ ps_iid:ps_5_0
 ps_discard:ps_5_0
 ps_3d:ps_5_0
 ps_msload:ps_5_0
+ps_addr:ps_5_0
+vs_vp:vs_5_0
+ps_vp:ps_5_0
+cs_append:cs_5_0
+cs_rmw:cs_5_0
+ps_dual:ps_5_0
+ps_sample_ops:ps_5_0
+ps_uint:ps_5_0
+vs_vfmt:vs_5_0
+vs_tess:vs_5_0
+hs_tess:hs_5_0
+ds_tess:ds_5_0

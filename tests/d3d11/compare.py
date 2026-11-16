@@ -4,6 +4,9 @@ ALLOW = {
     'bc1': ('bytes', 4, 'BC1 palette interpolation precision is implementation defined'),
     'fmt_r32f': ('f32', 1, 'float32 render target within 1 ulp'),
     'fmt_rgb10a2': ('a2', 1, '2-bit alpha of 0.5 rounds either way; RGB must match'),
+    'bc3': ('bytes', 4, 'BC3 color and alpha interpolation precision is implementation defined'),
+    'bc5': ('bytes', 6, 'BC5 channel interpolation precision is implementation defined'),
+    'depth_d32_values': ('f32', 16, 'interpolated depth precision is implementation defined'),
 }
 
 def check(name, a, b, tol):

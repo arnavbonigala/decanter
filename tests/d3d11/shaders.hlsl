@@ -101,3 +101,40 @@ float4 ps_3d(VT i) : SV_Target { return t3.SampleLevel(smp, float3(i.uv, i.uv.x 
 
 Texture2DMS<float4> msx : register(t0);
 float4 ps_msload(VT i) : SV_Target { return msx.Load(int2(i.pos.xy), 2); }
+
+float4 ps_addr(VT i) : SV_Target { return tex.Sample(smp, i.uv * 3 - 1); }
+
+struct VOV { float4 pos : SV_Position; float4 col : COLOR; uint vp : SV_ViewportArrayIndex; };
+VOV vs_vp(VI i, uint inst : SV_InstanceID) { VOV o; o.pos = float4(i.pos, 0.5, 1); o.col = i.col * (inst ? 0.5 : 1); o.vp = inst; return o; }
+float4 ps_vp(VOV i) : SV_Target { return i.col; }
+
+AppendStructuredBuffer<uint> app : register(u0);
+[numthreads(16, 1, 1)] void cs_append(uint3 t : SV_DispatchThreadID) { if (t.x % 3 == 0) app.Append(t.x); }
+
+RWTexture2D<float> rwf : register(u0);
+[numthreads(8, 8, 1)] void cs_rmw(uint3 t : SV_DispatchThreadID) { rwf[t.xy] = rwf[t.xy] * 0.5 + t.x / 128.0; }
+
+struct DS2 { float4 a : SV_Target0; float4 b : SV_Target1; };
+DS2 ps_dual(VT i) { DS2 o; o.a = float4(1, 0.5, 0.25, 1); o.b = float4(i.uv, 0.5, 1); return o; }
+
+float4 ps_sample_ops(VT i) : SV_Target {
+    float4 a = tex.Sample(smp, i.uv, int2(1, 0));
+    float4 b = tex.SampleGrad(smp, i.uv, float2(0.25, 0), float2(0, 0.25));
+    float4 c = tex.Load(int3(i.pos.xy / 16, 0), int2(1, 1));
+    return i.uv.x < 0.33 ? a : i.uv.x < 0.66 ? b : c;
+}
+
+uint4 ps_uint(VT i) : SV_Target { return uint4(i.pos.x, i.pos.y, 1234567, 0xffffffff); }
+
+struct VH { float2 pos : POSITION; float4 col : COLOR; };
+VO vs_vfmt(VH i) { VO o; o.pos = float4(i.pos, 0.5, 1); o.col = i.col; return o; }
+
+struct HSC { float e[3] : SV_TessFactor; float inner : SV_InsideTessFactor; };
+struct CP { float4 pos : POS; };
+CP vs_tess(VI i) { CP o; o.pos = float4(i.pos, 0.5, 1); return o; }
+HSC hsc(InputPatch<CP, 3> p) { HSC o; o.e[0] = o.e[1] = o.e[2] = 4; o.inner = 4; return o; }
+[domain("tri")] [partitioning("integer")] [outputtopology("triangle_cw")] [outputcontrolpoints(3)] [patchconstantfunc("hsc")]
+CP hs_tess(InputPatch<CP, 3> p, uint id : SV_OutputControlPointID) { return p[id]; }
+[domain("tri")] VO ds_tess(HSC c, float3 b : SV_DomainLocation, const OutputPatch<CP, 3> p) {
+    VO o; o.pos = p[0].pos * b.x + p[1].pos * b.y + p[2].pos * b.z; o.col = float4(b, 1); return o;
+}
