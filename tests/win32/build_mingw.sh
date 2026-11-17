@@ -20,6 +20,7 @@ clang --target=x86_64-pc-windows-msvc -O1 -fexceptions -fcxx-exceptions -fno-bui
 clang --target=x86_64-pc-windows-msvc -O2 -c e32rt.c -o build/e32rt.obj
 x86_64-w64-mingw32-gcc -nostdlib -s -e mainCRTStartup -o build/e32.exe build/e32.obj build/e32rt.obj build/libvcruntime140.a -lkernel32 -luser32
 "${cc[@]}" -o build/h32.exe gen/h32.c -lkernel32 -luser32 -lsetupapi -lhid -lcfgmgr32
+"${cc[@]}" -o build/t32.exe gen/t32.c -lkernel32 -luser32 -lws2_32 -lwinhttp
 "${cc[@]}" -o build/w32.exe gen/w32.c -lkernel32 -luser32 -lole32 -luuid
 mi="$(x86_64-w64-mingw32-gcc -print-sysroot)/x86_64-w64-mingw32"
 clang --target=x86_64-w64-windows-gnu -fms-extensions -O2 -isystem "$mi/include" -c gen/s32.c -o build/s32.o

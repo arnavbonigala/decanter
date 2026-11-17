@@ -1,0 +1,56 @@
+== urls
+crack 1
+scheme 2 port 8443 host len 11 path len 8 extra len 9 user len 4
+host at 16 path at 32
+crack http default port 80
+crack bad 0 err 12006
+create url 1 len 16
+created http://host:81/p
+== session
+open 1
+connect handle 1
+connect on bad handle 0 err 6
+== get
+send 1
+receive 1
+status 200
+content type 1
+content type value text/plain bytes 20
+content length 1 11
+custom header 1
+custom value t32
+missing header 0 err 12150
+small header buffer 0 err 122 need 22
+raw starts with status line 1
+status text OK
+body 'hello world'
+after end available 1 0
+close request 1
+close twice 0 err 6
+== redirects
+followed status 200 body 'hello world'
+not followed status 302 location /hello
+404 status 404 body 'nope'
+== post
+add header 1
+send post 1
+echo 'POST ua=t32-agent/1.0 x=value-1 len=10 body=payload=42'
+write data 1 3
+streamed 'PUT ua=t32-agent/1.0 x=- len=6 body=abcdef'
+== bodies
+chunked 'first-second-third'
+big 100000 intact 1
+== timeouts and errors
+set timeouts 1
+slow receive 1 err 0
+query timeout 1 30000
+refused 0 err 12029
+receive before send 0 err 12019
+read before send 0 err 12019
+== async
+set callback 1
+async send 1
+async finished 1
+sequence data headers sent eof read
+async body 'hello world'
+== done

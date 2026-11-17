@@ -101,6 +101,7 @@ tests/win32/run_mac.sh --build c32 m32  # just the C runtime and DLL tests
 | s32 | structured exceptions raised by hardware faults inside callees of `__try` blocks, filters and `__finally` |
 | c32m | the C runtime test linked against msvcrt.dll instead of the UCRT |
 | h32 | setupapi, cfgmgr32 and hid.dll device enumeration, paths, properties, preparsed data and error codes |
+| t32 | WinHTTP against an in-process server: URLs, headers, redirects, POST and streamed uploads, chunked and large bodies, timeouts, errors, async callbacks |
 | w32 | WASAPI: device enumeration, properties, shared-mode event and timer streams, format conversion, clock, volume, sessions |
 
 `tests/win32/build_mingw.sh` builds every test except k32 on the Mac with mingw-w64 and clang (`brew install mingw-w64`); k32 uses `__try` and needs MSVC.
