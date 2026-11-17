@@ -19,6 +19,7 @@ x86_64-w64-mingw32-dlltool -d vcruntime140.def -l build/libvcruntime140.a
 clang --target=x86_64-pc-windows-msvc -O1 -fexceptions -fcxx-exceptions -fno-builtin -c gen/e32.cpp -o build/e32.obj
 clang --target=x86_64-pc-windows-msvc -O2 -c e32rt.c -o build/e32rt.obj
 x86_64-w64-mingw32-gcc -nostdlib -s -e mainCRTStartup -o build/e32.exe build/e32.obj build/e32rt.obj build/libvcruntime140.a -lkernel32 -luser32
+"${cc[@]}" -o build/w32.exe gen/w32.c -lkernel32 -luser32 -lole32 -luuid
 mi="$(x86_64-w64-mingw32-gcc -print-sysroot)/x86_64-w64-mingw32"
 clang --target=x86_64-w64-windows-gnu -fms-extensions -O2 -isystem "$mi/include" -c gen/s32.c -o build/s32.o
 x86_64-w64-mingw32-gcc -s -o build/s32.exe build/s32.o -luser32

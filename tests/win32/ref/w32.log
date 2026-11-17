@@ -1,0 +1,89 @@
+== enumerate
+coinit 0
+enumerator 0
+enum render 0
+render devices >= 1 1
+item 0 0
+item out of range 80070057
+default render 0
+bad flow 80070057
+state active 1
+get id 0
+id nonempty 1
+get device by id 0
+open props 0
+friendly name 0
+name is string 1 nonempty 1
+== format
+activate 0
+activate bad iid 80004002
+mix format 0
+tag fffe bits 32 cb 22
+float 1
+channels >= 2 1 rate >= 44100 1
+block align 1 avg 1
+valid bits 32
+period 0
+default period 100000 min <= default 1
+mix supported 0
+not initialized padding 88890001
+not initialized start 88890001
+== stream
+init event 0
+buffer size 0
+buffer holds a period 1
+latency 0
+start without event 88890014
+set event 0
+render client 0
+clock 0
+volume 0
+stream volume 0
+session control 0
+bad service 80004002
+initial padding 0
+buffer too large 88890006
+get full buffer 0
+release silent 0
+padding full 1
+get when full 88890006
+release without get 88890007
+clock freq 0 positive 1
+position before start 0
+start 0
+start again 88890005
+events 100 timeouts 0
+events paced near the period 1
+wrote about the elapsed time 1
+clock advanced with playback 1
+stop 0
+stop again 1
+clock holds while stopped 1
+reset 0
+padding after reset 0
+position after reset 0
+== volume
+set master 0
+master 50
+master out of range 80070057
+mute 1
+stream channels match 1
+set channel 0
+channel 1 25
+channel out of range 80070057
+session state 0 0
+== other clients
+timer activate 0
+timer init 0
+timer buffer is 100ms 1
+set event without flag 88890011
+init again 88890002
+latency after second init 88890004
+pcm16 44k supported 0 closest 1
+pcm16 44k exclusive query 8889000e
+pcm16 44k autoconvert init 0
+autoconvert buffer is 50ms of 44.1k 1
+autoconvert get buffer 0
+autoconvert release 0
+autoconvert padding 441
+== done
