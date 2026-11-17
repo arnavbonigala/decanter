@@ -11,11 +11,13 @@
 
 static uint64_t* reg(uint8_t* ctx, int r) { return (uint64_t*)(ctx + CTX_RAX + 8 * r); }
 
+uint64_t y0_image_base_of(uint64_t pc) { const y0_image* im = y0_image_for(pc); return im ? im->image_base : 0; }
 const uint32_t* y0_lookup_function(uint64_t pc) {
-    if (pc < y0_main.image_base || pc >= y0_main.image_base + y0_main.size || !y0_main.pdata_size) return NULL;
-    uint32_t rva = (uint32_t)(pc - y0_main.image_base);
-    const uint32_t* rf = (const uint32_t*)(y0_main.base + y0_main.pdata_rva);
-    size_t lo = 0, hi = y0_main.pdata_size / 12;
+    const y0_image* im = y0_image_for(pc);
+    if (!im || !im->pdata_size) return NULL;
+    uint32_t rva = (uint32_t)(pc - im->image_base);
+    const uint32_t* rf = (const uint32_t*)(im->base + im->pdata_rva);
+    size_t lo = 0, hi = im->pdata_size / 12;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
         const uint32_t* e = rf + 3 * mid;
@@ -27,13 +29,13 @@ const uint32_t* y0_lookup_function(uint64_t pc) {
 }
 
 static void h_RtlLookupFunctionEntry(y0_ctx* c) {
-    if (c->rdx) *(uint64_t*)c->rdx = y0_main.image_base;
+    if (c->rdx) *(uint64_t*)c->rdx = y0_image_base_of(c->rcx);
     RET(c, y0_lookup_function(c->rcx));
 }
 
 static void h_RtlPcToFileHeader(y0_ctx* c) {
     uint64_t pc = c->rcx;
-    uint64_t base = pc >= y0_main.image_base && pc < y0_main.image_base + y0_main.size ? y0_main.image_base : 0;
+    uint64_t base = y0_image_base_of(pc);
     *(uint64_t*)c->rdx = base;
     RET(c, base);
 }
@@ -179,11 +181,11 @@ static void h_RtlCaptureStackBackTrace(y0_ctx* c) {
     y0_capture_context(c, ctx);
     for (int d = 0; d < 256 && got < n; d++) {
         uint64_t pc = *(uint64_t*)(ctx + CTX_RIP);
-        if (pc < y0_main.image_base || pc >= y0_main.image_base + y0_main.size) break;
+        if (!y0_image_base_of(pc)) break;
         if (skip) skip--;
         else { out[got++] = pc; hash += (uint32_t)pc; }
         uint64_t hd = 0, fr = 0;
-        y0_virtual_unwind(0, y0_main.image_base, pc, y0_lookup_function(pc), ctx, &hd, &fr);
+        y0_virtual_unwind(0, y0_image_base_of(pc), pc, y0_lookup_function(pc), ctx, &hd, &fr);
     }
     if (c->r9) *(uint32_t*)c->r9 = hash;
     RET(c, got);

@@ -519,8 +519,17 @@ static const char* const known_dlls[] = { "kernel32", "kernelbase", "ntdll", "us
                                           "winhttp", "wininet", "iphlpapi", "secur32", "psapi", "dwmapi", "uxtheme", "comctl32", "comdlg32",
                                           "powrprof", "xinput1_3", "xinput1_4", "xinput9_1_0", "dinput8", "d3d11", "dxgi", "d3d12", "d3dcompiler_47",
                                           "d3dcompiler_43", "xaudio2_7", "xaudio2_8", "xaudio2_9", "mfplat", "userenv", "wintrust", "rpcrt4", "dsound" };
+uint64_t y0_module_load(const char* name);
+uint64_t y0_module_handle(const char* name);
+int y0_module_free(uint64_t base);
+uint64_t y0_module_proc(uint64_t base, const char* name, uint32_t ord);
+int y0_is_module(uint64_t base);
+const char* y0_module_name(uint64_t base);
+uint64_t y0_module_of(uint64_t addr);
 static uint64_t module_for(const char* name) {
     if (!name) return y0_main.image_base;
+    uint64_t own = y0_module_handle(name);
+    if (own) return own;
     const char* b = name;
     for (const char* p = name; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
     char low[128];
@@ -564,7 +573,7 @@ static void module_ex(y0_ctx* c, const char* name) {
     uint64_t r;
     if (fl & 4) {
         uint64_t a = c->rdx;
-        r = a >= y0_main.image_base && a < y0_main.image_base + y0_main.size ? y0_main.image_base : 0;
+        r = y0_module_of(a);
         if (!r) SETERR(126);
     } else r = module_for(name);
     if (c->r8) *(uint64_t*)c->r8 = r;
@@ -576,9 +585,19 @@ static void h_GetModuleHandleExW(y0_ctx* c) {
     W2U(c->rdx, b);
     module_ex(c, b);
 }
+static const char* module_path(uint64_t h, char* buf) {
+    if (!h || h == y0_main.image_base) return exe_path;
+    const char* n = y0_module_name(h);
+    if (!n) return NULL;
+    const char* sl = strrchr(exe_path, '\\');
+    snprintf(buf, 1100, "%.*s%s", sl ? (int)(sl - exe_path + 1) : 0, exe_path, n);
+    return buf;
+}
 static void h_GetModuleFileNameA(y0_ctx* c) {
     uint32_t cap = (uint32_t)c->r8;
-    if (c->rcx && c->rcx != y0_main.image_base) { SETERR(126); RET(c, 0); return; }
+    char modpath[1100];
+    const char* exe_path = module_path(c->rcx, modpath);
+    if (!exe_path) { SETERR(126); RET(c, 0); return; }
     size_t n = strlen(exe_path);
     if (n + 1 > cap) {
         if (cap) { memcpy((char*)c->rdx, exe_path, cap - 1); ((char*)c->rdx)[cap - 1] = 0; }
@@ -592,7 +611,9 @@ static void h_GetModuleFileNameA(y0_ctx* c) {
 }
 static void h_GetModuleFileNameW(y0_ctx* c) {
     uint32_t cap = (uint32_t)c->r8;
-    if (c->rcx && c->rcx != y0_main.image_base) { SETERR(126); RET(c, 0); return; }
+    char modpath[1100];
+    const char* exe_path = module_path(c->rcx, modpath);
+    if (!exe_path) { SETERR(126); RET(c, 0); return; }
     uint16_t w[1024];
     size_t n = k32_u2w(exe_path, w, 1024);
     uint16_t* out = (uint16_t*)c->rdx;
@@ -609,6 +630,12 @@ static void h_GetModuleFileNameW(y0_ctx* c) {
 uint64_t y0_module_export(uint64_t module, const char* name);
 static void h_GetProcAddress(y0_ctx* c) {
     const char* name = c->rdx >> 16 ? (const char*)c->rdx : NULL;
+    if (y0_is_module(c->rcx)) {
+        uint64_t r = y0_module_proc(c->rcx, name, (uint32_t)c->rdx);
+        if (!r) SETERR(127);
+        RET(c, r);
+        return;
+    }
     if (c->rcx == y0_main.image_base) {
         uint64_t r = name ? y0_module_export(c->rcx, name) : 0;
         if (!r) SETERR(127);
@@ -624,11 +651,16 @@ static void h_GetProcAddress(y0_ctx* c) {
     SETERR(127);
     RET(c, 0);
 }
-static void h_LoadLibraryA(y0_ctx* c) { y0_log("LoadLibraryA(%s)", (const char*)c->rcx); RET(c, module_for((const char*)c->rcx)); }
-static void h_LoadLibraryW(y0_ctx* c) { W2U(c->rcx, b); y0_log("LoadLibraryW(%s)", b); RET(c, module_for(b)); }
+static uint64_t load_library(const char* name) {
+    if (!name) { SETERR(87); return 0; }
+    uint64_t own = y0_module_load(name);
+    return own ? own : module_for(name);
+}
+static void h_LoadLibraryA(y0_ctx* c) { y0_log("LoadLibraryA(%s)", (const char*)c->rcx); RET(c, load_library((const char*)c->rcx)); }
+static void h_LoadLibraryW(y0_ctx* c) { W2U(c->rcx, b); y0_log("LoadLibraryW(%s)", b); RET(c, load_library(b)); }
 static void h_LoadLibraryExA(y0_ctx* c) { h_LoadLibraryA(c); }
 static void h_LoadLibraryExW(y0_ctx* c) { h_LoadLibraryW(c); }
-static void h_FreeLibrary(y0_ctx* c) { RET(c, 1); }
+static void h_FreeLibrary(y0_ctx* c) { int r = y0_module_free(c->rcx); RET(c, r != 0); }
 static void h_DisableThreadLibraryCalls(y0_ctx* c) { RET(c, 1); }
 static void h_SetDllDirectoryA(y0_ctx* c) { RET(c, 1); }
 static void h_SetDllDirectoryW(y0_ctx* c) { RET(c, 1); }
@@ -942,8 +974,6 @@ static void h_WritePrivateProfileStringW(y0_ctx* c) {
 }
 static void h_GetPrivateProfileSectionNamesA(y0_ctx* c) { RET(c, profile_string(NULL, NULL, NULL, (char*)c->rcx, (uint32_t)c->rdx, (const char*)c->r8)); }
 
-void y0_dll_thread_notify(int reason) { (void)reason; }
-void y0_dll_process_detach(void) {}
 uint64_t y0_module_export(uint64_t module, const char* name) {
     const uint8_t* b = (const uint8_t*)module;
     uint32_t pe = *(const uint32_t*)(b + 0x3c);

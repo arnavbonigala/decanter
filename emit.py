@@ -39,19 +39,27 @@ def call_targets(insns, base, text_lo, text_hi):
 
 
 def reloc_code_targets(img, lo, hi):
-    import pefile, struct
-    pe = pefile.PE(img.path, fast_load=True)
-    pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_BASERELOC"]])
-    mm = pe.get_memory_mapped_image()
-    base = pe.OPTIONAL_HEADER.ImageBase
+    import struct
     out = set()
-    for blk in getattr(pe, "DIRECTORY_ENTRY_BASERELOC", []):
+    for blk in getattr(img.pe, "DIRECTORY_ENTRY_BASERELOC", []):
         for e in blk.entries:
             if e.type == 10 and not (lo <= e.rva < hi):
-                v = struct.unpack_from("<Q", mm, e.rva)[0] - base
+                v = struct.unpack_from("<Q", img.mem, e.rva)[0] - img.base
                 if lo <= v < hi:
                     out.add(v)
     return out
+
+
+def module_images():
+    exe = Image()
+    mods = [exe]
+    nxt = (exe.base + exe.size + 0xffffff) & ~0xffffff
+    for path in filter(None, os.environ.get("Y0_DLLS", "").split(os.pathsep)):
+        probe = Image(path)
+        base = nxt
+        nxt = (base + probe.size + 0xffffff) & ~0xffffff
+        mods.append(Image(path, base=base, name_off=base - exe.base))
+    return mods
 
 
 def main():
@@ -59,7 +67,12 @@ def main():
     if os.path.exists(LIFTED):
         shutil.rmtree(LIFTED)
     os.makedirs(LIFTED, exist_ok=True)
-    img = Image()
+    mods = module_images()
+    plans = [plan_module(m) for m in mods]
+    write_outputs(mods, plans)
+
+
+def plan_module(img):
     fl = FnLifter(img)
     fl.abi_flags = True
     fl.abi_calls = True
@@ -138,13 +151,17 @@ def main():
     print(f"synthetic (non-pdata) functions lifted: {len(synth_ok)}, failed to decode: {len(synth_fail)}")
 
     emitted = sorted(pdata_starts | set(synth_ok))
-    emitted_set = set(emitted)
+    return {"fl": fl, "img": img, "emitted": emitted, "by_rva": by_rva, "pdata": pdata_starts, "synth": synth_ok, "synth_fail": synth_fail}
 
+
+def write_outputs(mods, plans):
+    import shutil
     hdr = os.path.join(LIFTED, "funcs.h")
     with open(hdr, "w") as fh:
         fh.write('#ifndef Y0_FUNCS_H\n#define Y0_FUNCS_H\n#include "y0ctx.h"\n')
-        for r in emitted:
-            fh.write(f"void f_{r:x}(y0_ctx*);\n")
+        for p in plans:
+            for r in p["emitted"]:
+                fh.write(f"void f_{r + p['img'].name_off:x}(y0_ctx*);\n")
         fh.write("#endif\n")
 
     table_rows = []
@@ -168,28 +185,44 @@ def main():
         count_in_shard = 0
 
     lift_errors = 0
-    for r in emitted:
-        try:
-            if r in by_rva:
-                src, uns, n = fl.lift_function(by_rva[r], known_starts=emitted_set)
-            else:
-                res = fl.lift_synthetic(r, emitted_set)
-                if not res:
-                    continue
-                src, uns, n = res
-        except Exception as ex:
-            lift_errors += 1
-            why = f"lifter error {type(ex).__name__}".replace('"', "'")
-            src, uns, n = f'void f_{r:x}(y0_ctx* c) {{ y0_trap(c, 0x{base + r:x}ull, "{why}"); }}', True, 0
-        buf.append(src)
-        table_rows.append((r, n))
-        total_insns += n
-        if uns:
-            total_uns_fns += 1
-        count_in_shard += 1
-        if count_in_shard >= SHARD:
-            flush()
+    src_of = []
+    for p in plans:
+        fl, img, by_rva, emitted, pdata_starts = p["fl"], p["img"], p["by_rva"], p["emitted"], p["pdata"]
+        emitted_set = set(emitted)
+        base = img.base
+        for r in emitted:
+            try:
+                if r in by_rva:
+                    src, uns, n = fl.lift_function(by_rva[r], known_starts=emitted_set)
+                else:
+                    res = fl.lift_synthetic(r, emitted_set)
+                    if not res:
+                        continue
+                    src, uns, n = res
+            except Exception as ex:
+                lift_errors += 1
+                why = f"lifter error {type(ex).__name__}".replace('"', "'")
+                src, uns, n = f'void f_{r + img.name_off:x}(y0_ctx* c) {{ y0_trap(c, 0x{base + r:x}ull, "{why}"); }}', True, 0
+            buf.append(src)
+            table_rows.append((r + img.name_off, n))
+            src_of.append("pdata" if r in pdata_starts else "calltarget")
+            total_insns += n
+            if uns:
+                total_uns_fns += 1
+            count_in_shard += 1
+            if count_in_shard >= SHARD:
+                flush()
     flush()
+    with open(os.path.join(LIFTED, "modules_table.c"), "w") as fh:
+        fh.write('#include <stdint.h>\n#include <stddef.h>\n')
+        fh.write("typedef struct { const char* name; uint64_t base, preferred; uint32_t size; } y0_module_desc;\n")
+        fh.write("const y0_module_desc y0_modules[]={\n")
+        for m in mods[1:]:
+            fh.write(f'{{"{os.path.basename(m.path)}",0x{m.base:x}ull,0x{m.preferred:x}ull,0x{m.size:x}u}},\n')
+        fh.write("{0,0,0,0}};\n")
+        fh.write(f"const size_t y0_nmodules={len(mods) - 1};\n")
+    with open(os.path.join(OUT, "modules.json"), "w") as fh:
+        json.dump([{"path": m.path, "base": m.base, "name_off": m.name_off} for m in mods], fh)
 
     with open(os.path.join(LIFTED, "funcs_table.c"), "w") as fh:
         fh.write('#include "y0ctx.h"\n#include "funcs.h"\n#include <stddef.h>\n')
@@ -202,14 +235,14 @@ def main():
 
     with open(os.path.join(OUT, "functions_table.csv"), "w") as fh:
         fh.write("rva,symbol,insns,source\n")
-        for r, n in table_rows:
-            src = "pdata" if r in pdata_starts else "calltarget"
+        for (r, n), src in zip(table_rows, src_of):
             fh.write(f"0x{r:x},f_{r:x},{n},{src}\n")
 
     rep = {
-        "pdata_functions": len(pdata_starts),
-        "synthetic_functions": len(synth_ok),
-        "synthetic_failed_decode": len(synth_fail),
+        "modules": len(mods),
+        "pdata_functions": sum(len(p["pdata"]) for p in plans),
+        "synthetic_functions": sum(len(p["synth"]) for p in plans),
+        "synthetic_failed_decode": sum(len(p["synth_fail"]) for p in plans),
         "total_emitted": len(table_rows),
         "total_instructions": total_insns,
         "functions_with_unsupported_insns": total_uns_fns,

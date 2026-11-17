@@ -214,6 +214,8 @@ int main(int argc, char** argv) {
     snprintf(exe, sizeof exe, "%s/%s", root, exe_name);
     snprintf(winexe, sizeof winexe, "C:\\%s\\%s", y0_game_name, exe_name);
     y0_k32_init(root, winexe);
+    void y0_modules_init(const char* dir);
+    y0_modules_init(root);
     int missing = y0_load_image(exe, &y0_main);
     if (missing < 0) { fprintf(stderr, "failed to load %s (%d)\n", exe, missing); return 1; }
     int impl, total = y0_thunk_count(&impl);
@@ -252,6 +254,8 @@ int main(int argc, char** argv) {
             t.rsp -= 0x40;
             y0_dispatch(&t, *cb);
         }
+    void y0_modules_attach(y0_ctx* c);
+    y0_modules_attach(c);
     y0_dispatch(c, y0_main.image_base + y0_main.entry_rva);
     fprintf(stderr, "y0host: entry returned rax=0x%llx\n", (unsigned long long)c->rax);
     return (int)c->rax;

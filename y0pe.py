@@ -6,14 +6,17 @@ DEFAULT_EXE = os.environ.get("Y0_EXE", os.path.expanduser("~/Games/Yakuza0/Yakuz
 
 
 class Image:
-    def __init__(self, path=DEFAULT_EXE):
+    def __init__(self, path=DEFAULT_EXE, base=None, name_off=0):
         self.path = path
+        self.name_off = name_off
         self.pe = pefile.PE(path, fast_load=True)
         self.pe.parse_data_directories(directories=[
             pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
             pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXPORT"],
+            pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_BASERELOC"],
         ])
-        self.base = self.pe.OPTIONAL_HEADER.ImageBase
+        self.preferred = self.pe.OPTIONAL_HEADER.ImageBase
+        self.base = base if base is not None else self.preferred
         self.size = self.pe.OPTIONAL_HEADER.SizeOfImage
         self.mem = bytearray(self.size)
         hdr = self.pe.OPTIONAL_HEADER.SizeOfHeaders
@@ -26,11 +29,21 @@ class Image:
             self.sections.append((s.Name.rstrip(b"\0").decode(), s.VirtualAddress,
                                   max(s.Misc_VirtualSize, s.SizeOfRawData), s.Characteristics))
         self.text = next(x for x in self.sections if x[0] == ".text")
+        delta = self.base - self.preferred
+        if delta:
+            for blk in getattr(self.pe, "DIRECTORY_ENTRY_BASERELOC", []):
+                for e in blk.entries:
+                    if e.type == 10:
+                        v = struct.unpack_from("<Q", self.mem, e.rva)[0]
+                        struct.pack_into("<Q", self.mem, e.rva, (v + delta) & 0xffffffffffffffff)
+                    elif e.type == 3:
+                        v = struct.unpack_from("<I", self.mem, e.rva)[0]
+                        struct.pack_into("<I", self.mem, e.rva, (v + delta) & 0xffffffff)
         self.imports = {}
         for e in getattr(self.pe, "DIRECTORY_ENTRY_IMPORT", []):
             for i in e.imports:
                 name = i.name.decode() if i.name else f"ord_{i.ordinal}"
-                self.imports[i.address] = (e.dll.decode(), name)
+                self.imports[i.address + delta] = (e.dll.decode(), name)
 
     def section_of(self, rva):
         for s in self.sections:

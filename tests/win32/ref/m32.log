@@ -1,0 +1,31 @@
+== imports
+add 42
+counter 1 2
+data export 42
+data write seen 7
+attach 1
+callback 30
+message 'from dll'
+own path 'm32dll.dll'
+exe handle same 1
+== modules
+handle 1 no ext 1 case 1
+handle is base 1 mz 1
+filename 1 'm32dll.dll'
+getproc add 1 same 1
+call via getproc 30
+getproc ordinal 77
+getproc missing 0 err 127
+loadlibrary same 1
+attach after load 1
+free 1
+still loaded 1
+thread attach 1
+== dynamic
+dyn before 0
+dyn load 1
+dyn attaches 1 square 81
+dyn load again 1 attaches 1
+dyn free 1 1
+missing dll 0 err 126
+== done

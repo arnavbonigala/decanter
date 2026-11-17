@@ -33,11 +33,14 @@ typedef struct {
     uint32_t tls_index_va_rva;
     uint64_t tls_start, tls_end, tls_callbacks;
     uint32_t tls_zero_fill;
+    uint32_t import_rva;
 } y0_image;
 
 extern y0_image y0_main;
 
 int y0_load_image(const char* path, y0_image* img);
+const y0_image* y0_image_for(uint64_t pc);
+uint64_t y0_image_base_of(uint64_t pc);
 uint64_t y0_thunk_for(const char* dll, const char* name);
 const char* y0_thunk_name(uint64_t va);
 int y0_is_thunk(uint64_t va);

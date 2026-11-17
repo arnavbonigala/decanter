@@ -1,0 +1,12 @@
+LIBRARY m32dll
+EXPORTS
+    dll_value DATA
+    add
+    counter
+    attach_count
+    thread_count
+    call_back
+    message
+    own_path
+    exe_handle
+    by_ordinal @20 NONAME

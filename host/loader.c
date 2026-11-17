@@ -54,6 +54,7 @@ static void apply_relocs(y0_image* img, uint32_t rva, uint32_t size, int64_t del
     }
 }
 
+uint64_t y0_module_import(const char* dll, const char* name, uint32_t ord);
 static int resolve_imports(y0_image* img, uint32_t rva) {
     int missing = 0;
     for (uint8_t* d = img->base + rva; rd32(d + 12); d += 20) {
@@ -66,7 +67,8 @@ static int resolve_imports(y0_image* img, uint32_t rva) {
             const char* name;
             if (e >> 63) { snprintf(ord, sizeof ord, "#%u", (unsigned)(e & 0xffff)); name = ord; }
             else name = (const char*)img->base + (uint32_t)e + 2;
-            uint64_t va = y0_thunk_for(dll, name);
+            uint64_t va = y0_module_import(dll, (e >> 63) ? NULL : name, (uint32_t)(e & 0xffff));
+            if (!va) va = y0_thunk_for(dll, name);
             if (!y0_thunk_implemented(va)) { missing++; if (getenv("Y0_LIST_MISSING")) fprintf(stderr, "missing import %s!%s\n", dll, name); }
             memcpy(iat, &va, 8);
         }
@@ -74,7 +76,7 @@ static int resolve_imports(y0_image* img, uint32_t rva) {
     return missing;
 }
 
-int y0_load_image(const char* path, y0_image* img) {
+static int map_image(const char* path, y0_image* img, uint64_t at) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) return -1;
     struct stat st;
@@ -95,9 +97,10 @@ int y0_load_image(const char* path, y0_image* img) {
     uint32_t hdrsz = rd32(opt + 60);
     uint8_t* dirs = opt + 112;
 
-    void* want = (void*)img->image_base;
+    void* want = (void*)(at ? at : img->image_base);
     uint8_t* base = mmap(want, img->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (base == MAP_FAILED) return -6;
+    if (base != want && at) { munmap(base, img->size); munmap(file, st.st_size); return -7; }
     if (base != want) {
         munmap(base, img->size);
         const char* tries = getenv("Y0_REEXEC");
@@ -129,6 +132,7 @@ int y0_load_image(const char* path, y0_image* img) {
 
     if (rd32(dirs + 5 * 8 + 4) && (uint64_t)base != img->image_base)
         apply_relocs(img, rd32(dirs + 5 * 8), rd32(dirs + 5 * 8 + 4), (int64_t)((uint64_t)base - img->image_base));
+    img->image_base = (uint64_t)base;
 
     img->pdata_rva = rd32(dirs + 3 * 8);
     img->pdata_size = rd32(dirs + 3 * 8 + 4);
@@ -142,7 +146,15 @@ int y0_load_image(const char* path, y0_image* img) {
         img->tls_callbacks = rd64(t + 24);
         img->tls_zero_fill = rd32(t + 32);
     }
-    int missing = resolve_imports(img, rd32(dirs + 1 * 8));
-    y0_log("image mapped at %p size 0x%x entry rva 0x%x, %d imports unresolved", base, img->size, img->entry_rva, missing);
+    img->import_rva = rd32(dirs + 1 * 8);
+    return 0;
+}
+int y0_map_image(const char* path, y0_image* img, uint64_t base) { return map_image(path, img, base); }
+int y0_resolve_image(y0_image* img) { return img->import_rva ? resolve_imports(img, img->import_rva) : 0; }
+int y0_load_image(const char* path, y0_image* img) {
+    int r = map_image(path, img, 0);
+    if (r < 0) return r;
+    int missing = y0_resolve_image(img);
+    y0_log("image mapped at %p size 0x%x entry rva 0x%x, %d imports unresolved", img->base, img->size, img->entry_rva, missing);
     return missing;
 }

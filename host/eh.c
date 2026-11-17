@@ -88,9 +88,9 @@ void raise_dispatch_inner(y0_ctx* c, uint8_t* rec, uint8_t* start_ctx) {
         const uint32_t* fe = y0_lookup_function(pc);
         memcpy(prev, ctx, CTX_SIZE);
         uint64_t hd = 0, frame = 0;
-        uint64_t handler = y0_virtual_unwind(1, y0_main.image_base, pc, fe, ctx, &hd, &frame);
+        uint64_t handler = y0_virtual_unwind(1, y0_image_base_of(pc), pc, fe, ctx, &hd, &frame);
         if (!handler) continue;
-        dispatcher_context dc = { pc, y0_main.image_base, (uint64_t)fe, frame, 0, (uint64_t)prev, handler, hd, 0, 0, 0 };
+        dispatcher_context dc = { pc, y0_image_base_of(pc), (uint64_t)fe, frame, 0, (uint64_t)prev, handler, hd, 0, 0, 0 };
         uint64_t r = call_handler(c, handler, rec, frame, prev, &dc);
         if (r == 0) { free(ctx); free(prev); return; }
         if (r != 1) y0_fatal("exception handler returned disposition %llu (nested exceptions not supported)", (unsigned long long)r);
@@ -161,11 +161,11 @@ void y0_unwind_ex(y0_ctx* c) {
         const uint32_t* fe = y0_lookup_function(pc);
         memcpy(prev, ctx, CTX_SIZE);
         uint64_t hd = 0, frame = 0;
-        uint64_t handler = y0_virtual_unwind(2, y0_main.image_base, pc, fe, ctx, &hd, &frame);
+        uint64_t handler = y0_virtual_unwind(2, y0_image_base_of(pc), pc, fe, ctx, &hd, &frame);
         int at_target = frame == target_frame;
         if (handler) {
             *(uint32_t*)(rec + 4) |= 2 | (at_target ? 0x20 : 0);
-            dispatcher_context dc = { pc, y0_main.image_base, (uint64_t)fe, frame, target_ip, (uint64_t)prev, handler, hd, 0, 0, 0 };
+            dispatcher_context dc = { pc, y0_image_base_of(pc), (uint64_t)fe, frame, target_ip, (uint64_t)prev, handler, hd, 0, 0, 0 };
             call_handler(c, handler, rec, frame, prev, &dc);
             *(uint32_t*)(rec + 4) &= ~0x20u;
         }

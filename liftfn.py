@@ -290,12 +290,12 @@ class FnLifter:
         if not insns:
             return None
         insns, addrs = self.add_jt(insns, addrs, known_starts)
-        return self._emit(name or f"f_{start_rva:x}", insns, addrs, known_starts, eh=False, ranges=None, entry=self.img.base + start_rva)
+        return self._emit(name or f"f_{start_rva + self.img.name_off:x}", insns, addrs, known_starts, eh=False, ranges=None, entry=self.img.base + start_rva)
 
     def lift_function(self, func, name=None, known_starts=None):
         ranges = [(func["start"], func["end"])] + func.get("chunks", [])
         start = func["start"]
-        name = name or f"f_{start:x}"
+        name = name or f"f_{start + self.img.name_off:x}"
         insns = []
         addrs = set()
         for b, e in ranges:
@@ -347,7 +347,7 @@ class FnLifter:
     def tail(self, tgt, known_starts):
         trva = tgt - self.img.base
         if known_starts is not None and trva in known_starts:
-            return f"f_{trva:x}(c);return;"
+            return f"f_{trva + self.img.name_off:x}(c);return;"
         return f"y0_dispatch(c,0x{tgt:x}ULL);return;"
 
     DEAD_OK = {"add", "sub", "and", "or", "xor", "cmp", "test", "adc", "sbb", "inc", "dec", "neg"}
@@ -615,7 +615,7 @@ class FnLifter:
                     if op.type == X.X86_OP_IMM:
                         trva = op.imm - base
                         if known_starts is None or trva in known_starts:
-                            callx = f"f_{trva:x}(c);"
+                            callx = f"f_{trva + self.img.name_off:x}(c);"
                         else:
                             callx = f"y0_dispatch(c,0x{op.imm:x}ULL);"
                         lines.append(f"{{uint64_t _rs;{push}_rs=c->rsp;{callx}{chk}}}")
@@ -652,7 +652,7 @@ class FnLifter:
                 lo, hi = min(b for b, e in ranges), max(e for b, e in ranges)
             else:
                 lo, hi = min(addrs) - base_, max(addrs) - base_ + 16
-            body = self.eh_wrap(lines, addrs, lo, hi)
+            body = self.eh_wrap(lines, addrs, lo + self.img.name_off, hi + self.img.name_off)
             if self.stack_plain:
                 body = STACK_ACC.sub(r"Y0_\1P(\2,\3c->rsp", body)
         else:
