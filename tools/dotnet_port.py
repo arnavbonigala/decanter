@@ -256,7 +256,7 @@ def detect(game):
         if not i.get("ilonly", True):
             blockers.append(f"{f} is a mixed-mode (C++/CLI) assembly with native x86 code")
     if fw in ("FNA", "XNA") and res["runtime"]["kind"] == "netfx":
-        for lib in ("SDL3", "FNA3D", "FAudio", "libtheorafile"):
+        for lib in ("SDL3", "SDL2", "FNA3D", "FAudio", "libtheorafile"):
             pinv.setdefault(lib, [set(), {"FNA.dll"}])
     libs = {}
     for lib, (fns, users) in sorted(pinv.items(), key=lambda kv: kv[0].lower()):
