@@ -97,7 +97,7 @@ static int fmt_kind(const wfx* f) {
     if (pcm && f->bits == 8) return K_U8;
     return -1;
 }
-static int is_mix(const wfx* f) { return fmt_kind(f) == K_FLOAT && f->rate == MIX_RATE && f->ch == MIX_CH; }
+static int engine_rate(const wfx* f) { return fmt_kind(f) >= 0 && f->rate == MIX_RATE && f->ch == MIX_CH; }
 
 static uint64_t vt_enum[8], vt_coll[5], vt_dev[7], vt_endp[4], vt_props[8];
 static uint64_t vt_client[21], vt_render[5], vt_clock[6], vt_svol[7], vt_stvol[8], vt_sess[17];
@@ -374,7 +374,7 @@ static void init_stream(y0_ctx* c, client* k, uint32_t mode, uint32_t flags, int
     if (mode == 1) { RET(c, EXCLUSIVE_NOT_ALLOWED); return; }
     if (mode != 0) { RET(c, E_INVALIDARG); return; }
     int kind = fmt_kind(f);
-    if (kind < 0 || (!is_mix(f) && !(flags & FLAG_AUTOCONVERT))) { RET(c, UNSUPPORTED_FORMAT); return; }
+    if (kind < 0 || (!engine_rate(f) && !(flags & FLAG_AUTOCONVERT))) { RET(c, UNSUPPORTED_FORMAT); return; }
     memset(&k->f, 0, sizeof k->f);
     memcpy(&k->f, f, f->tag == 0xfffe ? sizeof k->f : 18);
     k->kind = kind;
@@ -406,7 +406,7 @@ static void ac_IsFormatSupported(y0_ctx* c) {
     if (closest) *closest = 0;
     if (mode == 1) { RET(c, EXCLUSIVE_NOT_ALLOWED); return; }
     if (mode != 0) { RET(c, E_INVALIDARG); return; }
-    if (is_mix(f)) { RET(c, 0); return; }
+    if (engine_rate(f)) { RET(c, 0); return; }
     if (fmt_kind(f) < 0 || !closest) { RET(c, UNSUPPORTED_FORMAT); return; }
     *closest = (uint64_t)dup_mix();
     RET(c, S_FALSE);
