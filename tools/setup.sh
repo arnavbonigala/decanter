@@ -12,11 +12,20 @@ for p in autoconf automake libtool pkg-config bison flex; do brew list $p >/dev/
 .venv/bin/pip install -q capstone pefile unicorn
 
 mkdir -p deps
-if [ ! -f deps/vkd3d-$VKD3D_VER/.libs/libvkd3d-shader.a ]; then
-    curl -fL -o deps/vkd3d-$VKD3D_VER.tar.xz https://dl.winehq.org/vkd3d/source/vkd3d-$VKD3D_VER.tar.xz
-    tar -C deps -xf deps/vkd3d-$VKD3D_VER.tar.xz
-    (cd deps/vkd3d-$VKD3D_VER && export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH" && ./configure --disable-tests --disable-doxygen-doc --with-spirv-tools=no \
-        CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null)
+v=deps/vkd3d-$VKD3D_VER
+if [ ! -d $v ]; then
+    curl -fL -o $v.tar.xz https://dl.winehq.org/vkd3d/source/vkd3d-$VKD3D_VER.tar.xz
+    tar -C deps -xf $v.tar.xz
+fi
+if ! cmp -s tools/vkd3d.patch $v/.y0.patch; then
+    [ -f $v/.y0.patch ] && (cd $v && patch -s -p1 -R < .y0.patch)
+    (cd $v && patch -s -p1 < ../../tools/vkd3d.patch)
+    cp tools/vkd3d.patch $v/.y0.patch
+    rm -f $v/.libs/libvkd3d-shader.a
+fi
+if [ ! -f $v/.libs/libvkd3d-shader.a ]; then
+    (cd $v && export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH" && { [ -f Makefile ] || ./configure --disable-tests --disable-doxygen-doc --with-spirv-tools=no \
+        CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib >/dev/null; } && make -j"$(sysctl -n hw.ncpu)" >/dev/null)
 fi
 
 mkdir -p out/idl out/gen

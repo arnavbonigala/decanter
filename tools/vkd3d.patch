@@ -1,0 +1,326 @@
+--- a/libs/vkd3d-shader/dxil.c
++++ b/libs/vkd3d-shader/dxil.c
+@@ -481,6 +481,9 @@
+     DX_WAVE_PREFIX_BIT_COUNT        = 136,
+     DX_RAW_BUFFER_LOAD              = 139,
+     DX_RAW_BUFFER_STORE             = 140,
++    DX_ANNOTATE_HANDLE              = 216,
++    DX_CREATE_HANDLE_FROM_BINDING   = 217,
++    DX_CREATE_HANDLE_FROM_HEAP      = 218,
+ };
+ 
+ enum dxil_cast_code
+@@ -708,6 +711,7 @@
+     const struct sm6_descriptor_info *d;
+     const struct sm6_value *index;
+     bool non_uniform;
++    bool sampler_heap;
+ };
+ 
+ struct sm6_ssa_data
+@@ -871,6 +875,16 @@
+     struct vkd3d_shader_register_range range;
+     enum dxil_resource_kind kind;
+     enum vsir_data_type resource_data_type;
++};
++
++#define SM6_HEAP_REGISTER_SPACE 0x40000000u
++
++struct sm6_heap_descriptor
++{
++    struct sm6_descriptor_info d;
++    uint32_t props[2];
++    bool sampler_heap;
++    struct sm6_heap_descriptor *next;
+ };
+ 
+ struct dxil_parameter_attribute
+@@ -954,6 +968,8 @@
+     size_t descriptor_capacity;
+     size_t descriptor_count;
+ 
++    struct sm6_heap_descriptor *heap_descriptors;
++
+     unsigned int indexable_temp_count;
+     unsigned int icb_count;
+     unsigned int tgsm_count;
+@@ -7461,6 +7477,249 @@
+     }
+ 
+     sm6_parser_emit_dx_input_register_mov(dxil, state, type, VSIR_DATA_U32, true);
++}
++
++static enum vsir_data_type vsir_data_type_from_dxil_component_type(enum dxil_component_type type,
++        struct sm6_parser *sm6);
++
++static void sm6_parser_emit_dx_create_handle_from_binding(struct sm6_parser *sm6, enum dx_intrinsic_opcode op,
++        const struct sm6_value **operands, struct function_emission_state *state)
++{
++    const struct sm6_descriptor_info *d = NULL;
++    unsigned int lower, upper, space, type;
++    struct sm6_value *dst;
++    size_t i;
++
++    if (!sm6_value_is_constant(operands[0]))
++    {
++        vkd3d_shader_parser_error(&sm6->p, VKD3D_SHADER_ERROR_DXIL_INVALID_OPERAND,
++                "Resource binding operand is not a constant.");
++        return;
++    }
++    lower = operands[0]->u.constant.immconst.immconst_u32[0];
++    upper = operands[0]->u.constant.immconst.immconst_u32[1];
++    space = operands[0]->u.constant.immconst.immconst_u32[2];
++    type = operands[0]->u.constant.immconst.immconst_u32[3] & 0xff;
++
++    for (i = 0; i < sm6->descriptor_count; ++i)
++    {
++        const struct sm6_descriptor_info *c = &sm6->descriptors[i];
++
++        if (c->type == type && c->range.space == space && c->range.first == lower && c->range.last == upper)
++        {
++            d = c;
++            break;
++        }
++    }
++    for (i = 0; !d && i < sm6->descriptor_count; ++i)
++    {
++        const struct sm6_descriptor_info *c = &sm6->descriptors[i];
++
++        if (c->type == type && c->range.space == space && c->range.first <= lower && c->range.last >= lower)
++            d = c;
++    }
++    if (!d)
++    {
++        vkd3d_shader_parser_error(&sm6->p, VKD3D_SHADER_ERROR_DXIL_INVALID_OPERAND,
++                "Descriptor for resource class %#x, space %u, registers [%u:%u] was not found.",
++                type, space, lower, upper);
++        return;
++    }
++
++    dst = sm6_parser_get_current_value(sm6);
++    dst->value_type = VALUE_TYPE_HANDLE;
++    dst->u.handle.d = d;
++    dst->u.handle.index = operands[1];
++    dst->u.handle.non_uniform = !!sm6_value_get_constant_uint(operands[2], sm6);
++    dst->u.handle.sampler_heap = false;
++}
++
++static void sm6_parser_emit_dx_create_handle_from_heap(struct sm6_parser *sm6, enum dx_intrinsic_opcode op,
++        const struct sm6_value **operands, struct function_emission_state *state)
++{
++    struct sm6_value *dst;
++
++    dst = sm6_parser_get_current_value(sm6);
++    dst->value_type = VALUE_TYPE_HANDLE;
++    dst->u.handle.d = NULL;
++    dst->u.handle.index = operands[0];
++    dst->u.handle.sampler_heap = !!sm6_value_get_constant_uint(operands[1], sm6);
++    dst->u.handle.non_uniform = !!sm6_value_get_constant_uint(operands[2], sm6);
++}
++
++static const struct sm6_descriptor_info *sm6_parser_get_heap_descriptor(struct sm6_parser *sm6,
++        bool sampler_heap, uint32_t p0, uint32_t p1)
++{
++    enum dxil_resource_kind kind = p0 & 0xff;
++    bool is_uav = (p0 >> 12) & 1;
++    struct vkd3d_shader_resource *resource = NULL;
++    struct vkd3d_shader_instruction *ins;
++    struct sm6_heap_descriptor *h;
++    unsigned int count = 0, i;
++    enum vsir_data_type data_type;
++
++    if (kind == RESOURCE_KIND_SAMPLER || kind == RESOURCE_KIND_CBUFFER || kind == RESOURCE_KIND_RAWBUFFER)
++        p1 = 0;
++    else if (kind == RESOURCE_KIND_TYPEDBUFFER || resource_kind_is_texture(kind))
++        p1 &= 0xff00ff;
++
++    for (h = sm6->heap_descriptors; h; h = h->next, ++count)
++    {
++        if (h->sampler_heap == sampler_heap && h->props[0] == p0 && h->props[1] == p1)
++            return &h->d;
++    }
++
++    if (!(h = vkd3d_calloc(1, sizeof(*h))))
++    {
++        vkd3d_shader_parser_error(&sm6->p, VKD3D_SHADER_ERROR_DXIL_OUT_OF_MEMORY,
++                "Out of memory allocating a heap descriptor.");
++        return NULL;
++    }
++    h->sampler_heap = sampler_heap;
++    h->props[0] = p0;
++    h->props[1] = p1;
++    h->d.kind = kind;
++    h->d.id = 0x10000 + count;
++    h->d.range.space = SM6_HEAP_REGISTER_SPACE + count;
++    h->d.range.first = 0;
++    h->d.range.last = ~0u;
++    h->d.resource_data_type = VSIR_DATA_UNUSED;
++
++    if (kind == RESOURCE_KIND_SAMPLER)
++        h->d.type = VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER;
++    else if (kind == RESOURCE_KIND_CBUFFER)
++        h->d.type = VKD3D_SHADER_DESCRIPTOR_TYPE_CBV;
++    else if (is_uav)
++        h->d.type = VKD3D_SHADER_DESCRIPTOR_TYPE_UAV;
++    else
++        h->d.type = VKD3D_SHADER_DESCRIPTOR_TYPE_SRV;
++
++    if (!(ins = sm6_parser_add_instruction(sm6, VSIR_OP_NOP)))
++    {
++        vkd3d_free(h);
++        return NULL;
++    }
++
++    if (h->d.type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER)
++    {
++        struct vkd3d_shader_register *reg = &ins->declaration.sampler.src.reg;
++
++        vsir_instruction_init(ins, &sm6->p.location, VSIR_OP_DCL_SAMPLER);
++        ins->resource_type = VKD3D_SHADER_RESOURCE_NONE;
++        if ((p0 >> 15) & 1)
++            ins->flags = VKD3DSI_SAMPLER_COMPARISON_MODE;
++        ins->declaration.sampler.src.swizzle = VKD3D_SHADER_NO_SWIZZLE;
++        ins->declaration.sampler.src.modifiers = VKD3DSPSM_NONE;
++        vsir_register_init(reg, VKD3DSPR_SAMPLER, VSIR_DATA_UNUSED, 3);
++        reg->idx[0].offset = h->d.id;
++        reg->idx[1].offset = h->d.range.first;
++        reg->idx[2].offset = h->d.range.last;
++        ins->declaration.sampler.range = h->d.range;
++    }
++    else if (h->d.type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV)
++    {
++        struct vkd3d_shader_register *reg = &ins->declaration.cb.src.reg;
++
++        vsir_instruction_init(ins, &sm6->p.location, VSIR_OP_DCL_CONSTANT_BUFFER);
++        ins->resource_type = VKD3D_SHADER_RESOURCE_BUFFER;
++        ins->declaration.cb.size = 65536;
++        ins->declaration.cb.src.swizzle = VKD3D_SHADER_NO_SWIZZLE;
++        ins->declaration.cb.src.modifiers = VKD3DSPSM_NONE;
++        vsir_register_init(reg, VKD3DSPR_CONSTBUFFER, VSIR_DATA_F32, 3);
++        reg->idx[0].offset = h->d.id;
++        reg->idx[1].offset = h->d.range.first;
++        reg->idx[2].offset = h->d.range.last;
++        ins->declaration.cb.range = h->d.range;
++        h->d.resource_data_type = VSIR_DATA_F32;
++    }
++    else
++    {
++        enum vkd3d_shader_resource_type resource_type = shader_resource_type_from_dxil_resource_kind(kind);
++
++        if (!resource_type || (kind != RESOURCE_KIND_TYPEDBUFFER && !resource_kind_is_texture(kind)
++                && kind != RESOURCE_KIND_RAWBUFFER && kind != RESOURCE_KIND_STRUCTUREDBUFFER))
++        {
++            vkd3d_shader_parser_error(&sm6->p, VKD3D_SHADER_ERROR_DXIL_INVALID_RESOURCES,
++                    "Heap resource kind %u is unhandled.", kind);
++            vsir_instruction_init(ins, &sm6->p.location, VSIR_OP_NOP);
++            vkd3d_free(h);
++            return NULL;
++        }
++        vsir_instruction_init(ins, &sm6->p.location, VSIR_OP_INVALID);
++        ins->resource_type = resource_type;
++        if (is_uav && ((p0 >> 14) & 1))
++            ins->flags = VKD3DSUF_GLOBALLY_COHERENT;
++        if (is_uav && ((p0 >> 13) & 1))
++            ins->flags |= VKD3DSUF_RASTERISER_ORDERED_VIEW;
++
++        if (kind == RESOURCE_KIND_RAWBUFFER)
++        {
++            ins->opcode = is_uav ? VSIR_OP_DCL_UAV_RAW : VSIR_OP_DCL_RESOURCE_RAW;
++            ins->declaration.raw_resource.resource.reg.write_mask = 0;
++            resource = &ins->declaration.raw_resource.resource;
++        }
++        else if (kind == RESOURCE_KIND_STRUCTUREDBUFFER)
++        {
++            ins->opcode = is_uav ? VSIR_OP_DCL_UAV_STRUCTURED : VSIR_OP_DCL_RESOURCE_STRUCTURED;
++            ins->declaration.structured_resource.byte_stride = p1;
++            ins->declaration.structured_resource.resource.reg.write_mask = 0;
++            resource = &ins->declaration.structured_resource.resource;
++        }
++        else
++        {
++            data_type = vsir_data_type_from_dxil_component_type(p1 & 0xff, sm6);
++            ins->opcode = is_uav ? VSIR_OP_DCL_UAV_TYPED : VSIR_OP_DCL;
++            for (i = 0; i < VKD3D_VEC4_SIZE; ++i)
++                ins->declaration.semantic.resource_data_type[i] = data_type;
++            ins->declaration.semantic.resource_type = resource_type;
++            ins->declaration.semantic.resource.reg.write_mask = VKD3DSP_WRITEMASK_ALL;
++            if (resource_kind_is_multisampled(kind))
++                ins->declaration.semantic.sample_count = (p1 >> 16) & 0xff;
++            resource = &ins->declaration.semantic.resource;
++            h->d.resource_data_type = data_type;
++        }
++
++        resource->reg.modifiers = 0;
++        resource->reg.shift = 0;
++        vsir_register_init(&resource->reg.reg, is_uav ? VKD3DSPR_UAV : VKD3DSPR_RESOURCE, VSIR_DATA_UNUSED, 3);
++        resource->reg.reg.idx[0].offset = h->d.id;
++        resource->reg.reg.idx[1].offset = h->d.range.first;
++        resource->reg.reg.idx[2].offset = h->d.range.last;
++        resource->range = h->d.range;
++    }
++
++    h->next = sm6->heap_descriptors;
++    sm6->heap_descriptors = h;
++    return &h->d;
++}
++
++static void sm6_parser_emit_dx_annotate_handle(struct sm6_parser *sm6, enum dx_intrinsic_opcode op,
++        const struct sm6_value **operands, struct function_emission_state *state)
++{
++    const struct sm6_value *src = operands[0];
++    struct sm6_value *dst;
++
++    if (!sm6_value_is_handle(src))
++    {
++        vkd3d_shader_parser_error(&sm6->p, VKD3D_SHADER_ERROR_DXIL_INVALID_OPERAND,
++                "Annotated value is not a resource handle.");
++        return;
++    }
++    dst = sm6_parser_get_current_value(sm6);
++    dst->value_type = VALUE_TYPE_HANDLE;
++    dst->u.handle = src->u.handle;
++    if (src->u.handle.d)
++        return;
++    if (!sm6_value_is_constant(operands[1]))
++    {
++        vkd3d_shader_parser_error(&sm6->p, VKD3D_SHADER_ERROR_DXIL_INVALID_OPERAND,
++                "Resource properties operand is not a constant.");
++        dst->value_type = VALUE_TYPE_INVALID;
++        return;
++    }
++    if (!(dst->u.handle.d = sm6_parser_get_heap_descriptor(sm6, src->u.handle.sampler_heap,
++            operands[1]->u.constant.immconst.immconst_u32[0], operands[1]->u.constant.immconst.immconst_u32[1])))
++        dst->value_type = VALUE_TYPE_INVALID;
+ }
+ 
+ struct sm6_dx_opcode_info
+@@ -7495,6 +7754,7 @@
+ static const struct sm6_dx_opcode_info sm6_dx_op_table[] =
+ {
+     [DX_ACOS                          ] = {"g", "R",    sm6_parser_emit_dx_unary},
++    [DX_ANNOTATE_HANDLE               ] = {"H", "Ho",   sm6_parser_emit_dx_annotate_handle},
+     [DX_ASIN                          ] = {"g", "R",    sm6_parser_emit_dx_unary},
+     [DX_ATAN                          ] = {"g", "R",    sm6_parser_emit_dx_unary},
+     [DX_ATOMIC_BINOP                  ] = {"o", "HciiiR", sm6_parser_emit_dx_atomic_binop},
+@@ -7510,6 +7770,8 @@
+     [DX_COUNT_BITS                    ] = {"i", "m",    sm6_parser_emit_dx_unary},
+     [DX_COVERAGE                      ] = {"i", "",     sm6_parser_emit_dx_coverage},
+     [DX_CREATE_HANDLE                 ] = {"H", "ccib", sm6_parser_emit_dx_create_handle},
++    [DX_CREATE_HANDLE_FROM_BINDING    ] = {"H", "oib",  sm6_parser_emit_dx_create_handle_from_binding},
++    [DX_CREATE_HANDLE_FROM_HEAP       ] = {"H", "ibb",  sm6_parser_emit_dx_create_handle_from_heap},
+     [DX_CUT_STREAM                    ] = {"v", "c",    sm6_parser_emit_dx_stream},
+     [DX_DERIV_COARSEX                 ] = {"e", "R",    sm6_parser_emit_dx_unary},
+     [DX_DERIV_COARSEY                 ] = {"e", "R",    sm6_parser_emit_dx_unary},
+@@ -11563,6 +11825,12 @@
+     sm6_parser_cleanup_attribute_groups(sm6);
+     sm6_parser_metadata_cleanup(sm6);
+     vkd3d_free(sm6->descriptors);
++    while (sm6->heap_descriptors)
++    {
++        struct sm6_heap_descriptor *h = sm6->heap_descriptors;
++        sm6->heap_descriptors = h->next;
++        vkd3d_free(h);
++    }
+     vkd3d_free(sm6->values);
+ }
+ 

@@ -40,7 +40,7 @@ tools/setup.sh
 Y0_EXE=/path/to/Yakuza0/Yakuza0.exe tools/pipeline.sh
 ```
 
-`setup.sh` installs SPIRV-Cross and the Python packages, builds vkd3d-shader into `deps/`, and downloads the D3D11, D3D12 and DXGI interface definitions from Wine. `pipeline.sh` recompiles the executable, runs the instruction-semantics tests and a sample of the differential harness, and links `out/build/y0game`. The first run takes a while: most of it is compiling the recompiled code.
+`setup.sh` installs SPIRV-Cross and the Python packages, builds vkd3d-shader into `deps/` with `tools/vkd3d.patch` applied (shader model 6.6 resource handles and descriptor heap indexing), and downloads the D3D11, D3D12 and DXGI interface definitions from Wine. `pipeline.sh` recompiles the executable, runs the instruction-semantics tests and a sample of the differential harness, and links `out/build/y0game`. The first run takes a while: most of it is compiling the recompiled code.
 
 ## Play
 
