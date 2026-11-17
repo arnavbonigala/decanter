@@ -531,6 +531,7 @@ static y0_ctx* guest_ctx(size_t ssz) {
     y0_tls_ctx = c;
     c->mxcsr = 0x1f80;
     c->gs_base = y0_new_teb((uint64_t)stack + ssz, (uint64_t)stack);
+    y0_gc_stack(c, stack, ssz);
     y0_thread_tls_init(c->gs_base);
     c->rsp = ((uint64_t)stack + ssz - 64) & ~0xfull;
     c->rsp -= 8;
@@ -541,6 +542,12 @@ static y0_ctx* guest_ctx(size_t ssz) {
 void* objc_autoreleasePoolPush(void);
 void objc_autoreleasePoolPop(void* pool);
 static __thread void* thread_pool;
+y0_ctx* y0_adopt_thread(void) {
+    if (y0_tls_ctx) return y0_tls_ctx;
+    y0_ctx* c = guest_ctx(2u << 20);
+    k32_self()->teb = c->gs_base;
+    return c;
+}
 uint32_t k32_drain_pool(void) {
     if (!thread_pool) return 0;
     objc_autoreleasePoolPop(thread_pool);

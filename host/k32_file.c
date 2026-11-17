@@ -98,6 +98,9 @@ static size_t full_path(const char* in, char* out, size_t cap, int* invalid) {
     for (char* p = tmp; *p; p++) if (*p == '/') *p = '\\';
     const char* s = tmp;
     if (!strncmp(s, "\\\\?\\", 4) || !strncmp(s, "\\\\.\\", 4)) s += 4;
+    if (s[0] == '\\')
+        for (const char* q = s + 1; *q; q++)
+            if (q[-1] == '\\' && ((q[0] | 32) >= 'a' && (q[0] | 32) <= 'z') && q[1] == ':' && q[2] == '\\') { s = q; break; }
     if (!strcasecmp(s, "nul") || !strcasecmp(s, "con")) { snprintf(out, cap, "\\\\.\\%s", s); return strlen(out); }
     if (((s[0] | 32) >= 'a' && (s[0] | 32) <= 'z') && s[1] == ':') {
         if (s[2] == '\\') snprintf(buf, sizeof buf, "%c:%s", s[0] & ~32, s + 2);

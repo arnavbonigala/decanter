@@ -237,6 +237,7 @@ static void* engine_thread(void* arg) {
     ectx = calloc(1, sizeof *ectx);
     ectx->mxcsr = 0x1f80;
     ectx->gs_base = y0_new_teb((uint64_t)stack + ssz, (uint64_t)stack);
+    y0_gc_stack(ectx, stack, ssz);
     y0_thread_tls_init(ectx->gs_base);
     ectx->rsp = ((uint64_t)stack + ssz - 64) & ~0xfull;
     float buf[CHUNK * 2];
