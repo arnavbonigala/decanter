@@ -1,6 +1,10 @@
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include <windows.h>
 #include <oleauto.h>
+#include <psapi.h>
 
 static HANDLE lg;
 static void L(const char* fmt, ...) {
@@ -214,12 +218,325 @@ static void test_version(void) {
     L("langname short %u '%S'", VerLanguageNameW(0x409, ln, 5), ln);
 }
 
+static volatile LONG wait_hits, wait_timeouts;
+static HANDLE wait_done;
+static void CALLBACK wait_cb(PVOID ctx, BOOLEAN timed_out) {
+    if (timed_out) InterlockedIncrement(&wait_timeouts);
+    else InterlockedIncrement(&wait_hits);
+    if (ctx) SetEvent((HANDLE)ctx);
+}
+static DWORD WINAPI guarantee_thread(LPVOID p) {
+    ULONG g = 0;
+    SetThreadStackGuarantee(&g);
+    *(ULONG*)p = g;
+    return 0;
+}
+static void test_process(void) {
+    L("sethandlecount %u %u", SetHandleCount(20), SetHandleCount(500));
+    ULONG g = 0;
+    L("guarantee get %d %u", SetThreadStackGuarantee(&g), g);
+    g = 0x10000;
+    L("guarantee set %d prev %u", SetThreadStackGuarantee(&g), g);
+    g = 0x8000;
+    L("guarantee smaller %d prev %u", SetThreadStackGuarantee(&g), g);
+    g = 0;
+    L("guarantee now %d %u", SetThreadStackGuarantee(&g), g);
+    ULONG tg = 99;
+    HANDLE th = CreateThread(NULL, 0, guarantee_thread, &tg, 0, NULL);
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+    L("guarantee other thread %u", tg);
+    FlushProcessWriteBuffers();
+    L("flushwritebuffers ok");
+
+    HMODULE mods[256];
+    DWORD need = 0;
+    HMODULE self = GetModuleHandleW(NULL), k32 = GetModuleHandleW(L"kernel32.dll");
+    L("enummods %d", K32EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need));
+    int has_k32 = 0;
+    for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 256; i++) has_k32 |= mods[i] == k32;
+    L("enummods first self %d need mult %d nonzero %d has k32 %d", mods[0] == self, need % sizeof(HMODULE) == 0, need > 0, has_k32);
+    need = 0;
+    L("enummods small %d need ok %d", K32EnumProcessModules(GetCurrentProcess(), mods, 4, &need), need >= 2 * sizeof(HMODULE));
+    L("enummodsex %d", K32EnumProcessModulesEx(GetCurrentProcess(), mods, sizeof mods, &need, LIST_MODULES_ALL));
+    SetLastError(0);
+    L("enummods badproc %d err %u", K32EnumProcessModules((HANDLE)0x1234, mods, sizeof mods, &need), GetLastError());
+    MODULEINFO mi;
+    L("modinfo %d", K32GetModuleInformation(GetCurrentProcess(), self, &mi, sizeof mi));
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)((BYTE*)self + ((IMAGE_DOS_HEADER*)self)->e_lfanew);
+    L("modinfo base %d size %d entry %d", mi.lpBaseOfDll == self, mi.SizeOfImage == nt->OptionalHeader.SizeOfImage, (BYTE*)mi.EntryPoint == (BYTE*)self + nt->OptionalHeader.AddressOfEntryPoint);
+    SetLastError(0);
+    L("modinfo small %d err %u", K32GetModuleInformation(GetCurrentProcess(), self, &mi, 8), GetLastError());
+    WCHAR nm[MAX_PATH];
+    char nma[MAX_PATH];
+    DWORD n = K32GetModuleBaseNameW(GetCurrentProcess(), self, nm, MAX_PATH);
+    L("basename %u '%S'", n, nm);
+    n = K32GetModuleBaseNameW(GetCurrentProcess(), NULL, nm, MAX_PATH);
+    L("basename null %u '%S'", n, nm);
+    n = K32GetModuleBaseNameA(GetCurrentProcess(), self, nma, MAX_PATH);
+    L("basename a %u '%s'", n, nma);
+    n = K32GetModuleBaseNameW(GetCurrentProcess(), k32, nm, MAX_PATH);
+    L("basename k32 %u '%S'", n, nm);
+    n = K32GetModuleBaseNameW(GetCurrentProcess(), self, nm, 4);
+    L("basename short %u '%S'", n, nm);
+    WCHAR fn[MAX_PATH], gm[MAX_PATH];
+    GetModuleFileNameW(NULL, gm, MAX_PATH);
+    n = K32GetModuleFileNameExW(GetCurrentProcess(), NULL, fn, MAX_PATH);
+    L("filenameex len ok %d same %d", n == (DWORD)lstrlenW(gm), !lstrcmpW(fn, gm));
+    SetLastError(0);
+    n = K32GetModuleBaseNameW(GetCurrentProcess(), (HMODULE)0x12340000, nm, MAX_PATH);
+    L("basename bad %u err %u", n, GetLastError());
+    DWORD pids[4096];
+    need = 0;
+    L("enumprocs %d", K32EnumProcesses(pids, sizeof pids, &need));
+    int has_self = 0;
+    for (DWORD i = 0; i < need / 4; i++) has_self |= pids[i] == GetCurrentProcessId();
+    L("enumprocs mult %d has self %d", need % 4 == 0, has_self);
+
+    HANDLE ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    wait_done = CreateEventW(NULL, FALSE, FALSE, NULL);
+    HANDLE wh = NULL;
+    L("registerwait %d", RegisterWaitForSingleObject(&wh, ev, wait_cb, wait_done, INFINITE, WT_EXECUTEDEFAULT));
+    for (int i = 0; i < 3; i++) { SetEvent(ev); WaitForSingleObject(wait_done, 5000); }
+    L("registerwait hits %d timeouts %d", wait_hits, wait_timeouts);
+    L("unregisterwaitex %d", UnregisterWaitEx(wh, INVALID_HANDLE_VALUE));
+    SetEvent(ev);
+    Sleep(100);
+    L("after unregister hits %d", wait_hits);
+    wait_hits = 0;
+    L("registerwait once %d", RegisterWaitForSingleObject(&wh, ev, wait_cb, wait_done, INFINITE, WT_EXECUTEONLYONCE));
+    SetEvent(ev);
+    WaitForSingleObject(wait_done, 5000);
+    SetEvent(ev);
+    Sleep(100);
+    L("once hits %d", wait_hits);
+    HANDLE cev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    L("unregisterwaitex event %d signaled %u", UnregisterWaitEx(wh, cev), WaitForSingleObject(cev, 5000));
+    wait_timeouts = 0;
+    L("registerwait timeout %d", RegisterWaitForSingleObject(&wh, ev, wait_cb, wait_done, 30, WT_EXECUTEONLYONCE));
+    WaitForSingleObject(wait_done, 5000);
+    L("timeouts %d", wait_timeouts);
+    Sleep(50);
+    L("unregisterwait %d err %u", UnregisterWait(wh), GetLastError());
+    HANDLE manual = CreateEventW(NULL, TRUE, TRUE, NULL);
+    wait_hits = 0;
+    RegisterWaitForSingleObject(&wh, manual, wait_cb, NULL, INFINITE, WT_EXECUTEDEFAULT);
+    Sleep(200);
+    L("manual repeats %d", wait_hits > 1);
+    UnregisterWaitEx(wh, INVALID_HANDLE_VALUE);
+    SetLastError(0);
+    L("unregister null %d err %u", UnregisterWait(NULL), GetLastError());
+    CloseHandle(ev);
+    CloseHandle(cev);
+    CloseHandle(manual);
+
+    SetLastError(0);
+    L("waitforinputidle self %x err %u", WaitForInputIdle(GetCurrentProcess(), 0), GetLastError());
+    SetLastError(0);
+    L("waitforinputidle event %x err %u", WaitForInputIdle(wait_done, 0), GetLastError());
+
+    HANDLE f = CreateFileW(L"v32_link_src.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    DWORD w;
+    WriteFile(f, "linkdata", 8, &w, NULL);
+    CloseHandle(f);
+    DeleteFileW(L"v32_hard.txt");
+    SetLastError(0);
+    L("hardlink %d err %u", CreateHardLinkW(L"v32_hard.txt", L"v32_link_src.txt", NULL), GetLastError());
+    f = CreateFileW(L"v32_hard.txt", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    char rb[16] = { 0 };
+    ReadFile(f, rb, 8, &w, NULL);
+    BY_HANDLE_FILE_INFORMATION bi;
+    GetFileInformationByHandle(f, &bi);
+    CloseHandle(f);
+    L("hardlink read '%s' links %u", rb, bi.nNumberOfLinks);
+    SetLastError(0);
+    L("hardlink exists %d err %u", CreateHardLinkW(L"v32_hard.txt", L"v32_link_src.txt", NULL), GetLastError());
+    SetLastError(0);
+    L("hardlink missing %d err %u", CreateHardLinkW(L"v32_hard2.txt", L"v32_nosuch.txt", NULL), GetLastError());
+    DeleteFileW(L"v32_hard.txt");
+    DeleteFileW(L"v32_link_src.txt");
+
+    HANDLE in = CreateFileW(L"v32.log", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    INPUT_RECORD ir[4];
+    DWORD got = 77;
+    SetLastError(0);
+    L("peekconsoleinput file %d err %u", PeekConsoleInputA(in, ir, 4, &got), GetLastError());
+    SetLastError(0);
+    L("readconsoleinput file %d err %u", ReadConsoleInputW(in, ir, 4, &got), GetLastError());
+    CloseHandle(in);
+}
+
+static void a2s(const char* tag, struct sockaddr* sa, int len) {
+    char buf[128];
+    DWORD n = sizeof buf;
+    int r = WSAAddressToStringA(sa, len, NULL, buf, &n);
+    if (r) L("a2s %s %d err %d need %u", tag, r, WSAGetLastError(), n);
+    else L("a2s %s '%s' len %u", tag, buf, n);
+}
+static void s2a(const char* s, int af) {
+    struct sockaddr_storage ss;
+    memset(&ss, 0xcc, sizeof ss);
+    int len = sizeof ss;
+    int r = WSAStringToAddressA((char*)s, af, NULL, (struct sockaddr*)&ss, &len);
+    if (r) { L("s2a '%s' %d err %d", s, r, WSAGetLastError()); return; }
+    if (ss.ss_family == AF_INET) {
+        struct sockaddr_in* a = (struct sockaddr_in*)&ss;
+        L("s2a '%s' len %d fam %u port %u addr %x zero %x", s, len, ss.ss_family, ntohs(a->sin_port), ntohl(a->sin_addr.s_addr), *(DWORD*)a->sin_zero);
+    } else {
+        struct sockaddr_in6* a = (struct sockaddr_in6*)&ss;
+        L("s2a '%s' len %d fam %u port %u last %x flow %u scope %u", s, len, ss.ss_family, ntohs(a->sin6_port), a->sin6_addr.s6_addr[15], a->sin6_flowinfo, a->sin6_scope_id);
+    }
+}
+static void test_net(void) {
+    WSADATA wd;
+    WSAStartup(MAKEWORD(2, 2), &wd);
+    struct sockaddr_in a4 = { 0 };
+    a4.sin_family = AF_INET;
+    a4.sin_port = htons(8080);
+    a4.sin_addr.s_addr = htonl(0x7f000001);
+    char host[NI_MAXHOST], serv[NI_MAXSERV];
+    int r = getnameinfo((struct sockaddr*)&a4, sizeof a4, host, sizeof host, serv, sizeof serv, NI_NUMERICHOST | NI_NUMERICSERV);
+    L("getnameinfo numeric %d '%s' '%s'", r, host, serv);
+    r = getnameinfo((struct sockaddr*)&a4, sizeof a4, host, sizeof host, NULL, 0, NI_NUMERICHOST);
+    L("getnameinfo hostonly %d '%s'", r, host);
+    r = getnameinfo((struct sockaddr*)&a4, 4, host, sizeof host, serv, sizeof serv, NI_NUMERICHOST);
+    L("getnameinfo short %d err %d", r, WSAGetLastError());
+    r = getnameinfo((struct sockaddr*)&a4, sizeof a4, host, 4, NULL, 0, NI_NUMERICHOST);
+    L("getnameinfo smallbuf %d", r);
+    struct sockaddr_in6 a6 = { 0 };
+    a6.sin6_family = AF_INET6;
+    a6.sin6_port = htons(443);
+    a6.sin6_addr.s6_addr[15] = 1;
+    r = getnameinfo((struct sockaddr*)&a6, sizeof a6, host, sizeof host, serv, sizeof serv, NI_NUMERICHOST | NI_NUMERICSERV);
+    L("getnameinfo v6 %d '%s' '%s'", r, host, serv);
+    WCHAR wh[NI_MAXHOST], ws[NI_MAXSERV];
+    r = GetNameInfoW((struct sockaddr*)&a4, sizeof a4, wh, NI_MAXHOST, ws, NI_MAXSERV, NI_NUMERICHOST | NI_NUMERICSERV);
+    L("getnameinfow %d '%S' '%S'", r, wh, ws);
+    r = getnameinfo((struct sockaddr*)&a4, sizeof a4, host, sizeof host, serv, sizeof serv, NI_NUMERICHOST);
+    L("getnameinfo service %d '%s'", r, serv);
+    a4.sin_port = htons(80);
+    r = getnameinfo((struct sockaddr*)&a4, sizeof a4, host, sizeof host, serv, sizeof serv, NI_NUMERICHOST | NI_DGRAM);
+    L("getnameinfo http dgram %d '%s'", r, serv);
+    a4.sin_port = htons(8080);
+
+    a2s("v4", (struct sockaddr*)&a4, sizeof a4);
+    a4.sin_port = 0;
+    a2s("v4 noport", (struct sockaddr*)&a4, sizeof a4);
+    a2s("v4 short", (struct sockaddr*)&a4, 8);
+    a2s("v6", (struct sockaddr*)&a6, sizeof a6);
+    a6.sin6_port = 0;
+    a6.sin6_scope_id = 3;
+    a2s("v6 scope", (struct sockaddr*)&a6, sizeof a6);
+    a6.sin6_scope_id = 0;
+    a6.sin6_addr.s6_addr[0] = 0xfe;
+    a6.sin6_addr.s6_addr[1] = 0x80;
+    a6.sin6_addr.s6_addr[15] = 0x12;
+    a2s("v6 linklocal", (struct sockaddr*)&a6, sizeof a6);
+    char tiny[4];
+    DWORD tn = sizeof tiny;
+    a4.sin_port = htons(8080);
+    r = WSAAddressToStringA((struct sockaddr*)&a4, sizeof a4, NULL, tiny, &tn);
+    L("a2s tiny %d err %d need %u", r, WSAGetLastError(), tn);
+    WCHAR wb[64];
+    DWORD wn = 64;
+    r = WSAAddressToStringW((struct sockaddr*)&a4, sizeof a4, NULL, wb, &wn);
+    L("a2s w %d '%S' len %u", r, wb, wn);
+    s2a("10.1.2.3", AF_INET);
+    s2a("10.1.2.3:99", AF_INET);
+    s2a("10.1.2", AF_INET);
+    s2a("garbage", AF_INET);
+    s2a("[::1]:500", AF_INET6);
+    s2a("::1", AF_INET6);
+    s2a("fe80::1%7", AF_INET6);
+    s2a("10.1.2.3", AF_INET6);
+    struct sockaddr_in sm4;
+    int sl = 4;
+    r = WSAStringToAddressA((char*)"1.2.3.4", AF_INET, NULL, (struct sockaddr*)&sm4, &sl);
+    L("s2a small %d err %d len %d", r, WSAGetLastError(), sl);
+    struct sockaddr_storage wss;
+    int wl = sizeof wss;
+    r = WSAStringToAddressW((WCHAR*)L"192.168.0.1:1234", AF_INET, NULL, (struct sockaddr*)&wss, &wl);
+    L("s2a w %d port %u", r, ntohs(((struct sockaddr_in*)&wss)->sin_port));
+
+    WSAEVENT we = WSACreateEvent();
+    L("wsaevent wait %u", WSAWaitForMultipleEvents(1, &we, FALSE, 0, FALSE));
+    L("wsasetevent %d wait %u", WSASetEvent(we), WSAWaitForMultipleEvents(1, &we, FALSE, 0, FALSE));
+    L("manual still %u", WSAWaitForMultipleEvents(1, &we, FALSE, 0, FALSE));
+    L("wsaresetevent %d wait %u", WSAResetEvent(we), WSAWaitForMultipleEvents(1, &we, FALSE, 0, FALSE));
+    WSAEVENT two[2] = { WSACreateEvent(), we };
+    WSASetEvent(two[1]);
+    L("wait second %u", WSAWaitForMultipleEvents(2, two, FALSE, 10, FALSE));
+    L("wait all %u", WSAWaitForMultipleEvents(2, two, TRUE, 10, FALSE));
+    WSACloseEvent(two[0]);
+
+    SOCKET u1 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP), u2 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    struct sockaddr_in b = { 0 };
+    b.sin_family = AF_INET;
+    b.sin_addr.s_addr = htonl(0x7f000001);
+    bind(u2, (struct sockaddr*)&b, sizeof b);
+    int bl = sizeof b;
+    getsockname(u2, (struct sockaddr*)&b, &bl);
+    char p1[] = "hello", p2[] = "world";
+    WSABUF bufs[2] = { { 5, p1 }, { 5, p2 } };
+    DWORD sent = 0;
+    r = WSASendTo(u1, bufs, 2, &sent, 0, (struct sockaddr*)&b, sizeof b, NULL, NULL);
+    L("wsasendto %d sent %u", r, sent);
+    char rb1[4], rb2[16] = { 0 };
+    WSABUF rbufs[2] = { { 4, rb1 }, { 15, rb2 } };
+    DWORD got = 0, flags = 0;
+    struct sockaddr_in from;
+    int fl = sizeof from;
+    r = WSARecvFrom(u2, rbufs, 2, &got, &flags, (struct sockaddr*)&from, &fl, NULL, NULL);
+    L("wsarecvfrom %d got %u flags %u from loop %d fl %d split '%.4s' '%s'", r, got, flags, from.sin_addr.s_addr == htonl(0x7f000001), fl, rb1, rb2);
+    u_long nb = 1;
+    ioctlsocket(u2, FIONBIO, &nb);
+    r = WSARecvFrom(u2, rbufs, 2, &got, &flags, (struct sockaddr*)&from, &fl, NULL, NULL);
+    L("wsarecvfrom empty %d err %d", r, WSAGetLastError());
+    closesocket(u1);
+    closesocket(u2);
+
+    ULONG need = 0;
+    r = GetAdaptersAddresses(AF_UNSPEC, 0, NULL, NULL, &need);
+    L("gaa probe %d need nonzero %d", r, need > 0);
+    IP_ADAPTER_ADDRESSES* aa = (IP_ADAPTER_ADDRESSES*)HeapAlloc(GetProcessHeap(), 0, need);
+    r = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_PREFIX, NULL, aa, &need);
+    L("gaa %d", r);
+    int loops = 0;
+    for (IP_ADAPTER_ADDRESSES* p = aa; p; p = p->Next) {
+        if (p->IfType != IF_TYPE_SOFTWARE_LOOPBACK) continue;
+        loops++;
+        L("loopback len %u oper %u name nonempty %d desc nonempty %d physlen %u ipv4 %d ipv6 %d", p->Length, p->OperStatus, p->AdapterName && p->AdapterName[0], p->Description && p->Description[0], p->PhysicalAddressLength, (p->Flags & IP_ADAPTER_IPV4_ENABLED) != 0, (p->Flags & IP_ADAPTER_IPV6_ENABLED) != 0);
+        for (IP_ADAPTER_UNICAST_ADDRESS* u = p->FirstUnicastAddress; u; u = u->Next) {
+            char s[64];
+            DWORD sn = sizeof s;
+            WSAAddressToStringA(u->Address.lpSockaddr, u->Address.iSockaddrLength, NULL, s, &sn);
+            L("  unicast %s salen %d prefix %u dad %u", s, u->Address.iSockaddrLength, u->OnLinkPrefixLength, u->DadState);
+        }
+    }
+    L("loopback adapters %d", loops);
+    ULONG need4 = 0;
+    GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, NULL, &need4);
+    aa = (IP_ADAPTER_ADDRESSES*)HeapAlloc(GetProcessHeap(), 0, need4);
+    r = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, aa, &need4);
+    int v6 = 0;
+    for (IP_ADAPTER_ADDRESSES* p = aa; p; p = p->Next)
+        for (IP_ADAPTER_UNICAST_ADDRESS* u = p->FirstUnicastAddress; u; u = u->Next) v6 |= u->Address.lpSockaddr->sa_family != AF_INET;
+    L("gaa inet %d only v4 %d", r, !v6);
+    ULONG zero = 0;
+    L("gaa bad family %d", GetAdaptersAddresses(99, 0, NULL, NULL, &zero));
+    WSACleanup();
+}
+
 int main(void) {
     lg = CreateFileA("v32.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     L("== safearray");
     test_safearray();
     L("== version");
     test_version();
+    L("== process");
+    test_process();
+    L("== net");
+    test_net();
     L("== done");
     CloseHandle(lg);
     return 0;

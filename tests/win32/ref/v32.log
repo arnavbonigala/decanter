@@ -86,4 +86,93 @@ langname 7f 38 'Invariant Language (Invariant Country)'
 langname ffff 16 'Language Neutral'
 langname a 23 'English (United States)'
 langname short 4 'Engl'
+== process
+sethandlecount 20 500
+guarantee get 1 0
+guarantee set 1 prev 0
+guarantee smaller 1 prev 65536
+guarantee now 1 65536
+guarantee other thread 0
+flushwritebuffers ok
+enummods 1
+enummods first self 1 need mult 1 nonzero 1 has k32 1
+enummods small 1 need ok 1
+enummodsex 1
+enummods badproc 0 err 6
+modinfo 1
+modinfo base 1 size 1 entry 1
+modinfo small 0 err 122
+basename 7 'v32.exe'
+basename null 7 'v32.exe'
+basename a 7 'v32.exe'
+basename k32 12 'KERNEL32.DLL'
+basename short 4 'v32'
+filenameex len ok 1 same 1
+basename bad 0 err 6
+enumprocs 1
+enumprocs mult 1 has self 1
+registerwait 1
+registerwait hits 3 timeouts 0
+unregisterwaitex 1
+after unregister hits 3
+registerwait once 1
+once hits 1
+unregisterwaitex event 1 signaled 0
+registerwait timeout 1
+timeouts 0
+unregisterwait 1 err 0
+manual repeats 1
+unregister null 0 err 6
+waitforinputidle self ffffffff err 1471
+waitforinputidle event ffffffff err 6
+hardlink 1 err 0
+hardlink read 'linkdata' links 2
+hardlink exists 0 err 183
+hardlink missing 0 err 2
+peekconsoleinput file 0 err 6
+readconsoleinput file 0 err 87
+== net
+getnameinfo numeric 0 '127.0.0.1' '8080'
+getnameinfo hostonly 0 '127.0.0.1'
+getnameinfo short 10014 err 10014
+getnameinfo smallbuf 122
+getnameinfo v6 0 '::1' '443'
+getnameinfow 0 '127.0.0.1' '8080'
+getnameinfo service 0 '8080'
+getnameinfo http dgram 0 '80'
+a2s v4 '127.0.0.1:8080' len 15
+a2s v4 noport '127.0.0.1' len 10
+a2s v4 short -1 err 10014 need 128
+a2s v6 '[::1]:443' len 10
+a2s v6 scope '::1%3' len 6
+a2s v6 linklocal 'fe80::12' len 9
+a2s tiny -1 err 10014 need 15
+a2s w 0 '127.0.0.1:8080' len 15
+s2a '10.1.2.3' len 16 fam 2 port 0 addr a010203 zero 0
+s2a '10.1.2.3:99' len 16 fam 2 port 99 addr a010203 zero 0
+s2a '10.1.2' len 16 fam 2 port 0 addr a010002 zero 0
+s2a 'garbage' -1 err 10022
+s2a '[::1]:500' len 28 fam 23 port 500 last 1 flow 0 scope 0
+s2a '::1' len 28 fam 23 port 0 last 1 flow 0 scope 0
+s2a 'fe80::1%7' len 28 fam 23 port 0 last 1 flow 0 scope 7
+s2a '10.1.2.3' -1 err 10022
+s2a small -1 err 10014 len 16
+s2a w 0 port 1234
+wsaevent wait 258
+wsasetevent 1 wait 0
+manual still 0
+wsaresetevent 1 wait 258
+wait second 1
+wait all 258
+wsasendto 0 sent 10
+wsarecvfrom 0 got 10 flags 0 from loop 1 fl 16 split 'hell' 'oworld'
+wsarecvfrom empty -1 err 10035
+gaa probe 111 need nonzero 1
+gaa 0
+loopback len 448 oper 1 name nonempty 1 desc nonempty 1 physlen 0 ipv4 1 ipv6 1
+  unicast ::1 salen 28 prefix 128 dad 4
+  unicast 127.0.0.1 salen 16 prefix 8 dad 4
+loopback adapters 1
+gaa inet 0 only v4 1
+gaa bad family 87
 == done

@@ -351,8 +351,6 @@ static void h_WSAAsyncGetHostByName(y0_ctx* c) { RET(c, 0); }
 static void h_WSACancelAsyncRequest(y0_ctx* c) { RET(c, SOCKET_ERROR); }
 static void h_WSAEventSelect(y0_ctx* c) { RET(c, SOCKET_ERROR); }
 static void h_WSAEnumNetworkEvents(y0_ctx* c) { RET(c, SOCKET_ERROR); }
-static void h_WSAWaitForMultipleEvents(y0_ctx* c) { RET(c, (uint64_t)(uint32_t)-1); }
-static void h_WSAResetEvent(y0_ctx* c) { RET(c, 1); }
 static void h_WSASendDisconnect(y0_ctx* c) { RET(c, SOCKET_ERROR); }
 
 static void h_DwmSetWindowAttribute(y0_ctx* c) { RET(c, 0); }
@@ -362,7 +360,7 @@ static void h_DwmGetWindowAttribute(y0_ctx* c) { RET(c, E_INVALIDARG); }
 const y0_export y0_winextra_exports[] = {
     X("kernel32", InitializeProcThreadAttributeList) X("kernel32", UpdateProcThreadAttribute) X("kernel32", DeleteProcThreadAttributeList)
     X("kernel32", CreateToolhelp32Snapshot) X("kernel32", Thread32First) X("kernel32", Thread32Next) X("kernel32", GetThreadContext)
-    X("kernel32", K32GetProcessMemoryInfo) X("psapi", K32GetProcessMemoryInfo) X("kernel32", FreeLibraryAndExitThread)
+    X("kernel32", K32GetProcessMemoryInfo) X("psapi", K32GetProcessMemoryInfo) { "psapi", "GetProcessMemoryInfo", h_K32GetProcessMemoryInfo }, X("kernel32", FreeLibraryAndExitThread)
     X("user32", GetRawInputBuffer) X("user32", GetRawInputDeviceList) X("user32", GetRawInputDeviceInfoW) X("user32", SetDlgItemTextW)
     X("user32", SetDlgItemTextA) X("user32", SendDlgItemMessageW) X("user32", GetUserObjectInformationA) X("user32", GetThreadDesktop)
     X("user32", OpenClipboard) X("user32", CloseClipboard) X("user32", EmptyClipboard) X("user32", IsClipboardFormatAvailable)
@@ -390,7 +388,7 @@ const y0_export y0_winextra_exports[] = {
     X("crypt32", CertVerifyCertificateChainPolicy) X("crypt32", CertFreeCertificateChain) X("crypt32", CertFreeCertificateContext)
     { "ws2_32", "#53", h_getprotobyname }, X("ws2_32", getprotobyname) { "ws2_32", "#103", h_WSAAsyncGetHostByName }, X("ws2_32", WSAAsyncGetHostByName)
     { "ws2_32", "#108", h_WSACancelAsyncRequest }, X("ws2_32", WSACancelAsyncRequest) X("ws2_32", WSAEventSelect) X("ws2_32", WSAEnumNetworkEvents)
-    X("ws2_32", WSAWaitForMultipleEvents) X("ws2_32", WSAResetEvent) X("ws2_32", WSASendDisconnect)
+    X("ws2_32", WSASendDisconnect)
     X("dwmapi", DwmSetWindowAttribute) X("dwmapi", DwmGetWindowAttribute)
 };
 const size_t y0_winextra_nexports = sizeof y0_winextra_exports / sizeof y0_winextra_exports[0];
