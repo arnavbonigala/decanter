@@ -32,6 +32,8 @@ extern const size_t y0_ole_nexports;
 extern const y0_export y0_winmm_exports[];
 extern const y0_export y0_hid_exports[];
 extern const y0_export y0_gdi_exports[];
+extern const y0_export y0_mono_exports[];
+extern const size_t y0_mono_nexports;
 extern const size_t y0_gdi_nexports;
 extern const y0_export y0_winhttp_exports[];
 extern const size_t y0_winhttp_nexports;
@@ -63,8 +65,8 @@ const y0_export* y0_exports(size_t* n) {
     static y0_export* all;
     static size_t count;
     if (!all) {
-        const y0_export* parts[] = { y0_k32_exports, y0_k32obj_exports, y0_k32mem_exports, y0_k32file_exports, y0_k32nls_exports, y0_k32time_exports, y0_advapi_exports, y0_ws2_exports, y0_bcrypt_exports, y0_ole_exports, y0_winmm_exports, y0_hid_exports, y0_gdi_exports, y0_winhttp_exports, y0_xinput_exports, y0_xaudio_exports, y0_crt_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_d3d12_exports, y0_unwind_exports };
-        size_t sizes[] = { y0_k32_nexports, y0_k32obj_nexports, y0_k32mem_nexports, y0_k32file_nexports, y0_k32nls_nexports, y0_k32time_nexports, y0_advapi_nexports, y0_ws2_nexports, y0_bcrypt_nexports, y0_ole_nexports, y0_winmm_nexports, y0_hid_nexports, y0_gdi_nexports, y0_winhttp_nexports, y0_xinput_nexports, y0_xaudio_nexports, y0_crt_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_d3d12_nexports, y0_unwind_nexports };
+        const y0_export* parts[] = { y0_k32_exports, y0_k32obj_exports, y0_k32mem_exports, y0_k32file_exports, y0_k32nls_exports, y0_k32time_exports, y0_advapi_exports, y0_ws2_exports, y0_bcrypt_exports, y0_ole_exports, y0_winmm_exports, y0_hid_exports, y0_gdi_exports, y0_winhttp_exports, y0_xinput_exports, y0_xaudio_exports, y0_crt_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_d3d12_exports, y0_unwind_exports, y0_mono_exports };
+        size_t sizes[] = { y0_k32_nexports, y0_k32obj_nexports, y0_k32mem_nexports, y0_k32file_nexports, y0_k32nls_nexports, y0_k32time_nexports, y0_advapi_nexports, y0_ws2_nexports, y0_bcrypt_nexports, y0_ole_nexports, y0_winmm_nexports, y0_hid_nexports, y0_gdi_nexports, y0_winhttp_nexports, y0_xinput_nexports, y0_xaudio_nexports, y0_crt_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_d3d12_nexports, y0_unwind_nexports, y0_mono_nexports };
         for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) count += sizes[i];
         all = malloc(count * sizeof *all);
         size_t o = 0;
@@ -244,6 +246,7 @@ int main(int argc, char** argv) {
     y0_tls_ctx = c;
     c->mxcsr = 0x1f80;
     c->gs_base = y0_new_teb((uint64_t)stack + ssz, (uint64_t)stack);
+    y0_gc_stack(c, stack, ssz);
     y0_thread_tls_init(c->gs_base);
     c->rsp = ((uint64_t)stack + ssz - 256) & ~0xfull;
     c->rsp -= 8;
