@@ -172,6 +172,23 @@ static void h_RtlVirtualUnwind(y0_ctx* c) {
     RET(c, r);
 }
 
+static void h_RtlCaptureStackBackTrace(y0_ctx* c) {
+    uint32_t skip = (uint32_t)c->rcx, n = (uint32_t)c->rdx, got = 0, hash = 0;
+    uint64_t* out = (uint64_t*)c->r8;
+    uint8_t ctx[0x4d0];
+    y0_capture_context(c, ctx);
+    for (int d = 0; d < 256 && got < n; d++) {
+        uint64_t pc = *(uint64_t*)(ctx + CTX_RIP);
+        if (pc < y0_main.image_base || pc >= y0_main.image_base + y0_main.size) break;
+        if (skip) skip--;
+        else { out[got++] = pc; hash += (uint32_t)pc; }
+        uint64_t hd = 0, fr = 0;
+        y0_virtual_unwind(0, y0_main.image_base, pc, y0_lookup_function(pc), ctx, &hd, &fr);
+    }
+    if (c->r9) *(uint32_t*)c->r9 = hash;
+    RET(c, got);
+}
+
 void y0_unwind_ex(y0_ctx* c);
 static void h_RtlUnwindEx(y0_ctx* c) { y0_unwind_ex(c); }
 
@@ -181,5 +198,7 @@ const y0_export y0_unwind_exports[] = {
     { "kernel32", "RtlCaptureContext", h_RtlCaptureContext },
     { "kernel32", "RtlVirtualUnwind", h_RtlVirtualUnwind },
     { "kernel32", "RtlUnwindEx", h_RtlUnwindEx },
+    { "kernel32", "RtlUnwind", h_RtlUnwindEx },
+    { "kernel32", "RtlCaptureStackBackTrace", h_RtlCaptureStackBackTrace },
 };
 const size_t y0_unwind_nexports = sizeof y0_unwind_exports / sizeof y0_unwind_exports[0];

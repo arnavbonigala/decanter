@@ -67,7 +67,7 @@ static int resolve_imports(y0_image* img, uint32_t rva) {
             if (e >> 63) { snprintf(ord, sizeof ord, "#%u", (unsigned)(e & 0xffff)); name = ord; }
             else name = (const char*)img->base + (uint32_t)e + 2;
             uint64_t va = y0_thunk_for(dll, name);
-            if (!y0_thunk_implemented(va)) missing++;
+            if (!y0_thunk_implemented(va)) { missing++; if (getenv("Y0_LIST_MISSING")) fprintf(stderr, "missing import %s!%s\n", dll, name); }
             memcpy(iat, &va, 8);
         }
     }

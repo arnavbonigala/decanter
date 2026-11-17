@@ -11,14 +11,24 @@
 
 extern const y0_export y0_k32_exports[];
 extern const size_t y0_k32_nexports;
+extern const y0_export y0_k32obj_exports[];
+extern const size_t y0_k32obj_nexports;
+extern const y0_export y0_k32mem_exports[];
+extern const size_t y0_k32mem_nexports;
+extern const y0_export y0_k32file_exports[];
+extern const size_t y0_k32file_nexports;
+extern const y0_export y0_k32nls_exports[];
+extern const size_t y0_k32nls_nexports;
+extern const y0_export y0_k32time_exports[];
+extern const size_t y0_k32time_nexports;
 extern const y0_export y0_misc_exports[];
 extern const size_t y0_misc_nexports;
 extern const y0_export y0_user32_exports[];
 extern const size_t y0_user32_nexports;
 extern const y0_export y0_d3d_exports[];
+extern const size_t y0_d3d_nexports;
 extern const y0_export y0_unwind_exports[];
 extern const size_t y0_unwind_nexports;
-extern const size_t y0_d3d_nexports;
 void y0_k32_init(const char* root, const char* exe_win_path);
 
 typedef struct { uint32_t rva; void (*fn)(y0_ctx*); } y0_func;
@@ -29,12 +39,12 @@ const y0_export* y0_exports(size_t* n) {
     static y0_export* all;
     static size_t count;
     if (!all) {
-        const y0_export* parts[] = { y0_k32_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_unwind_exports };
-        size_t sizes[] = { y0_k32_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_unwind_nexports };
-        for (int i = 0; i < 5; i++) count += sizes[i];
+        const y0_export* parts[] = { y0_k32_exports, y0_k32obj_exports, y0_k32mem_exports, y0_k32file_exports, y0_k32nls_exports, y0_k32time_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_unwind_exports };
+        size_t sizes[] = { y0_k32_nexports, y0_k32obj_nexports, y0_k32mem_nexports, y0_k32file_nexports, y0_k32nls_nexports, y0_k32time_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_unwind_nexports };
+        for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) count += sizes[i];
         all = malloc(count * sizeof *all);
         size_t o = 0;
-        for (int i = 0; i < 5; i++) { memcpy(all + o, parts[i], sizes[i] * sizeof *all); o += sizes[i]; }
+        for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) { memcpy(all + o, parts[i], sizes[i] * sizeof *all); o += sizes[i]; }
     }
     *n = count;
     return all;
@@ -124,7 +134,21 @@ void y0_dispatch(y0_ctx* c, uint64_t va) {
 #endif
 
 __thread y0_ctx* y0_tls_ctx;
+int y0_eh_active(y0_ctx* c);
+void y0_raise_av(y0_ctx* c);
+static __thread uint64_t av_info[2];
+uint64_t* y0_av_info(void) { return av_info; }
 static void crash(int sig, siginfo_t* si, void* uc) {
+    ucontext_t* uu = uc;
+    if ((sig == SIGSEGV || sig == SIGBUS) && y0_tls_ctx && y0_eh_active(y0_tls_ctx)) {
+        av_info[0] = (uu->uc_mcontext->__es.__esr >> 6) & 1;
+        av_info[1] = (uint64_t)si->si_addr;
+        uu->uc_mcontext->__ss.__sp = (uu->uc_mcontext->__ss.__sp - 256) & ~15ull;
+        uu->uc_mcontext->__ss.__x[0] = (uint64_t)y0_tls_ctx;
+        uu->uc_mcontext->__ss.__lr = 0;
+        uu->uc_mcontext->__ss.__pc = (uint64_t)y0_raise_av;
+        return;
+    }
     static pthread_mutex_t once = PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&once);
     char buf[600];

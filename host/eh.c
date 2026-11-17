@@ -42,7 +42,8 @@ static void apply_context(y0_ctx* c, const uint8_t* ctx) {
 _Noreturn void y0_resume_at(y0_ctx* c, uint64_t target) {
     for (y0_eh_frame* f = eh_top; f; f = f->prev) {
         if (target < f->start || target >= f->end) continue;
-        if (f->c != c || c->rsp > f->entry_rsp) continue;
+        if (c->rsp > f->entry_rsp) continue;
+        if (f->c != c) *f->c = *c;
         eh_top = f;
         f->resume = target;
         _longjmp(f->jb, 1);
@@ -64,10 +65,23 @@ static uint64_t call_handler(y0_ctx* c, uint64_t handler, uint8_t* rec, uint64_t
     return (uint32_t)y0_guest_call(c, handler, 4, a);
 }
 
+static __thread uint8_t* disp_ctx[16];
+static __thread int ndisp;
+
 static void raise_dispatch(y0_ctx* c, uint8_t* rec, uint8_t* start_ctx) {
+    if (ndisp < 16) disp_ctx[ndisp] = start_ctx;
+    ndisp++;
+    void raise_dispatch_inner(y0_ctx* c, uint8_t* rec, uint8_t* start_ctx);
+    raise_dispatch_inner(c, rec, start_ctx);
+    ndisp--;
+}
+
+void raise_dispatch_inner(y0_ctx* c, uint8_t* rec, uint8_t* start_ctx) {
     uint8_t* ctx = calloc(1, CTX_SIZE);
     uint8_t* prev = calloc(1, CTX_SIZE);
     memcpy(ctx, start_ctx, CTX_SIZE);
+    int y0_veh_dispatch(y0_ctx* c, uint8_t* rec, uint8_t* ctx);
+    if (y0_veh_dispatch(c, rec, ctx)) { free(ctx); free(prev); return; }
     for (int depth = 0; depth < 4096; depth++) {
         uint64_t pc = *(uint64_t*)(ctx + CTX_RIP);
         if (!pc) break;
@@ -81,7 +95,8 @@ static void raise_dispatch(y0_ctx* c, uint8_t* rec, uint8_t* start_ctx) {
         if (r == 0) { free(ctx); free(prev); return; }
         if (r != 1) y0_fatal("exception handler returned disposition %llu (nested exceptions not supported)", (unsigned long long)r);
     }
-    y0_fatal("unhandled guest exception code %08x at %llx", *(uint32_t*)rec, (unsigned long long)*(uint64_t*)(rec + 16));
+    y0_fatal("unhandled guest exception code %08x at %llx (params %llx %llx)", *(uint32_t*)rec, (unsigned long long)*(uint64_t*)(rec + 16),
+             (unsigned long long)*(uint64_t*)(rec + 32), (unsigned long long)*(uint64_t*)(rec + 40));
 }
 
 void y0_raise_exception(y0_ctx* c) {
@@ -101,6 +116,33 @@ void y0_raise_exception(y0_ctx* c) {
     free(ctx);
 }
 
+int y0_eh_active(y0_ctx* c) { return eh_top && eh_top->c == c; }
+
+static void raise_params(y0_ctx* c, uint32_t code, uint64_t addr, int from_thunk, uint32_t n, const uint64_t* p) {
+    uint8_t* rec = calloc(1, 152);
+    memcpy(rec, &code, 4);
+    memcpy(rec + 16, &addr, 8);
+    memcpy(rec + 24, &n, 4);
+    if (n) memcpy(rec + 32, p, 8 * n);
+    uint8_t* ctx = calloc(1, CTX_SIZE);
+    y0_capture_context(c, ctx);
+    if (!from_thunk) {
+        *(uint64_t*)(ctx + CTX_RIP) = addr;
+        *(uint64_t*)(ctx + CTX_RAX + 8 * 4) = c->rsp;
+    }
+    raise_dispatch(c, rec, ctx);
+    free(ctx);
+}
+
+void y0_raise_at(y0_ctx* c, uint32_t code, uint64_t addr, int from_thunk) { raise_params(c, code, addr, from_thunk, 0, NULL); }
+
+uint64_t* y0_av_info(void);
+_Noreturn void y0_raise_av(y0_ctx* c) {
+    uint64_t p[2] = { y0_av_info()[0], y0_av_info()[1] };
+    raise_params(c, 0xC0000005u, c->rip, 0, 2, p);
+    y0_fatal("access violation at %llx (address %llx) resumed without a handler", (unsigned long long)c->rip, (unsigned long long)p[1]);
+}
+
 void y0_unwind_ex(y0_ctx* c) {
     uint64_t target_frame = c->rcx, target_ip = c->rdx, retval = c->r9;
     uint8_t* rec = (uint8_t*)c->r8;
@@ -112,6 +154,10 @@ void y0_unwind_ex(y0_ctx* c) {
     y0_capture_context(c, ctx);
     for (int depth = 0; depth < 4096; depth++) {
         uint64_t pc = *(uint64_t*)(ctx + CTX_RIP);
+        if (!pc && ndisp > 0 && ndisp <= 16) {
+            memcpy(ctx, disp_ctx[--ndisp], CTX_SIZE);
+            continue;
+        }
         const uint32_t* fe = y0_lookup_function(pc);
         memcpy(prev, ctx, CTX_SIZE);
         uint64_t hd = 0, frame = 0;
