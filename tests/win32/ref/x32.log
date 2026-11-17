@@ -1,0 +1,23 @@
+== exceptions
+int caught 42
+string caught 'str'
+base caught 'mine' code 3
+deep caught code 77 live 0 dtors 6
+rethrow 'inner'
+ctor throw 'ctor' live 0
+polymorphic 2
+nested 2.5
+vector at throws 1
+loop caught 334
+exception_ptr 'stored'
+noexcept 5
+== stl
+sorted apple fig pear
+map apple 5 size 3
+shared use 2 live 2
+smart released live 0
+function 21
+string 'HELLO world' find 6
+== threads
+threads sum 6000 guarded 4000
+== done
