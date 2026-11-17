@@ -245,8 +245,13 @@ static int open_without_share(uint64_t dev, uint64_t ino, uint32_t need) {
 }
 
 
+uint64_t (*k32_device_open)(const char* path, uint32_t access, uint32_t share, uint32_t flags);
 static uint64_t open_file(const char* path, uint32_t access, uint32_t share, uint32_t disp, uint32_t fa) {
     char hp[1024];
+    if (k32_device_open && path && (!strncmp(path, "\\\\?\\", 4) || !strncmp(path, "\\\\.\\", 4))) {
+        uint64_t h = k32_device_open(path, access, share, fa);
+        if (h) return h;
+    }
     if (!to_host(path, hp)) return INVALID_HANDLE;
     if (!strcmp(hp, "/dev/null")) {
         hobj* o = k32_obj_new(H_FILE);
@@ -326,6 +331,7 @@ void k32_file_destroy(hobj* o) {
         if (o->delete_on_close && o->path[0]) unlink(o->path);
     }
     if (o->type == H_FIND) free(o->data);
+    if (o->type == H_DEVICE && o->ops && o->ops->close) o->ops->close(o);
     if (o->fd >= 0) close(o->fd);
     o->fd = -1;
 }
@@ -381,7 +387,18 @@ static void ov_complete(uint64_t ov, uint64_t done, uint32_t status) {
     pthread_mutex_unlock(&k32_dlk);
 }
 
+void k32_ov_complete(hobj* o, uint64_t ov, uint64_t done, uint32_t status) {
+    ov_complete(ov, done, status);
+    if (!status) post_completion(o, ov, (uint32_t)done);
+}
+static hobj* device_of(uint64_t h) {
+    if (h >= 0xfffffffffffffff4ull) return NULL;
+    hobj* o = k32_hget(h);
+    return o && o->type == H_DEVICE && o->ops ? o : NULL;
+}
 static int do_read(uint64_t h, void* buf, uint32_t want, uint32_t* got, uint64_t ov) {
+    hobj* d = device_of(h);
+    if (d) { if (got) *got = 0; return d->ops->read(d, buf, want, got, ov); }
     hobj* o;
     int fd = fd_of(h, &o);
     if (got) *got = 0;
@@ -417,6 +434,8 @@ static int do_read(uint64_t h, void* buf, uint32_t want, uint32_t* got, uint64_t
 }
 
 static int do_write(uint64_t h, const void* buf, uint32_t n, uint32_t* put, uint64_t ov) {
+    hobj* d = device_of(h);
+    if (d) { if (put) *put = 0; return d->ops->write(d, buf, n, put, ov); }
     hobj* o;
     int fd = fd_of(h, &o);
     if (put) *put = 0;
@@ -467,8 +486,13 @@ static void h_GetOverlappedResult(y0_ctx* c) {
     RET(c, 1);
 }
 static void h_GetOverlappedResultEx(y0_ctx* c) { c->r9 = 1; h_GetOverlappedResult(c); }
-static void h_CancelIo(y0_ctx* c) { RET(c, 1); }
-static void h_CancelIoEx(y0_ctx* c) { SETERR(1168); RET(c, 0); }
+static void h_CancelIo(y0_ctx* c) { hobj* d = device_of(c->rcx); if (d && d->ops->cancel) d->ops->cancel(d); RET(c, 1); }
+static void h_CancelIoEx(y0_ctx* c) {
+    hobj* d = device_of(c->rcx);
+    if (d && d->ops->cancel) { d->ops->cancel(d); RET(c, 1); return; }
+    SETERR(1168);
+    RET(c, 0);
+}
 static void h_CancelSynchronousIo(y0_ctx* c) { SETERR(1168); RET(c, 0); }
 static void h_HasOverlappedIoCompleted(y0_ctx* c) { RET(c, *(uint64_t*)c->rcx != 0x103); }
 

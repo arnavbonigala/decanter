@@ -62,7 +62,7 @@ static void obj_release(hobj* o) {
         for (hobj** p = &named; *p; p = &(*p)->next_obj)
             if (*p == o) { *p = o->next_obj; break; }
     }
-    if (o->type == H_FILE || o->type == H_FIND || o->type == H_MAPPING || o->type == H_PIPE || o->type == H_IOCP) {
+    if (o->type == H_FILE || o->type == H_FIND || o->type == H_MAPPING || o->type == H_PIPE || o->type == H_IOCP || o->type == H_DEVICE) {
         pthread_mutex_unlock(&k32_dlk);
         k32_file_destroy(o);
         pthread_mutex_lock(&k32_dlk);

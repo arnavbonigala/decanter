@@ -3,9 +3,16 @@
 #include <pthread.h>
 #include <stdint.h>
 
-enum { H_FREE, H_FILE, H_EVENT, H_SEM, H_MUTEX, H_THREAD, H_MAPPING, H_FIND, H_TIMER, H_PROCESS, H_PIPE, H_MODULE, H_IOCP, H_TOKEN };
+enum { H_FREE, H_FILE, H_EVENT, H_SEM, H_MUTEX, H_THREAD, H_MAPPING, H_FIND, H_TIMER, H_PROCESS, H_PIPE, H_MODULE, H_IOCP, H_TOKEN, H_DEVICE };
 
 struct k32_thread;
+struct hobj;
+typedef struct k32_devops {
+    int (*read)(struct hobj* o, void* buf, uint32_t n, uint32_t* got, uint64_t ov);
+    int (*write)(struct hobj* o, const void* buf, uint32_t n, uint32_t* put, uint64_t ov);
+    void (*cancel)(struct hobj* o);
+    void (*close)(struct hobj* o);
+} k32_devops;
 
 typedef struct hobj {
     int type;
@@ -39,6 +46,7 @@ typedef struct hobj {
     uint64_t key;
     struct hobj* port;
     struct hobj* next_open;
+    const k32_devops* ops;
 } hobj;
 
 typedef struct k32_wnode { struct k32_wnode* next; struct k32_thread* t; } k32_wnode;
@@ -69,6 +77,8 @@ hobj* k32_hget(uint64_t h);
 hobj* k32_hget_type(uint64_t h, int type);
 k32_thread* k32_self(void);
 void k32_signal(hobj* o);
+extern uint64_t (*k32_device_open)(const char* path, uint32_t access, uint32_t share, uint32_t flags);
+void k32_ov_complete(hobj* o, uint64_t ov, uint64_t done, uint32_t status);
 uint32_t k32_wait(int n, const uint64_t* hs, int all, uint32_t ms, int alertable);
 void k32_run_apcs(void);
 int k32_close(uint64_t h);
