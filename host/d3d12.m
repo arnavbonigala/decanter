@@ -122,7 +122,7 @@ typedef struct rsig12 {
 } rsig12;
 
 enum { SRC_K, SRC_ROOT, SRC_TABLE, SRC_STATIC };
-typedef struct { uint8_t stage, kind, src, rtype, uav; uint16_t param; uint32_t slot, count, idx, koff, nconst, desc_type; void* samp; } bop;
+typedef struct { uint8_t stage, kind, src, rtype, uav; uint16_t param; uint32_t slot, count, idx, koff, nconst, desc_type, abuf; void* samp; } bop;
 typedef struct pso12 {
     int compute;
     id<MTLRenderPipelineState> rps;
@@ -153,6 +153,7 @@ typedef struct rp12 {
     int nrt, has_ds, re_pso_dirty, re_vp_dirty;
     pso12* re_pso;
     pso12* ce_pso;
+    id<MTLBuffer> vis, re_vis;
     struct { uint64_t va; uint32_t size, stride; } vb[16];
     struct { uint64_t va; uint32_t size, fmt; } ib;
     uint32_t topo, stencil;
@@ -231,6 +232,8 @@ static id<MTLRenderCommandEncoder> render_enc(rp12* p) {
         }
         if (!p->tw) target_size(p, &p->ds);
     }
+    if (p->vis) rd.visibilityResultBuffer = p->vis;
+    p->re_vis = p->vis;
     if (!p->tw) {
         p->tw = p->nvp ? (uint32_t)(p->vp[0].TopLeftX + p->vp[0].Width) : 1;
         p->th = p->nvp ? (uint32_t)(p->vp[0].TopLeftY + p->vp[0].Height) : 1;
@@ -302,6 +305,7 @@ static void bind_ops(rp12* p, pso12* s, int compute) {
             } else {
                 id<MTLTexture> t = buffer_tex(r, off, MTLPixelFormatR32Uint, 4, ~0ull, o->uav);
                 bind_one(p, stage, 1, o->slot, t ? t : dummy_tex[1], 0, NULL, 0);
+                if (o->abuf != ~0u) bind_one(p, stage, 0, o->abuf, r && r->buf ? r->buf : zero_buf, r && r->buf ? off : 0, NULL, 0);
             }
             break;
         }
@@ -315,6 +319,7 @@ static void bind_ops(rp12* p, pso12* s, int compute) {
                 } else if (o->kind == 1) {
                     id t = d && d->tex && (d->kind == DK_SRV || d->kind == DK_UAV) ? (__bridge id)d->tex : dummy_for(o->rtype);
                     bind_one(p, stage, 1, o->slot + k, t, 0, NULL, 0);
+                    if (o->abuf != ~0u) bind_one(p, stage, 0, o->abuf + k, d && d->buf ? (__bridge id)d->buf : zero_buf, d && d->buf ? d->off : 0, NULL, 0);
                 } else {
                     id sm = d && d->kind == DK_SAMP && d->samp ? (__bridge id)d->samp : dummy_samp;
                     bind_one(p, stage, 2, o->slot + k, sm, 0, NULL, 0);
@@ -479,6 +484,7 @@ static NSString* const util_src = @"#include <metal_stdlib>\n"
     "kernel void y0_icopy(device const uint* src [[buffer(0)]], device const uint* cnt [[buffer(1)]], device uint* dst [[buffer(2)]], constant uint4& prm [[buffer(3)]], uint i [[thread_position_in_grid]]) {\n"
     "  if (i >= prm.z) return; uint n = cnt ? min(cnt[0], prm.z) : prm.z;\n"
     "  for (uint k = 0; k < prm.y; k++) dst[i * prm.y + k] = i < n ? src[i * prm.x + k] : 0; }\n"
+    "kernel void y0_qbin(device const ulong* s [[buffer(0)]], device ulong* d [[buffer(1)]], uint i [[thread_position_in_grid]]) { d[i] = s[i] != 0 ? 1 : 0; }\n"
     "kernel void y0_clear_f2(texture2d<float, access::write> t [[texture(0)]], constant float4& v [[buffer(0)]], constant uint4& r [[buffer(1)]], uint2 g [[thread_position_in_grid]]) { uint2 q = g + r.xy; if (q.x < r.z && q.y < r.w) t.write(v, q); }\n"
     "kernel void y0_clear_u2(texture2d<uint, access::write> t [[texture(0)]], constant uint4& v [[buffer(0)]], constant uint4& r [[buffer(1)]], uint2 g [[thread_position_in_grid]]) { uint2 q = g + r.xy; if (q.x < r.z && q.y < r.w) t.write(v, q); }\n"
     "kernel void y0_clear_fa(texture2d_array<float, access::write> t [[texture(0)]], constant float4& v [[buffer(0)]], constant uint4& r [[buffer(1)]], uint3 g [[thread_position_in_grid]]) { uint2 q = g.xy + r.xy; if (q.x < r.z && q.y < r.w && g.z < t.get_array_size()) t.write(v, q, g.z); }\n"
@@ -626,14 +632,16 @@ typedef struct q12 {
     pthread_mutex_t lk;
 } q12;
 typedef struct f12 { id<MTLSharedEvent> ev; } f12;
-typedef struct qh12 { uint32_t type, count; uint64_t* vals; } qh12;
+static uint64_t fence_value(f12* f) { return f->ev.signaledValue; }
+
+typedef struct qh12 { uint32_t type, count; uint64_t* vals; id<MTLBuffer> vis; } qh12;
 typedef struct sig12 { uint32_t stride, nargs; D3D12_INDIRECT_ARGUMENT_DESC args[16]; } sig12;
 typedef struct heap12 { D3D12_HEAP_DESC d; } heap12;
 typedef struct dh12 { D3D12_DESCRIPTOR_HEAP_DESC d; desc12* mem; } dh12;
 typedef struct blob12 { void* p; size_t n; } blob12;
 typedef struct rsd12 { struct vkd3d_shader_versioned_root_signature_desc d; } rsd12;
 
-static const com_class cls_res, cls_queue, cls_alloc, cls_list, cls_fence, cls_dheap, cls_rsig, cls_pso, cls_qheap, cls_csig, cls_heap, cls_blob, cls_rsd, cls_swap;
+static const com_class cls_res, cls_queue, cls_alloc, cls_list, cls_fence, cls_dheap, cls_rsig, cls_pso, cls_qheap, cls_csig, cls_heap, cls_blob, cls_rsd, cls_rsd0, cls_swap;
 
 static void replay(cl12* l, rp12* p) {
     for (op12 op in l->ops) op(p);
@@ -650,6 +658,7 @@ static void rp_init(rp12* p) {
     for (int i = 0; i < 4; i++) p->bf[i] = 1;
     memset(p->vb, 0, sizeof p->vb);
     memset(&p->ib, 0, sizeof p->ib);
+    p->vis = nil;
 }
 
 #define REC(l, ...) [(l)->ops addObject:[(op12)^(rp12* p) __VA_ARGS__ copy]]
@@ -917,7 +926,21 @@ static void clear_uav_rec(y0_ctx* c, int is_float) {
 M(cl_ClearUnorderedAccessViewUint) { clear_uav_rec(c, 0); }
 M(cl_ClearUnorderedAccessViewFloat) { clear_uav_rec(c, 1); }
 M(cl_DiscardResource) {}
-M(cl_BeginQuery) {}
+M(cl_BeginQuery) {
+    com_obj* o = O(c->rdx);
+    if (!o) return;
+    qh12* q = o->host;
+    uint32_t idx = (uint32_t)c->r9;
+    if (!q->vis) return;
+    REC(LST(c), {
+        if (idx >= q->count) return;
+        if (p->re && p->re_vis != q->vis) end_enc(p);
+        p->vis = q->vis;
+        [blit_enc(p) fillBuffer:q->vis range:NSMakeRange(idx * 8, 8) value:0];
+        id<MTLRenderCommandEncoder> e = render_enc(p);
+        [e setVisibilityResultMode:MTLVisibilityResultModeCounting offset:idx * 8];
+    });
+}
 static uint64_t now_ns(void) {
     static mach_timebase_info_data_t tb;
     if (!tb.denom) mach_timebase_info(&tb);
@@ -930,7 +953,8 @@ M(cl_EndQuery) {
     uint32_t idx = (uint32_t)c->r9;
     REC(LST(c), {
         if (idx >= q->count) return;
-        q->vals[idx] = q->type == 1 ? now_ns() : q->type == 2 ? 1 : 1000;
+        if (q->vis) { if (p->re && p->re_vis == q->vis) [p->re setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:idx * 8]; return; }
+        q->vals[idx] = q->type == 1 ? now_ns() : 0;
     });
 }
 M(cl_ResolveQueryData) {
@@ -940,8 +964,22 @@ M(cl_ResolveQueryData) {
     uint64_t off = ARG(c, 6);
     if (!o || !dst) return;
     qh12* q = o->host;
+    int binary = (uint32_t)c->r8 == D3D12_QUERY_TYPE_BINARY_OCCLUSION;
     REC(LST(c), {
         if (start >= q->count || !dst->buf) return;
+        if (q->vis) {
+            uint32_t k = n < q->count - start ? n : q->count - start;
+            if (!binary) { [blit_enc(p) copyFromBuffer:q->vis sourceOffset:start * 8 toBuffer:dst->buf destinationOffset:off size:k * 8]; return; }
+            id<MTLComputePipelineState> kq = util_kernel(@"y0_qbin");
+            if (!kq) return;
+            id<MTLComputeCommandEncoder> e = comp_enc(p);
+            p->ce_pso = NULL;
+            [e setComputePipelineState:kq];
+            [e setBuffer:q->vis offset:start * 8 atIndex:0];
+            [e setBuffer:dst->buf offset:off atIndex:1];
+            [e dispatchThreads:MTLSizeMake(k, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            return;
+        }
         uint32_t k = n < q->count - start ? n : q->count - start;
         uint32_t stride = q->type == 3 ? 88 : q->type == 4 || q->type == 5 ? 16 : 8;
         size_t bytes = (size_t)k * stride;
@@ -1142,7 +1180,7 @@ M(q_Wait) {
     com_obj* f = O(c->rdx);
     if (!f) { RET(c, E_INVALIDARG_); return; }
     f12* fe = f->host;
-    if (fe->ev.signaledValue >= c->r8) { RET(c, HR_OK); return; }
+    if (fence_value(fe) >= c->r8) { RET(c, HR_OK); return; }
     pthread_mutex_lock(&q->lk);
     id<MTLCommandBuffer> cb = [q->q commandBuffer];
     [cb encodeWaitForEvent:fe->ev value:c->r8];
@@ -1171,13 +1209,13 @@ static void destroy_queue(void* h) { q12* q = h; q->q = nil; free(q); }
 static const com_class cls_queue = { "CommandQueue", "ID3D12CommandQueue", queue_methods, destroy_queue };
 int y0_d3d12_is_queue(uint64_t obj) { return obj && ((com_obj*)obj)->cls == &cls_queue; }
 
-M(f_GetCompletedValue) { f12* f = com_this(c)->host; RET(c, f->ev.signaledValue); }
+M(f_GetCompletedValue) { RET(c, fence_value(com_this(c)->host)); }
 M(f_Signal) { f12* f = com_this(c)->host; f->ev.signaledValue = c->rdx; RET(c, HR_OK); }
 static MTLSharedEventListener* listener;
 M(f_SetEventOnCompletion) {
     f12* f = com_this(c)->host;
     uint64_t v = c->rdx, h = c->r8;
-    if (f->ev.signaledValue >= v) { win_set_event(h); RET(c, HR_OK); return; }
+    if (fence_value(f) >= v) { win_set_event(h); RET(c, HR_OK); return; }
     if (h) {
         [f->ev notifyListener:listener atValue:v block:^(id<MTLSharedEvent> e, uint64_t x) { win_set_event(h); }];
         RET(c, HR_OK);
@@ -1360,7 +1398,7 @@ static void destroy_pso(void* p) {
 static const com_class cls_pso = { "PipelineState", "ID3D12PipelineState", pso_methods, destroy_pso };
 
 static const com_method simple_methods[] = { { "GetDevice", child_GetDevice }, { "SetName", obj_SetName }, { NULL, NULL } };
-static void destroy_qheap(void* p) { qh12* q = p; free(q->vals); free(q); }
+static void destroy_qheap(void* p) { qh12* q = p; q->vis = nil; free(q->vals); free(q); }
 static const com_class cls_qheap = { "QueryHeap", "ID3D12QueryHeap", simple_methods, destroy_qheap };
 static void destroy_free(void* p) { free(p); }
 static const com_class cls_csig = { "CommandSignature", "ID3D12CommandSignature", simple_methods, destroy_free };
@@ -1493,6 +1531,7 @@ static void build_ops(pso12* s, const rsig12* rs, const y0_shader12* sh, int sta
         o.count = b->count;
         o.rtype = b->rtype;
         o.uav = b->type == VKD3D_SHADER_DESCRIPTOR_TYPE_UAV;
+        o.abuf = b->abuf;
         o.src = 255;
         for (int k = 0; rs && k < rs->n && o.src == 255; k++) {
             const param12* p = &rs->p[k];
@@ -1541,6 +1580,7 @@ static const y0_shader12* translate(const void* code, size_t len) {
     shc* s = calloc(1, sizeof *s);
     s->ok = y0_translate_shader12(code, len, &s->info) == 0;
     if (!s->ok) fprintf(stderr, "[y0 d3d12] shader translation failed (%zu bytes)\n", len);
+    else if (getenv("Y0_D3D12_MSL")) fprintf(stderr, "[y0 d3d12] shader %016llx:\n%s\n", key.unsignedLongLongValue, s->info.msl);
     pthread_mutex_lock(&cache_lk);
     sh_cache[key] = [NSValue valueWithPointer:s];
     pthread_mutex_unlock(&cache_lk);
@@ -2046,6 +2086,8 @@ M(dev_CreateUnorderedAccessView) {
         else if (d->Buffer.Flags & D3D12_BUFFER_UAV_FLAG_RAW) { pf = MTLPixelFormatR32Uint; bpp = 4; off = d->Buffer.FirstElement * 4; n = d->Buffer.NumElements; }
         else { pf = y0_mtl_format(d->Format, 0); bpp = y0_pixel_bytes(d->Format); off = d->Buffer.FirstElement * bpp; n = d->Buffer.NumElements; }
         out->tex = (__bridge void*)buffer_tex(r, off, pf, bpp, n, 1);
+        out->buf = (__bridge void*)r->buf;
+        out->off = off;
         return;
     }
     MTLTextureType type = r->tex.textureType;
@@ -2314,6 +2356,7 @@ M(dev_CreateQueryHeap) {
     if (d->Type == D3D12_QUERY_HEAP_TYPE_OCCLUSION) q->type = 0;
     q->count = d->Count;
     q->vals = calloc(d->Count ? d->Count : 1, 8);
+    if (d->Type == D3D12_QUERY_HEAP_TYPE_OCCLUSION) q->vis = [dev newBufferWithLength:(d->Count ? d->Count : 1) * 8 options:MTLResourceStorageModePrivate];
     com_out(c->r9, com_new(&cls_qheap, q));
     RET(c, HR_OK);
 }
@@ -2346,7 +2389,7 @@ M(dev_SetEventOnMultipleFenceCompletion) {
     uint64_t h = ARG(c, 5);
     for (uint32_t i = 0; i < n; i++) {
         f12* f = fs[i]->host;
-        int done = f->ev.signaledValue >= vals[i];
+        int done = fence_value(f) >= vals[i];
         if (any && done) { win_set_event(h); RET(c, HR_OK); return; }
     }
     __block _Atomic int left = (int)n;
@@ -2738,7 +2781,8 @@ static const com_method rsd_methods[] = {
     { "GetRootSignatureDesc", rsd_GetRootSignatureDesc }, { "GetRootSignatureDescAtVersion", rsd_GetRootSignatureDescAtVersion },
     { "GetUnconvertedRootSignatureDesc", rsd_GetUnconvertedRootSignatureDesc }, { NULL, NULL } };
 static void destroy_rsd(void* p) { rsd12* r = p; vkd3d_shader_free_root_signature(&r->d); free(r); }
-static const com_class cls_rsd = { "RootSignatureDeserializer", "ID3D12VersionedRootSignatureDeserializer", rsd_methods, destroy_rsd };
+static const com_class cls_rsd = { "VersionedRootSignatureDeserializer", "ID3D12VersionedRootSignatureDeserializer", rsd_methods, destroy_rsd };
+static const com_class cls_rsd0 = { "RootSignatureDeserializer", "ID3D12RootSignatureDeserializer", rsd_methods, destroy_rsd };
 
 static void init12(void) {
     if (dev) return;
@@ -2823,7 +2867,7 @@ static void rsd_create(y0_ctx* c, uint64_t out, int to_v10) {
         vkd3d_shader_free_root_signature(&r->d);
         r->d = v0;
     }
-    com_out(out, com_new(&cls_rsd, r));
+    com_out(out, com_new(to_v10 ? &cls_rsd0 : &cls_rsd, r));
     RET(c, HR_OK);
 }
 static void h_D3D12CreateRootSignatureDeserializer(y0_ctx* c) { rsd_create(c, c->r9, 1); }
