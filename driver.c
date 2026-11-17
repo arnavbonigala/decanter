@@ -59,7 +59,7 @@ static void *map_fixed(uint64_t va, size_t sz, int prot) {
 }
 
 #define STATE_WORDS 18
-#define STATE_BYTES (STATE_WORDS * 8 + 16 * 16)
+#define STATE_BYTES (STATE_WORDS * 8 + 16 * 16 + 8 * 8)
 
 static void load_state(y0_ctx *c, const uint8_t *s) {
     uint64_t *g = (uint64_t *)s;
@@ -69,6 +69,7 @@ static void load_state(y0_ctx *c, const uint8_t *s) {
     c->r12 = g[12]; c->r13 = g[13]; c->r14 = g[14]; c->r15 = g[15];
     c->rflags = g[16];
     memcpy(c->xmm, s + STATE_WORDS * 8, 16 * 16);
+    memcpy(c->mm, s + STATE_WORDS * 8 + 16 * 16, 8 * 8);
 }
 static void save_state(const y0_ctx *c, uint8_t *s) {
     uint64_t *g = (uint64_t *)s;
@@ -78,6 +79,7 @@ static void save_state(const y0_ctx *c, uint8_t *s) {
     g[12] = c->r12; g[13] = c->r13; g[14] = c->r14; g[15] = c->r15;
     g[16] = c->rflags; g[17] = c->fundef;
     memcpy(s + STATE_WORDS * 8, c->xmm, 16 * 16);
+    memcpy(s + STATE_WORDS * 8 + 16 * 16, c->mm, 8 * 8);
 }
 
 static void *orphan_watch(void *arg) {

@@ -27,7 +27,9 @@ GS_SZ = 0x10000
 SENTINEL = 0xdeadbeef00000000
 FLMASK = Y0 = 0x8d5
 SCRATCH_CMP = 0x4000
-STATE_BYTES = 18 * 8 + 16 * 16
+STATE_BYTES = 18 * 8 + 16 * 16 + 8 * 8
+MM_OFF = 18 * 8 + 16 * 16
+REFRUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "refrun.c")
 
 GPR_UC = [UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_RBX,
           UC_X86_REG_RSP, UC_X86_REG_RBP, UC_X86_REG_RSI, UC_X86_REG_RDI,
@@ -107,13 +109,14 @@ def make_input(rng):
             xmm += struct.pack("<QQ", _f64(rng), _f64(rng))
         else:
             xmm += struct.pack("<4I", *[_f32(rng) for _ in range(4)])
+    mm = struct.pack("<8Q", *[_slot(rng) if rng.random() < 0.5 else rng.getrandbits(64) for _ in range(8)])
     pool = _POOL.get(id(rng))
     if pool is None or pool[1] >= 64:
         pool = [[_slot(rng) for _ in range(8192)], 0]
         _POOL[id(rng)] = pool
     pool[1] += 1
     sc = struct.pack(f"<{SCRATCH_CMP // 8}Q", *rng.choices(pool[0], k=SCRATCH_CMP // 8))
-    return state + xmm, bytes(sc), g, flags, xmm
+    return state + xmm + mm, bytes(sc), g, flags, xmm
 
 
 HASH_LO = 0xfef000
@@ -192,6 +195,7 @@ def run_unicorn_uc(uc, rva, state, scratch):
     for r in XMM_UC:
         v = uc.reg_read(r)
         ox.append(struct.pack("<QQ", v & ((1 << 64) - 1), v >> 64))
+    ox += [state[MM_OFF + 8 * i:MM_OFF + 8 * i + 8] for i in range(8)]
     osc = uc.mem_read(SCRATCH_VA, SCRATCH_CMP)
     return (og, of, ox, bytes(osc)), None
 
@@ -204,7 +208,7 @@ def parse_out(rec):
     g = list(struct.unpack_from("<16Q", s, 0))
     fundef = struct.unpack_from("<Q", s, 136)[0]
     flags = struct.unpack_from("<Q", s, 128)[0] & FLMASK & ~fundef
-    xmm = [s[144 + 16 * i:144 + 16 * i + 16] for i in range(16)]
+    xmm = [s[144 + 16 * i:144 + 16 * i + 16] for i in range(16)] + [s[MM_OFF + 8 * i:MM_OFF + 8 * i + 8] for i in range(8)]
     scratch = s[STATE_BYTES:STATE_BYTES + SCRATCH_CMP]
     gh = s[STATE_BYTES + SCRATCH_CMP:STATE_BYTES + SCRATCH_CMP + 8]
     return 0, (g, flags, xmm, bytes(scratch), fundef, bytes(gh))
@@ -250,9 +254,9 @@ def compare(uc_res, lf_res):
                 hard.append(d)
     if uf != lf:
         hard.append(f"flags uc={uf:#x} lf={lf:#x}")
-    for i in range(16):
+    for i in range(len(ux)):
         if ux[i] != lx[i]:
-            d = f"xmm{i} uc={ux[i].hex()} lf={lx[i].hex()}"
+            d = f"{'xmm' if i < 16 else 'mm'}{i if i < 16 else i - 16} uc={ux[i].hex()} lf={lx[i].hex()}"
             lanes_ok = all(ux[i][k:k+4] == lx[i][k:k+4] or _both_nan_bytes(ux[i][k:k+4], lx[i][k:k+4]) for k in (0, 4, 8, 12))
             (nan if lanes_ok else hard).append(d)
     if usc != lsc:
@@ -293,8 +297,17 @@ def build_driver(img_mem, srcs, rvas, tag="gen_test"):
     return drv, img_bin
 
 
+def build_refrun():
+    exe = os.path.join(OUT, "refrun")
+    r = subprocess.run(["clang", "-arch", "x86_64", "-O1", "-w", REFRUN, "-o", exe], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError("refrun compile failed:\n" + r.stderr[:4000])
+    return exe
+
+
 def run_campaign(img_mem, entries, iters, rng, input_fn=None, tag="gen_test", extra=None):
     input_fn = input_fn or make_input
+    refrun = None
     table = {e["rva"]: e["src"] for e in entries}
     for r, src in (extra or {}).items():
         table.setdefault(r, src)
@@ -316,13 +329,23 @@ def run_campaign(img_mem, entries, iters, rng, input_fn=None, tag="gen_test", ex
         subprocess.run([drv, img_bin, inpath, outpath], capture_output=True)
         rec_sz = 1 + STATE_BYTES + SCRATCH_CMP + 8
         data = open(outpath, "rb").read()
+        native = e.get("ref") == "native"
+        if native:
+            refrun = refrun or build_refrun()
+            refpath = os.path.join(OUT, f"{tag}_ref.bin")
+            subprocess.run([refrun, img_bin, inpath, refpath], capture_output=True)
+            rdata = open(refpath, "rb").read()
         c = collections.Counter()
         exdiff = None
         uc_cache = []
         for it in range(iters):
             status, lf_res = parse_out(data[4 + it * rec_sz:4 + (it + 1) * rec_sz])
-            uc_res, ucerr = runner.run(rva, *states[it])
-            if it < 20:
+            if native:
+                rs, rr = parse_out(rdata[4 + it * rec_sz:4 + (it + 1) * rec_sz])
+                uc_res, ucerr = ((rr[0], rr[1], rr[2], rr[3], rr[5]), None) if rs == 0 else (None, f"native status {rs}")
+            else:
+                uc_res, ucerr = runner.run(rva, *states[it])
+            if it < 20 and not native:
                 uc_cache.append(uc_res)
             if status != 0 and uc_res is None:
                 c["both_faulted"] += 1

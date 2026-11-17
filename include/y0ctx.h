@@ -39,6 +39,7 @@ typedef struct y0_ctx {
     y0_xmm xmm[16];
     uint8_t x87[512];
     void *host;
+    uint64_t mm[8];
 } y0_ctx;
 
 void y0_dispatch(y0_ctx *c, uint64_t target_va);

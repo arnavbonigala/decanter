@@ -205,6 +205,11 @@ def snippets(target_va):
     return s
 
 
+def native_snippets():
+    s = ["paddw xmm0, xmm1", "addps xmm3, xmmword ptr [rcx+32]", "ucomiss xmm0, xmm1", "pmaddwd xmm0, xmm1"]
+    return s
+
+
 def assemble(text):
     with tempfile.TemporaryDirectory() as d:
         src = os.path.join(d, "t.s")
@@ -237,20 +242,22 @@ def main(iters=400, seed=5):
     target_rva = base_rva
     target_code = assemble("lea rax, [rax+rsi*2+1]\nxor r11d, r11d")
     texts = [] if os.environ.get("Y0_ISA_SYNTH_ONLY") else snippets(img.base + target_rva)
-    blobs = [("<target>", target_code)]
+    native = [] if os.environ.get("Y0_ISA_SYNTH_ONLY") else native_snippets()
+    blobs = [("<target>", target_code, False)]
     bad_asm = []
     only = os.environ.get("Y0_ISA_ONLY")
     if only:
         keys = only.split("|")
         texts = [t for t in texts if any(k in t for k in keys)]
-    for t in texts:
+        native = [t for t in native if any(k in t for k in keys)]
+    for t, nat in [(t, False) for t in texts] + [(t, True) for t in native]:
         b = assemble(t)
         if b is None or len(b) > SLOT:
             bad_asm.append(t)
         else:
-            blobs.append((t, b))
+            blobs.append((t, b, nat))
     mem = bytearray(img.mem) + bytearray(base_rva - len(img.mem) + SLOT * len(blobs))
-    for k, (t, b) in enumerate(blobs):
+    for k, (t, b, _n) in enumerate(blobs):
         o = base_rva + k * SLOT
         mem[o:o + len(b)] = b
     img.mem = mem
@@ -258,7 +265,7 @@ def main(iters=400, seed=5):
     known = {base_rva + k * SLOT for k in range(len(blobs))}
     entries = []
     unsupported = []
-    for k, (t, b) in enumerate(blobs):
+    for k, (t, b, nat) in enumerate(blobs):
         rva = base_rva + k * SLOT
         try:
             src, uns, n = fl.lift_function({"start": rva, "end": rva + len(b), "chunks": [], "unwind": {"flags": 0}},
@@ -271,7 +278,7 @@ def main(iters=400, seed=5):
             if k == 0:
                 raise RuntimeError("target snippet must lift")
             continue
-        entries.append({"rva": rva, "src": src, "insns": n, "name": t.replace("\n", "; ")})
+        entries.append({"rva": rva, "src": src, "insns": n, "name": ("[native] " if nat else "") + t.replace("\n", "; "), "ref": "native" if nat else None})
     synth = [("inc eax\nadd eax, esi\nret\n", "lea rcx, [rcx+8]\nxor eax, edi\njmp {back}"),
              ("cmp eax, 5\njb {fwd}\nsub eax, 7\nret\nnop\n", "imul eax, esi\nor eax, 8\njmp {back}"),
              ("mov dword ptr [rcx+4], eax\nret\n", "add eax, 3\ntest esi, esi\njne {back}\nadd eax, 9\njmp {back}")]
@@ -302,7 +309,7 @@ def main(iters=400, seed=5):
     fails = [p for p in per if p.get("hard_fail") and p not in refbug]
     nan_only = [p for p in per if p.get("nan_payload_only") and not p.get("hard_fail")]
     weak = [p for p in per if p.get("bit_exact", 0) < iters // 4 and not p.get("hard_fail")]
-    rep = {"snippets_total": len(texts), "assemble_failed": len(bad_asm), "lifter_unsupported": len(unsupported),
+    rep = {"snippets_total": len(texts) + len(native), "assemble_failed": len(bad_asm), "lifter_unsupported": len(unsupported),
            "tested": len(entries), "iters_per_snippet": iters, **tot,
            "ref_fault_reasons": dict(reasons.most_common(6)),
            "snippets_hard_fail": len(fails), "snippets_known_reference_bug": len(refbug), "snippets_nan_only": len(nan_only),
