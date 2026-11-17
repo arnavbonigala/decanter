@@ -15,7 +15,7 @@ for t in $tests; do
         rm -rf "$out"
         Y0_DLLS="$dllpaths" Y0_EXE="$PWD/build/$t.exe" Y0_OUT="$out" nice "$py" "$root/emit.py" > "mac/$t.lift.txt" 2>&1 || { echo "$t: lift failed"; tail -3 "mac/$t.lift.txt"; fail=1; continue; }
         "$py" "$root/tools/fix_labels.py" "$out"/lifted/shard_*.c
-        (cd "$root/host" && nice make -s -j4 game GAME_OUT="$out" > "$OLDPWD/mac/$t.make.txt" 2>&1) || { echo "$t: build failed"; grep error "mac/$t.make.txt" | head; fail=1; continue; }
+        (cd "$root/host" && nice make -s -j3 game GAME_OUT="$out" > "$OLDPWD/mac/$t.make.txt" 2>&1) || { echo "$t: build failed"; grep error "mac/$t.make.txt" | head; fail=1; continue; }
     fi
     run="$PWD/build/run_$t"
     rm -rf "$run" && mkdir -p "$run" && cp "build/$t.exe" "$run/"
