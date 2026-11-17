@@ -22,3 +22,8 @@ cs_root66:cs_6_6
 cs_hatom:cs_6_6
 gs_quad:gs_6_0
 gs_dup:gs_6_0
+vs_tess:vs_6_0
+hs_tri:hs_6_0
+ds_tri:ds_6_0
+hs_quad:hs_6_0
+ds_quad:ds_6_0

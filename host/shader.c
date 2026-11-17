@@ -275,10 +275,11 @@ int y0_translate_shader12_ex(const void* code, size_t len, y0_shader12* out, int
     free(b);
     if (rc < 0) { fprintf(stderr, "[y0 d3d12] compile failed: %s\n", log ? log : ""); vkd3d_shader_free_messages(log); return -2; }
     vkd3d_shader_free_messages(log);
-    if (mode == 2 || mode == 3) {
+    if (mode == 5) y0_spvx_inputs(spv.code, spv.size / 4, &out->xi);
+    if (mode >= 2 && mode <= 4) {
         y0_spvx_info xi;
         size_t on = 0;
-        uint32_t* x = mode == 2 ? y0_spvx_vs_capture(spv.code, spv.size / 4, &on, &xi) : y0_spvx_gs_compute(spv.code, spv.size / 4, &on, &xi);
+        uint32_t* x = mode == 2 ? y0_spvx_vs_capture(spv.code, spv.size / 4, &on, &xi) : mode == 3 ? y0_spvx_gs_compute(spv.code, spv.size / 4, &on, &xi) : y0_spvx_hs_compute(spv.code, spv.size / 4, &on, &xi);
         vkd3d_shader_free_shader_code(&spv);
         if (!x) return -4;
         spv.code = x;
@@ -332,9 +333,9 @@ int y0_translate_shader12_ex(const void* code, size_t len, y0_shader12* out, int
         if (out->b[i].abuf != ~0u) rb.msl_buffer = out->b[i].abuf;
         spvc_compiler_msl_add_resource_binding_2(comp, &rb);
     }
-    if (mode == 2 || mode == 3) {
-        const uint32_t (*xb)[2] = mode == 2 ? xbind12_vs : xbind_gs;
-        int nx = mode == 2 ? 2 : 5;
+    if (mode >= 2 && mode <= 4) {
+        const uint32_t (*xb)[2] = mode == 2 ? xbind12_vs : mode == 3 ? xbind_gs : xbind_hs;
+        int nx = mode == 2 ? 2 : mode == 3 ? 5 : 6;
         for (int k = 0; k < nx; k++) {
             spvc_msl_resource_binding_2 rb;
             spvc_msl_resource_binding_init_2(&rb);
@@ -350,7 +351,7 @@ int y0_translate_shader12_ex(const void* code, size_t len, y0_shader12* out, int
     rc = 0;
 done:
     spvc_context_destroy(ctx);
-    if (mode == 2 || mode == 3) free((void*)spv.code);
+    if (mode >= 2 && mode <= 4) free((void*)spv.code);
     else vkd3d_shader_free_shader_code(&spv);
     return rc;
 }

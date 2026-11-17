@@ -1574,6 +1574,45 @@ static void t_gs(void) {
     ID3D12RootSignature_Release(rs);
 }
 
+static void t_tess(void) {
+    D3D12_ROOT_SIGNATURE_DESC rd = { 0, NULL, 0, NULL, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT };
+    ID3D12RootSignature* rs = root(&rd);
+    D3D12_INPUT_ELEMENT_DESC il[2] = { { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+                                       { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 8, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 } };
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d = gdesc(rs, vs_tess_cso, vs_tess_cso_len, ps_tri_cso, ps_tri_cso_len);
+    d.InputLayout.pInputElementDescs = il;
+    d.InputLayout.NumElements = 2;
+    d.HS.pShaderBytecode = hs_tri_cso;
+    d.HS.BytecodeLength = hs_tri_cso_len;
+    d.DS.pShaderBytecode = ds_tri_cso;
+    d.DS.BytecodeLength = ds_tri_cso_len;
+    d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
+    d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    ID3D12PipelineState* pt = gpso(&d);
+    d.HS.pShaderBytecode = hs_quad_cso;
+    d.HS.BytecodeLength = hs_quad_cso_len;
+    d.DS.pShaderBytecode = ds_quad_cso;
+    d.DS.BytecodeLength = ds_quad_cso_len;
+    ID3D12PipelineState* pq = gpso(&d);
+    float v[42] = { -0.9f, 0.9f, 1, 1, 1, 1, 0.2f, 0.9f, 1, 1, 1, 1, -0.9f, -0.2f, 1, 1, 1, 1,
+                    0.1f, -0.1f, 0, 0, 0.5f, 1, 0.9f, -0.1f, 0, 0, 0.5f, 1, 0.9f, -0.9f, 0, 0, 0.5f, 1, 0.1f, -0.9f, 0, 0, 0.5f, 1 };
+    ID3D12Resource* vb = upload(v, sizeof v);
+    D3D12_VERTEX_BUFFER_VIEW vbv = { ID3D12Resource_GetGPUVirtualAddress(vb), sizeof v, 24 };
+    clear_black();
+    begin_draw(rs, pt, NULL);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+    ID3D12GraphicsCommandList_IASetVertexBuffers(cl, 0, 1, &vbv);
+    ID3D12GraphicsCommandList_DrawInstanced(cl, 3, 1, 0, 0);
+    ID3D12GraphicsCommandList_SetPipelineState(cl, pq);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_4_CONTROL_POINT_PATCHLIST);
+    ID3D12GraphicsCommandList_DrawInstanced(cl, 4, 1, 3, 0);
+    dump_tex("tess", rt, D3D12_RESOURCE_STATE_RENDER_TARGET, 4);
+    ID3D12Resource_Release(vb);
+    ID3D12PipelineState_Release(pt);
+    ID3D12PipelineState_Release(pq);
+    ID3D12RootSignature_Release(rs);
+}
+
 static LONG WINAPI veh(EXCEPTION_POINTERS* e) {
     char m[128];
     HMODULE mod = NULL;
@@ -1627,6 +1666,7 @@ void start(void) {
     t_bc1();
     t_bindless();
     t_gs();
+    t_tess();
     t_serialize();
     log_line("done");
     ExitProcess(0);

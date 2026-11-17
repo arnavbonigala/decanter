@@ -77,6 +77,23 @@ void gs_dup(triangle VO t[3], inout TriangleStream<VO> s) {
     }
 }
 
+struct HSC { float e[3] : SV_TessFactor; float inner : SV_InsideTessFactor; };
+struct CP { float4 pos : POS; float4 col : COLOR; };
+CP vs_tess(float2 p : POSITION, float4 c : COLOR) { CP o; o.pos = float4(p, 0.5, 1); o.col = c; return o; }
+HSC hsc_tri(InputPatch<CP, 3> p) { HSC o; o.e[0] = 2; o.e[1] = 3; o.e[2] = 4; o.inner = 3; return o; }
+[domain("tri")] [partitioning("integer")] [outputtopology("triangle_cw")] [outputcontrolpoints(3)] [patchconstantfunc("hsc_tri")]
+CP hs_tri(InputPatch<CP, 3> p, uint id : SV_OutputControlPointID) { CP o = p[id]; o.col = p[id].col * 0.5 + 0.25; return o; }
+[domain("tri")] VO ds_tri(HSC c, float3 b : SV_DomainLocation, const OutputPatch<CP, 3> p) {
+    VO o; o.pos = p[0].pos * b.x + p[1].pos * b.y + p[2].pos * b.z; o.col = float4(b, 1) * p[0].col.x; return o;
+}
+struct HSQ { float e[4] : SV_TessFactor; float inner[2] : SV_InsideTessFactor; };
+HSQ hsc_quad(InputPatch<CP, 4> p) { HSQ o; o.e[0] = 3; o.e[1] = 2; o.e[2] = 3; o.e[3] = 2; o.inner[0] = 3; o.inner[1] = 2; return o; }
+[domain("quad")] [partitioning("integer")] [outputtopology("triangle_cw")] [outputcontrolpoints(4)] [patchconstantfunc("hsc_quad")]
+CP hs_quad(InputPatch<CP, 4> p, uint id : SV_OutputControlPointID) { return p[id]; }
+[domain("quad")] VO ds_quad(HSQ c, float2 uv : SV_DomainLocation, const OutputPatch<CP, 4> p) {
+    VO o; o.pos = lerp(lerp(p[0].pos, p[1].pos, uv.x), lerp(p[3].pos, p[2].pos, uv.x), uv.y); o.col = float4(uv, p[0].col.z, 1); return o;
+}
+
 #if __SHADER_TARGET_MAJOR > 6 || __SHADER_TARGET_MINOR >= 6
 cbuffer HK : register(b0) { uint hk_tex; uint hk_samp; uint hk_buf; uint hk_out; uint hk_cb; };
 [numthreads(16, 1, 1)]
