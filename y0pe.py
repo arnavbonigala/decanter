@@ -73,6 +73,7 @@ class Image:
             info["chain"] = struct.unpack_from("<III", self.mem, tail)
         elif flags & 3:
             info["handler"] = self.u32(tail)
+            info["hdata"] = tail + 4
         return info
 
     def functions(self):

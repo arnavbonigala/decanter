@@ -311,6 +311,7 @@ Y0I y0_xmm y0_pmaddwd(y0_xmm a, y0_xmm b) {
     int32x4_t lo = vmull_s16(vget_low_s16(x), vget_low_s16(y)), hi = vmull_high_s16(x, y);
     return y0_xd(vreinterpretq_u32_s32(vpaddq_s32(lo, hi)));
 }
+Y0I y0_xmm y0_psadbw(y0_xmm a, y0_xmm b) { return y0_xq(vpaddlq_u32(vpaddlq_u16(vpaddlq_u8(vabdq_u8(y0_v8(a), y0_v8(b)))))); }
 Y0I y0_xmm y0_packsswb(y0_xmm a, y0_xmm b) { return y0_x8(vreinterpretq_u8_s8(vcombine_s8(vqmovn_s16(vreinterpretq_s16_u16(y0_v16(a))), vqmovn_s16(vreinterpretq_s16_u16(y0_v16(b)))))); }
 Y0I y0_xmm y0_packuswb(y0_xmm a, y0_xmm b) { return y0_x8(vcombine_u8(vqmovun_s16(vreinterpretq_s16_u16(y0_v16(a))), vqmovun_s16(vreinterpretq_s16_u16(y0_v16(b))))); }
 Y0I y0_xmm y0_packssdw(y0_xmm a, y0_xmm b) { return y0_x16(vreinterpretq_u16_s16(vcombine_s16(vqmovn_s32(vreinterpretq_s32_u32(y0_vd(a))), vqmovn_s32(vreinterpretq_s32_u32(y0_vd(b)))))); }

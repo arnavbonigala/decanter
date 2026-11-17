@@ -8,6 +8,13 @@ void y0_trap(y0_ctx* c, uint64_t va, const char* why) {
     y0_fatal("trap at 0x%llx (rva 0x%llx): %s", (unsigned long long)va, (unsigned long long)(va - y0_main.image_base), why);
 }
 
+int y0_eh_active(y0_ctx* c);
+void y0_raise_at(y0_ctx* c, uint32_t code, uint64_t addr, int from_thunk);
+void y0_fault(y0_ctx* c, uint64_t va, uint32_t code) {
+    if (y0_eh_active(c)) y0_raise_at(c, code, va, 0);
+    y0_trap(c, va, code == 0xC0000094u ? "#DE divide by zero" : code == 0xC0000095u ? "#DE overflow" : code == 0x80000003u ? "int3" : "exception continued");
+}
+
 void y0_cpuid(y0_ctx* c) {
     uint32_t leaf = (uint32_t)c->rax, sub = (uint32_t)c->rcx, a = 0, b = 0, cc = 0, d = 0;
     switch (leaf) {

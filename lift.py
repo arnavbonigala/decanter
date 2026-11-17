@@ -422,26 +422,28 @@ class Lifter:
             sz = self.opsz(ops[0])
             d = self.rd(ops[0], insn, sz)
             if sz == 1:
-                de = f"{{y0_trap(c,0x{insn.address:x}ULL,\"#DE\");return;}}"
+                dz = f"{{y0_fault(c,0x{insn.address:x}ULL,0xC0000094u);return;}}"
+                de = f"{{y0_fault(c,0x{insn.address:x}ULL,0xC0000095u);return;}}"
                 if m == "div":
-                    emit(f"{{uint32_t _n=(uint32_t)(c->rax&0xffff),_d=(uint32_t)(({d})&0xff);if(!_d){de}uint32_t _q=_n/_d;if(_q>0xff){de}")
+                    emit(f"{{uint32_t _n=(uint32_t)(c->rax&0xffff),_d=(uint32_t)(({d})&0xff);if(!_d){dz}uint32_t _q=_n/_d;if(_q>0xff){de}")
                     emit("c->rax=(c->rax&~0xffffULL)|((uint64_t)(_n%_d)<<8)|_q;")
                 else:
-                    emit(f"{{int32_t _n=(int16_t)(c->rax&0xffff),_d=(int8_t)(({d})&0xff);if(!_d){de}int32_t _q=_n/_d;if(_q<-128||_q>127){de}")
+                    emit(f"{{int32_t _n=(int16_t)(c->rax&0xffff),_d=(int8_t)(({d})&0xff);if(!_d){dz}int32_t _q=_n/_d;if(_q<-128||_q>127){de}")
                     emit("c->rax=(c->rax&~0xffffULL)|((uint64_t)(uint8_t)(_n%_d)<<8)|(uint8_t)_q;")
                 emit("c->fundef=Y0_CF|Y0_OF|Y0_SF|Y0_ZF|Y0_AF|Y0_PF;}")
                 return out
             w = sz * 8
             lo = {2: "(c->rax&0xffff)", 4: "(c->rax&0xffffffff)", 8: "c->rax"}[sz]
             hi = {2: "(c->rdx&0xffff)", 4: "(c->rdx&0xffffffff)", 8: "c->rdx"}[sz]
-            de = f"{{y0_trap(c,0x{insn.address:x}ULL,\"#DE\");return;}}"
+            dz = f"{{y0_fault(c,0x{insn.address:x}ULL,0xC0000094u);return;}}"
+            de = f"{{y0_fault(c,0x{insn.address:x}ULL,0xC0000095u);return;}}"
             uraw = f"((((__uint128_t){hi})<<{w})|(__uint128_t){lo})"
             if m == "div":
-                emit(f"{{__uint128_t _n={uraw};uint64_t _d=({d})&{MASK[sz]};if(!_d){de}")
+                emit(f"{{__uint128_t _n={uraw};uint64_t _d=({d})&{MASK[sz]};if(!_d){dz}")
                 emit(f"__uint128_t _qq=_n/_d;if(_qq>>{w}){de}uint64_t _q=(uint64_t)_qq,_r=(uint64_t)(_n%_d);")
             else:
                 sn = {2: "(__int128)(int32_t)(uint32_t)", 4: "(__int128)(int64_t)(uint64_t)", 8: "(__int128)"}[sz]
-                emit(f"{{__int128 _n={sn}{uraw};__int128 _d=({ST[sz]})({d});if(!_d){de}")
+                emit(f"{{__int128 _n={sn}{uraw};__int128 _d=({ST[sz]})({d});if(!_d){dz}")
                 if sz == 8:
                     emit(f"if(_d==-1&&_n==(__int128)((__uint128_t)1<<127)){de}")
                 emit(f"__int128 _qq=_n/_d;if(_qq!=(__int128)({ST[sz]})_qq){de}uint64_t _q=(uint64_t)_qq,_r=(uint64_t)(_n%_d);")
@@ -506,6 +508,8 @@ class Lifter:
             return [f"c->mxcsr=Y0_LD(uint32_t,{self.addr(ops[0], insn)});y0_set_mxcsr(c);"]
         if m == "cpuid":
             return ["y0_cpuid(c);"]
+        if m == "int3":
+            return [f"y0_fault(c,0x{insn.address:x}ULL,0x80000003u);return;"]
         if m == "rdtsc":
             return ["{uint64_t _t=y0_rdtsc(c);c->rax=(uint32_t)_t;c->rdx=(uint32_t)(_t>>32);}"]
         if m == "xgetbv":
@@ -883,7 +887,7 @@ class Lifter:
                  "pcmpeqb", "pcmpeqw", "pcmpeqd", "pcmpeqq", "pcmpgtb", "pcmpgtw", "pcmpgtd", "pcmpgtq",
                  "punpcklbw", "punpckhbw", "punpcklwd", "punpckhwd", "punpckldq", "punpckhdq",
                  "paddsb", "paddsw", "psubsb", "psubsw", "paddusb", "paddusw", "psubusb", "psubusw",
-                 "pavgb", "pavgw", "pmullw", "pmulhw", "pmulhuw", "pmulld", "pmuludq", "pmaddwd",
+                 "pavgb", "pavgw", "pmullw", "pmulhw", "pmulhuw", "pmulld", "pmuludq", "pmaddwd", "psadbw",
                  "packsswb", "packuswb", "packssdw", "packusdw"):
             di = XMM[ops[0].reg]
             emit(f"c->xmm[{di}]=y0_{m}(c->xmm[{di}],{ld_xmm_or_mem(ops[1])});")

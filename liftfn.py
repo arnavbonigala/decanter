@@ -1,5 +1,6 @@
 import os
 import re
+import struct
 
 import capstone
 from capstone import x86_const as X
@@ -20,7 +21,7 @@ REP_STR = {"movsb": 1, "movsw": 2, "movsd": 4, "movsq": 8, "stosb": 1, "stosw": 
 
 
 GREGS = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "rflags", "fundef")
-SYNC_CALL = re.compile(r"\b(f_[0-9a-f]+|y0_dispatch|Y0_DISPATCH|y0_trap|y0_cpuid)\(c[,)][^;]*;")
+SYNC_CALL = re.compile(r"\b(f_[0-9a-f]+|y0_dispatch|Y0_DISPATCH|y0_trap|y0_fault|y0_cpuid)\(c[,)][^;]*;")
 STACK_ACC = re.compile(r"Y0_(LD|ST)\((\w+),(\(?)c->rsp\b")
 PLAIN_MARK = re.compile(r"Y0_(LD|ST)\((\w+),\(@P@")
 KEEP_CALL = frozenset(("rsp", "rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15"))
@@ -76,7 +77,7 @@ def promote_regs(body, abi=False):
             txt = m.group(0)
             if m.group(2):
                 return "{" + spill + txt[:-len("@@RET@@")] + "return;}"
-            if m.group(1) in ("y0_trap", "y0_cpuid"):
+            if m.group(1) in ("y0_trap", "y0_fault", "y0_cpuid"):
                 return "{" + spill + txt + reload + "}"
             late = [g for g in VOLATILE_RELOAD if g in used and live_after(m.string, m.end(), g)]
             sp = "".join(f"c->{g}=_g_{g};" for g in mod if g in CALL_SPILL or g in late)
@@ -303,7 +304,26 @@ class FnLifter:
                 addrs.add(i.address)
         insns, addrs = self.add_jt(insns, addrs, known_starts, owner=start)
         eh = bool(func.get("unwind", {}).get("flags", 0) & 3)
+        self.seh = eh and self.has_scope_table(func.get("unwind", {}), ranges)
         return self._emit(name, insns, addrs, known_starts, eh=eh, ranges=ranges)
+
+    def has_scope_table(self, info, ranges):
+        hd = info.get("hdata")
+        if hd is None or hd + 4 > len(self.img.mem):
+            return False
+        n = self.img.u32(hd)
+        if not 1 <= n <= 256 or hd + 4 + 16 * n > len(self.img.mem):
+            return False
+        inside = lambda a: any(b <= a < e for b, e in ranges)
+        for i in range(n):
+            b, e, h, t = struct.unpack_from("<IIII", self.img.mem, hd + 4 + 16 * i)
+            if not (inside(b) and b < e and (inside(e - 1) or any(e == x for _, x in ranges))):
+                return False
+            if t and not inside(t):
+                return False
+            if h != 1 and not 0 < h < len(self.img.mem):
+                return False
+        return True
 
     def calls_rtlunwind(self, insns):
         for i in insns:
@@ -317,6 +337,8 @@ class FnLifter:
         body = "\n".join(body_lines[1:-1])
         body = re.sub(r"((?:f_[0-9a-f]+\(c\)|y0_dispatch\([^;]*\)|y0_trap\([^;]*\)));return;", r"y0_eh_leave(&_eh);\1;@RET@", body)
         body = body.replace("return;", "y0_eh_leave(&_eh);return;").replace("@RET@", "return;")
+        if getattr(self, "seh", False):
+            body = re.sub(r"^L_([0-9a-f]+):;", r"L_\1:;*(volatile uint64_t*)&c->rip=0x\1ULL;", body, flags=re.M)
         cases = "".join(f"case 0x{a:x}ULL:goto L_{a:x};" for a in sorted(addrs))
         pro = (f"y0_eh_frame _eh;y0_eh_enter(&_eh,c,0x{lo:x}u,0x{hi:x}u);"
                f"if(setjmp(_eh.jb)){{switch(_eh.resume){{{cases}default:y0_eh_leave(&_eh);y0_trap(c,_eh.resume,\"bad resume\");return;}}}}")
