@@ -1610,6 +1610,12 @@ static void h_PtInRect(y0_ctx* c) {
     int32_t x = (int32_t)c->rdx, y = (int32_t)(c->rdx >> 32);
     RET(c, r && x >= r[0] && x < r[2] && y >= r[1] && y < r[3]);
 }
+static int legacy_frame(void) {
+    const uint8_t* b = (const uint8_t*)y0_main.image_base;
+    if (!b) return 0;
+    const uint8_t* nt = b + *(const uint32_t*)(b + 0x3c);
+    return *(const uint16_t*)(nt + 24 + 48) < 6;
+}
 
 static int32_t metric(int32_t i) {
     NSRect s = main_screen();
@@ -1629,7 +1635,7 @@ static int32_t metric(int32_t i) {
     case 29: case 35: return 39;
     case 30: return 36;
     case 31: return 22;
-    case 32: case 33: return 4;
+    case 32: case 33: return legacy_frame() ? 8 : 4;
     case 36: case 37: case 68: case 69: return 4;
     case 38: case 39: return 75;
     case 43: return 3;
@@ -1648,7 +1654,7 @@ static int32_t metric(int32_t i) {
     case 63: return 3;
     case 71: case 72: return 15;
     case 80: return 1;
-    case 92: return 4;
+    case 92: return legacy_frame() ? 0 : 4;
     default: return 0;
     }
 }
