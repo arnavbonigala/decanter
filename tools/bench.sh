@@ -23,13 +23,13 @@ while read -r cmd arg; do
                 for k in 1b 45 25 45 45; do echo "$k" >> "$keys"; sleep 0.6; done
                 sleep 2
             done ;;
-        shot) screencapture -x -R0,140,2270,1140 "$shots/$arg.png" ;;
+        shot) screencapture -x -R0,140,2270,1140 "$shots/$arg.png" || true ;;
         *) echo "$cmd $arg" >> "$keys"; sleep 0.6 ;;
     esac
 done < "$route"
 start=$(grep -c " fps," "$log" || true)
 sleep "$secs"
 grep " fps," "$log" | tail -n +$((start + 1)) | awk '{f+=$3; g+=$6; n++} END {if (n) printf "avg %.1f fps, gpu %.1f ms/frame over %d samples\n", f/n, g/n, n; else print "no samples"}'
-screencapture -x -R0,140,2270,1140 "$shots/final.png"
+screencapture -x -R0,140,2270,1140 "$shots/final.png" || true
 grep -c "y0 crash\|y0 fatal" "$log" | sed 's/^/crashes: /'
 pkill -9 y0game 2>/dev/null || true
