@@ -38,7 +38,8 @@ int main(void) {
     lg = CreateFileA("m32.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     L("== imports");
     L("add %d", add(2, 40));
-    L("counter %d %d", counter(), counter());
+    int k1 = counter(), k2 = counter();
+    L("counter %d %d", k1, k2);
     L("data export %d", dll_value);
     dll_value = 7;
     L("data write seen %d", add(dll_value, 0));
