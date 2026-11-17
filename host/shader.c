@@ -234,9 +234,11 @@ int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
         o->rtype = (uint8_t)d->resource_type;
         o->dtype = (uint8_t)d->resource_data_type;
         o->slot = d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV ? nbuf : d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER ? nsamp : ntex;
+        o->abuf = ~0u;
         if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV) nbuf += cnt;
         else if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER) nsamp += cnt;
         else ntex += cnt;
+        if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_UAV && o->is_buffer) { o->abuf = nbuf; nbuf += cnt; }
         struct vkd3d_shader_resource_binding* rb = &b[nb++];
         rb->type = d->type;
         rb->register_space = d->register_space;
@@ -286,13 +288,15 @@ int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
     out->stage = model == SpvExecutionModelVertex ? 1 : model == SpvExecutionModelGLCompute ? 2 : 0;
     for (int i = 0; i < 3; i++) out->tg[i] = spvc_compiler_get_execution_mode_argument_by_index(comp, SpvExecutionModeLocalSize, i);
     for (int i = 0; i < out->nb; i++) {
-        spvc_msl_resource_binding rb;
-        spvc_msl_resource_binding_init(&rb);
+        spvc_msl_resource_binding_2 rb;
+        spvc_msl_resource_binding_init_2(&rb);
         rb.stage = model;
         rb.desc_set = 0;
         rb.binding = (unsigned)i;
+        rb.count = out->b[i].count;
         rb.msl_buffer = rb.msl_texture = rb.msl_sampler = out->b[i].slot;
-        spvc_compiler_msl_add_resource_binding(comp, &rb);
+        if (out->b[i].abuf != ~0u) rb.msl_buffer = out->b[i].abuf;
+        spvc_compiler_msl_add_resource_binding_2(comp, &rb);
     }
     if (spvc_compiler_compile(comp, &src) != SPVC_SUCCESS) { fprintf(stderr, "[y0 d3d12] spirv-cross: %s\n", spvc_context_get_last_error_string(ctx)); goto done; }
     out->msl = strdup(src);
