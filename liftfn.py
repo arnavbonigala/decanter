@@ -325,11 +325,13 @@ class FnLifter:
                 return False
         return True
 
+    RESUMABLE = {"RtlUnwindEx", "_setjmp", "setjmp", "_setjmpex", "__intrinsic_setjmp", "__intrinsic_setjmpex"}
+
     def calls_rtlunwind(self, insns):
         for i in insns:
             if i.mnemonic in ("call", "jmp") and i.operands and i.operands[0].type == X.X86_OP_MEM and i.operands[0].mem.base == X.X86_REG_RIP:
                 slot = i.address + i.size + i.operands[0].mem.disp
-                if self.img.imports.get(slot, ("", ""))[1] == "RtlUnwindEx":
+                if self.img.imports.get(slot, ("", ""))[1] in self.RESUMABLE:
                     return True
         return False
 

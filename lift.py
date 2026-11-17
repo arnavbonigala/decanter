@@ -241,8 +241,11 @@ class Lifter:
             emit(self.wr(ops[0], insn, expr, sz))
 
         if m in ("nop", "pause", "endbr64", "endbr32", "prefetchnta", "prefetcht0",
-                 "prefetcht1", "prefetcht2", "prefetchw", "sfence", "lfence", "mfence"):
+                 "prefetcht1", "prefetcht2", "prefetchw", "sfence", "lfence", "mfence",
+                 "fninit", "finit", "fwait", "wait", "fnclex", "fclex", "fldcw"):
             return [";"]
+        if m in ("fnstcw", "fstcw"):
+            return [self.wr(ops[0], insn, "0x27f", 2)]
         if m == "cld":
             return ["c->rflags&=~Y0_DF;"]
         if m == "std":
