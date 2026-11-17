@@ -53,11 +53,11 @@ def reloc_code_targets(img, lo, hi):
 def module_images():
     exe = Image()
     mods = [exe]
-    nxt = (exe.base + exe.size + 0xffffff) & ~0xffffff
+    nxt = (exe.base + exe.size + 0xffff) & ~0xffff
     for path in filter(None, os.environ.get("Y0_DLLS", "").split(os.pathsep)):
         probe = Image(path)
         base = nxt
-        nxt = (base + probe.size + 0xffffff) & ~0xffffff
+        nxt = (base + probe.size + 0xffff) & ~0xffff
         mods.append(Image(path, base=base, name_off=base - exe.base))
     return mods
 

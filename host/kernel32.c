@@ -1006,7 +1006,7 @@ uint64_t y0_module_export(uint64_t module, const char* name) {
     return 0;
 }
 
-static y0_image* tls_imgs[64];
+static y0_image* tls_imgs[1024];
 static int ntls, tls_main;
 static uint64_t* tls_tebs;
 static int ntebs, captebs;
@@ -1014,7 +1014,7 @@ static pthread_mutex_t tlsm = PTHREAD_MUTEX_INITIALIZER;
 static void tls_alloc(uint64_t teb, int i) {
     uint64_t arr;
     memcpy(&arr, (uint8_t*)teb + 0x58, 8);
-    if (!arr) { arr = (uint64_t)calloc(64, 8); memcpy((uint8_t*)teb + 0x58, &arr, 8); }
+    if (!arr) { arr = (uint64_t)calloc(1024, 8); memcpy((uint8_t*)teb + 0x58, &arr, 8); }
     y0_image* img = tls_imgs[i];
     uint64_t n = img->tls_end - img->tls_start;
     uint8_t* blk = calloc(1, n + img->tls_zero_fill + 16);
@@ -1022,7 +1022,7 @@ static void tls_alloc(uint64_t teb, int i) {
     ((uint64_t*)arr)[i] = (uint64_t)blk;
 }
 static void tls_add_locked(y0_image* img) {
-    if (!img->tls_start || ntls == 64) return;
+    if (!img->tls_start || ntls == 1024) return;
     int i = ntls++;
     tls_imgs[i] = img;
     *(uint32_t*)(img->base + img->tls_index_va_rva) = (uint32_t)i;

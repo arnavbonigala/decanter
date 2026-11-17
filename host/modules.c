@@ -10,9 +10,10 @@ int y0_resolve_image(y0_image* img);
 void y0_tls_add_image(y0_image* img);
 
 typedef struct { y0_image img; char name[64]; int mapped, resolved, needed, loaded, refs; } mod_t;
-static mod_t mods[32];
+#define MAXMODS 1024
+static mod_t mods[MAXMODS];
 static int nmods;
-static int order[32], norder;
+static int order[MAXMODS], norder;
 static pthread_mutex_t mlk;
 
 static void stem(const char* in, char* out, size_t cap) {
@@ -44,7 +45,7 @@ void y0_modules_init(const char* dir) {
     pthread_mutexattr_init(&a);
     pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&mlk, &a);
-    for (size_t i = 0; i < y0_nmodules && nmods < 32; i++) {
+    for (size_t i = 0; i < y0_nmodules && nmods < MAXMODS; i++) {
         mod_t* m = &mods[nmods];
         snprintf(m->name, sizeof m->name, "%s", y0_modules[i].name);
         char path[1100];
