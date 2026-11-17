@@ -1,0 +1,4 @@
+k32 /MT user32.lib synchronization.lib
+u32 /MT user32.lib advapi32.lib
+n32 /MT user32.lib ws2_32.lib bcrypt.lib ole32.lib oleaut32.lib shell32.lib shlwapi.lib
+a32 /MT user32.lib winmm.lib xinput.lib dxgi.lib xaudio2.lib ole32.lib dxguid.lib

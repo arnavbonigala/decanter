@@ -1,0 +1,330 @@
+== files
+mkdir 1
+mkdir again 0 err 183
+mkdir missing parent 0 err 3
+create new 1
+create new again 0 err 80
+open while exclusive 0 err 32
+write 1 n 10
+seek 3
+read 1 n 4 '3456'
+seek cur -2 1
+pos 5
+seek before start 4294967295 err 131
+end pos 10
+read at eof 1 n 0
+set eof 1
+size after extend 20
+extended bytes zero 1 n 8
+overlapped read 1 n 3 '567'
+truncate 1
+size 2
+info 1 attrs 20 links 1 size 2
+filetype 1
+open always existing 1 err 183
+open always new 1 err 0
+create always existing 1 err 183 size 0
+truncate existing 1
+open missing 0 err 2
+open missing dir 0 err 3
+case insensitive open 1
+forward slash open 1
+dotdot open 1
+trailing dot open 1
+share read then write 0 err 32
+share read then read 1
+attrs file 20
+attrs dir 10
+attrs missing ffffffff err 2
+attrs missing dir ffffffff err 3
+set readonly 1
+attrs ro 1
+open ro for write 0 err 5
+delete ro 0 err 5
+attr ex 1 attrs 20 size 4
+find next end err 18
+find all: ./ ../ a.txt a.txt.bak b.txt Case.Txt sub/ Zeta/ _under 
+find *.txt: a.txt b.txt Case.Txt 
+find ?.txt: a.txt b.txt 
+find nomatch 0 err 2
+find exact 1 name a.txt size 2
+findW *.TXT count 3
+copy 1
+copy exists 0 err 80
+copy overwrite 1
+c size 4
+move 1
+move onto existing 0 err 183
+moveex replace 1
+a size 4
+move dir 1
+delete missing 0 err 2
+rmdir nonempty 0 err 145
+rmdir 1
+delete dir as file 0 err 5
+delete on close exists before 1
+delete on close exists after 0
+unicode create 1
+unicode find 1 match 1
+fullpath rel ok 1 tail '\t\a.txt' part 'a.txt' len ok 1
+fullpath abs 'C:\a\c\d.txt' part 'd.txt'
+fullpath dir 'C:\a\b\' part (null)
+cwd has drive 1
+setcwd 1
+relative after cd 20
+mapping 1 size 8192
+view unaligned offset 0 err 1132
+view 1
+mapped write visible 'MAPPED'
+named anon mapping 1 err 0
+named anon mapping again 1 err 183
+shared views 42 distinct 1 zero 0
+filetime 1 order ok 0
+set filetime 1
+filetime roundtrip 1d00000 12345678
+temp path ends with slash 1 len ok 1
+tempfilename 4660
+tempfilename name tail 'y01234.tmp'
+drive type 3
+logical drives has C 1
+free space 1 nonzero 1
+pipe 1
+pipe avail 5 read 'pipe!' type 3
+pipe read after close 0 err 109
+close invalid 0 err 6
+duplicate 1
+read via dup 1 'case'
+cleanup rmdir 1
+== memory
+page 4096 gran 65536 arch 9 procs>0 1 minaddr 0000000000010000
+reserve 1 aligned64k 1
+query reserved state 2000 protect 0 type 20000 size 100000 allocprot 1
+commit inside 1 same 1
+query committed state 1000 protect 4 size 1000 base ok 1
+query after committed state 2000 size fd000
+committed is zero 1
+protect 1 old 4
+protect now 2
+write to readonly faulted 1
+protect back old 2
+protect uncommitted 0 err 487
+decommit 1
+after decommit state 2000
+release wrong size 0 err 87
+release 1
+after release state 10000
+small alloc size 1000 protect 40
+alloc at address 1
+alloc at taken address 0 err 487
+bad protect 0 err 50
+zero size 0 err 87
+heap zero 1 size 100 aligned16 1
+realloc zero tail 1 size 200
+realloc in place grow 0
+heap free 1
+heap free null 1
+heapcreate 1
+private alloc 1 validate 1
+heapdestroy 1
+fixed heap over max 0
+global moveable lock 1 zero 1 size 64 flags 1
+global free 1
+local 1 size 32
+local free 1
+memstatus 1 total>1G 1
+== sync
+wait all 0
+counter 400000 exit code 12
+suspended exit code 259
+resume prev 1
+wait thread timeout 258
+wait thread 0
+thread exit 7
+manual event still set 0
+after reset 258
+auto event first 0 second 258
+named event err 0
+named event again err 183
+named shared 0
+open event 1
+open missing event 0 err 2
+mutex recursive 0
+release1 1 release2 1 release3 0 err 288
+abandoned 128
+sem release 1 prev 1
+sem over max 0 err 298
+sem waits 0 0 0 258
+wait any picks lowest 1
+wait all not ready 258
+wait all ready 0
+wait invalid 4294967295 err 6
+cs try recursive 1
+cv timeout 0 err 1460
+cv woke 1
+srw shared+shared 1 shared+excl 0
+srw excl after release 1
+init once calls 1 ctx 0000000000000010
+tls isolated 1 main kept 1 fls callbacks 1
+tls free 1 get freed err 0
+sleepex alertable 192 apc 12
+threadpool work 15
+queueuserworkitem 10
+timer queue timer 1
+timer fired 3 0
+waitable timer early 258 later 0
+wait on address woke 1
+wait on address timeout 0 err 1460
+thread ids nonzero 1 differ from pid 1
+pseudo handles FFFFFFFFFFFFFFFF FFFFFFFFFFFFFFFE
+thread priority 0 set 1 now 1
+switch to thread 1
+slist depth 3 pop is last 1
+== strings
+utf8->w n 11 chars 00e9 20ac d83d de00
+utf8 invalid strict 0 err 1113
+utf8 invalid lenient n 5 fffd 0062 fffd
+utf8 size query 3
+utf8 too small 0 err 122
+w->utf8 n 14 hex c3a9e282acf09f
+lone surrogate n 6 efbfbd
+w->1252 n 7 'Hé€???' used 1 first e9 80
+1252->w 3 20ac 0178 00e9
+acp->w 3 201c 201d
+932->w 2 3042 65e5
+w->932 4 82a093fa
+acp 1252 oemcp 437 valid 932 1 valid 12345 0
+cpinfo 932 1 maxchar 2 lead0 81-9f
+cmp ci 2 cs 3
+lstrcmp a-b ab 1 co-op coop 1 lstrcmpi -1
+lstrcmp case -1 -1 digits -1
+ordinal 3 ordinal ci 2
+cmpW accent 3
+cmpEx en-US 2
+cmp sort order 1 1 1 3 1
+cmp ignore 2 2 2
+charupperA c9 A
+charlowerW 00e9 0130 03c3
+lcmap upper n 8 00df 0045 0178
+lcmapex lower n 5 0130
+fullwidth ff21 ff11
+ctype1 0382 0284 0248 0302
+ischaralpha 1 0 upper 1
+lstrlenW 4 lstrlenA null 0
+formatmessage err2 len 44 'The system cannot find the file specified.'
+formatmessage err5 'Access is denied.'
+formatmessage string 'hello world 42 %'
+user locale en-US lcid 0409
+decimal '.'
+lang 'English'
+ja ansi cp '932'
+iso639 'en'
+number format '1,234,567.89'
+date format 'Thursday, February 29, 2024'
+time format '01:05:09 PM'
+short date '2/29/2024'
+isdbcslead 932 1 0
+lcid to name 1
+name 'ja-JP' lcid 0411
+== time
+st->ft 1 01da6b6b675298f0
+ft->st 2024-2-29 dow 4 23:59:59.999
+invalid date 0 err 87
+epoch 0 0
+max date 1
+huge ft->st 1
+compare -1 1 0
+qpf 10000000
+sleep50 qpc in range 1 tick in range 1
+system vs precise close 1 after 2020 1
+tz ret 1 bias 300 std 'Eastern Standard Time' dst 'Eastern Daylight Time' stdbias 0 dstbias -60
+tz rules std 11/1 dow 0 h 2  dst 3/2 dow 0 h 2
+tz key 'Eastern Standard Time'
+utc 2024-07-04 12:00 -> local 7-4 8:0
+utc 2024-01-04 12:00 -> local 1-4 7:0
+local 2024-03-10 12:00 -> utc 16:0
+ft->local delta hours -5
+system time sane 1 local sane 1
+tick32 vs 64 1
+time adjustment 1 inc 156250
+== exceptions
+raise caught e0000041
+raise params 22
+vectored saw it 1
+finally ran 1
+deep caught e0000044
+null write c0000005 rw 1 addr 0
+null read c0000005 rw 0 addr 10
+int divide by zero c0000094
+int overflow c0000095
+breakpoint 80000003
+nested filter 2
+continue execution 1
+capture context rsp aligned 1 lookup 1 base is exe 1
+backtrace frames>=2 1 first in exe 1
+== process
+pid nonzero 1
+module handle is image 1 mz 1
+module filename tail 'k32.exe' len ok 1
+module filename small 4 err 122
+kernel32 handle 1 same 1
+getprocaddress 1 callable 1
+getprocaddress missing 0 err 127
+getmodulehandle missing 0 err 126
+loadlibrary missing 0 err 126
+loadlibrary user32 1 getproc 1
+getmodulehandleex from addr 1 is exe 1
+getenv unset 0 err 203
+setenv 1
+getenv 6 'value1'
+getenv small 7
+expand 21 '[value1][%NOPE_Y0%]%'
+env block has var 1
+unset 0
+systemroot set 1
+cmdline has exe 1
+startupinfo cb 104
+version 6.2 platform 2
+getversion 6.2
+feature sse2 1 sse3 1 nx 1 rdrand 1
+error mode 32769
+debugger 0
+affinity 1 nonzero 1
+priority class 20
+sysdir 'C:\Windows\system32' windir 'C:\Windows'
+computer name 1 nonempty 1
+encode/decode 1
+lasterror roundtrip 1234
+iswow64 1 0
+handle count 1
+process times 1
+thread times 1
+cycle time 1
+numa 1
+logical proc info 1
+active processors>0 1
+== cpu
+div 0.33333333333333331 0.333333343
+inf inf denorm 1e-310
+nan cmp 0
+cvt round half even 2 4 -2
+cvt nan to int -2147483648 big -2147483648
+cvt big to int64 -9223372036854775808 uint32 4294967295
+mxcsr control 00001f80
+round up 1/3 0.33333333333333338 cvt 2.1 3
+round down cvt 2.5 2 -2.9 -3 1/3 0.33333333333333331
+round toward zero cvt -2.9 -2
+ftz float 0
+daz 0
+cpuid max leaf>0 1
+cpuid sse2 1 sse4.1 1 sse4.2 1 popcnt 1 avx 1
+popcnt 2 lzcnt via bsr 63 tzcnt 0
+umul128 2 fffffffffffffffd
+mul128 fffffffffffffffd 8000000000000005
+rotl 18
+bswap 807060504030201
+sad 1020 1020
+rcp approx within 1e-3 1
+minps nan first -> 1
+maxps nan second -> -nan(ind)
+packs 32767 -32768
+== done
