@@ -171,6 +171,9 @@ static void send_pos(y0_ctx* c, wnd* w, uint32_t msg, uint32_t flags) {
     smsg(c, w, msg, 0, (uint64_t)wp);
 }
 
+static int ever_active;
+static int user_away(void) { return ever_active && ![NSApp isActive]; }
+
 static void show_window(y0_ctx* c, wnd* w, int cmd) {
     int was = w->visible;
     if (cmd == 0) {
@@ -192,6 +195,8 @@ static void show_window(y0_ctx* c, wnd* w, int cmd) {
     }
     if (noact) {
         [w->ns orderFront:nil];
+    } else if (user_away()) {
+        if (!was) [w->ns orderFront:nil];
     } else {
         [NSApp activateIgnoringOtherApps:YES];
         activate(c, w);
@@ -207,7 +212,14 @@ static void show_window(y0_ctx* c, wnd* w, int cmd) {
 - (BOOL)windowShouldClose:(NSWindow*)sender { post(self.hwnd, WM_CLOSE, 0, 0); return NO; }
 - (void)windowDidBecomeKey:(NSNotification*)n { wnd* w = wget(self.hwnd); if (w && w->visible) activate(pump_ctx, w); }
 - (void)windowDidResignKey:(NSNotification*)n { if (assume_active) return; wnd* w = wget(self.hwnd); if (w) deactivate(pump_ctx, w); }
+- (NSApplicationPresentationOptions)window:(NSWindow*)window willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)opts {
+    return NSApplicationPresentationFullScreen | NSApplicationPresentationHideMenuBar | NSApplicationPresentationHideDock;
+}
 @end
+
+static int fs_pending = -1;
+static uint64_t fs_pending_hwnd;
+void y0_window_fullscreen(uint64_t hwnd, int on);
 
 static void app_init(void) {
     static int done;
@@ -217,6 +229,11 @@ static void app_init(void) {
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [NSApp finishLaunching];
     assume_active = getenv("Y0_ASSUME_ACTIVE") != NULL;
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification* n) {
+        ever_active = 1;
+        if (fs_pending >= 0) { int on = fs_pending; fs_pending = -1; y0_window_fullscreen(fs_pending_hwnd, on); }
+    }];
+    CGSetLocalEventsSuppressionInterval(0.0);
     [NSApp activateIgnoringOtherApps:YES];
 }
 
@@ -225,14 +242,60 @@ static wnd* front_window(void) {
     return NULL;
 }
 
-static uint64_t mouse_lparam(wnd* w, NSEvent* e) {
-    NSPoint p = [w->view convertPoint:[e locationInWindow] fromView:nil];
+static struct { NSRect img; int32_t cw, ch, wx, wy; int valid, fs; } cmap;
+static int clip_on;
+static int32_t clip_rect[4];
+
+static NSRect image_rect_screen(wnd* w) {
     NSRect r = [w->view bounds];
     CGFloat k = fmin(r.size.width / w->w, r.size.height / w->h);
     if (!(k > 0)) k = 1;
-    CGFloat ox = (r.size.width - w->w * k) / 2, oy = (r.size.height - w->h * k) / 2;
-    int32_t x = (int32_t)((p.x - ox) / k), y = (int32_t)((r.size.height - p.y - oy) / k);
+    NSRect img = NSMakeRect((r.size.width - w->w * k) / 2, (r.size.height - w->h * k) / 2, w->w * k, w->h * k);
+    return [w->ns convertRectToScreen:[w->view convertRect:img toView:nil]];
+}
+static void update_cmap(wnd* w) {
+    if (!w || !w->ns || w->w <= 0 || w->h <= 0) { cmap.valid = 0; return; }
+    cmap.img = image_rect_screen(w);
+    cmap.cw = w->w;
+    cmap.ch = w->h;
+    cmap.wx = w->x;
+    cmap.wy = w->y;
+    cmap.fs = (w->ns.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    cmap.valid = 1;
+}
+static void screen_to_client(NSPoint p, int32_t* x, int32_t* y) {
+    NSRect m = cmap.img;
+    *x = (int32_t)floor((p.x - m.origin.x) * cmap.cw / m.size.width);
+    *y = (int32_t)floor((m.origin.y + m.size.height - p.y) * cmap.ch / m.size.height);
+}
+static NSPoint client_to_screen(double x, double y) {
+    NSRect m = cmap.img;
+    return NSMakePoint(m.origin.x + x * m.size.width / cmap.cw, m.origin.y + m.size.height - y * m.size.height / cmap.ch);
+}
+static uint64_t mouse_lparam(wnd* w, NSEvent* e) {
+    (void)e;
+    update_cmap(w);
+    int32_t x, y;
+    screen_to_client([NSEvent mouseLocation], &x, &y);
     return (uint32_t)(uint16_t)x | (uint64_t)(uint16_t)y << 16;
+}
+static void confine_cursor(wnd* w) {
+    if (!w || !cmap.valid || ![NSApp isActive] || !w->ns.isKeyWindow) return;
+    int fullscreen = (w->ns.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    if (!fullscreen && !clip_on) return;
+    NSRect b = cmap.img;
+    if (clip_on) {
+        NSPoint a = client_to_screen(clip_rect[0] - cmap.wx, clip_rect[3] - cmap.wy), z = client_to_screen(clip_rect[2] - cmap.wx, clip_rect[1] - cmap.wy);
+        NSRect cr = NSMakeRect(a.x, a.y, z.x - a.x, z.y - a.y);
+        b = fullscreen ? NSIntersectionRect(b, cr) : cr;
+        if (NSIsEmptyRect(b)) b = cmap.img;
+    }
+    NSPoint p = [NSEvent mouseLocation];
+    CGFloat minx = NSMinX(b) + 0.5, maxx = NSMaxX(b) - 1, miny = NSMinY(b) + 1, maxy = NSMaxY(b) - 0.5;
+    NSPoint q = NSMakePoint(fmin(fmax(p.x, minx), maxx), fmin(fmax(p.y, miny), maxy));
+    if (q.x == p.x && q.y == p.y) return;
+    CGFloat top = NSMaxY([[NSScreen screens][0] frame]);
+    CGWarpMouseCursorPosition(CGPointMake(q.x, top - q.y));
 }
 
 static void translate(NSEvent* e) {
@@ -274,6 +337,7 @@ static void translate(NSEvent* e) {
         if ((int32_t)[e deltaX]) y0_di_mouse(0, (int32_t)[e deltaX]);
         if ((int32_t)[e deltaY]) y0_di_mouse(4, (int32_t)[e deltaY]);
         post(h, WM_MOUSEMOVE, 0, mouse_lparam(w, e));
+        confine_cursor(w);
         break;
     case NSEventTypeLeftMouseDown: raw_post(h, 0x1, 0, 0, 0); keystate[1] = 1; y0_di_mouse(12, 0x80); post(h, WM_LBUTTONDOWN, 1, mouse_lparam(w, e)); break;
     case NSEventTypeLeftMouseUp: raw_post(h, 0x2, 0, 0, 0); keystate[1] = 0; y0_di_mouse(12, 0); post(h, WM_LBUTTONUP, 0, mouse_lparam(w, e)); break;
@@ -389,6 +453,7 @@ static void autokeys(void) {
 static void pump(void) {
     if (!pthread_main_np()) return;
     autokeys();
+    update_cmap(front_window());
     @autoreleasepool {
         NSEvent* e;
         while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES])) {
@@ -548,15 +613,13 @@ static void put_rect(uint64_t p, int32_t l, int32_t t, int32_t r, int32_t b) { i
 static void h_GetClientRect(y0_ctx* c) {
     wnd* w = wget(c->rcx);
     if (!w) { RET(c, 0); return; }
-    NSRect r = [w->view bounds];
-    put_rect(c->rdx, 0, 0, (int32_t)r.size.width, (int32_t)r.size.height);
+    put_rect(c->rdx, 0, 0, w->w, w->h);
     RET(c, 1);
 }
 static void h_GetWindowRect(y0_ctx* c) {
     wnd* w = wget(c->rcx);
     if (!w) { RET(c, 0); return; }
-    NSRect r = [w->view bounds];
-    put_rect(c->rdx, w->x, w->y, w->x + (int32_t)r.size.width, w->y + (int32_t)r.size.height);
+    put_rect(c->rdx, w->x, w->y, w->x + w->w, w->y + w->h);
     RET(c, 1);
 }
 static void resize(wnd* w, int32_t x, int32_t y, int32_t cw, int32_t ch) {
@@ -690,9 +753,31 @@ static void h_GetAsyncKeyState(y0_ctx* c) { pump_throttled(); uint32_t k = (uint
 static void h_GetKeyboardLayout(y0_ctx* c) { RET(c, 0x04090409); }
 static void h_GetCursorPos(y0_ctx* c) {
     NSPoint p = [NSEvent mouseLocation];
-    NSRect s = main_screen();
-    int32_t v[2] = { (int32_t)p.x, (int32_t)(s.size.height - p.y) };
+    int32_t v[2];
+    if (cmap.valid) {
+        screen_to_client(p, &v[0], &v[1]);
+        if (cmap.fs || clip_on) {
+            if (v[0] < 0) v[0] = 0;
+            if (v[1] < 0) v[1] = 0;
+            if (v[0] >= cmap.cw) v[0] = cmap.cw - 1;
+            if (v[1] >= cmap.ch) v[1] = cmap.ch - 1;
+        }
+        v[0] += cmap.wx;
+        v[1] += cmap.wy;
+    } else {
+        NSRect s = main_screen();
+        v[0] = (int32_t)p.x;
+        v[1] = (int32_t)(s.size.height - p.y);
+    }
     memcpy((void*)c->rcx, v, 8);
+    RET(c, 1);
+}
+static void h_SetCursorPos(y0_ctx* c) {
+    if (!cmap.valid || user_away()) { RET(c, 1); return; }
+    NSPoint q = client_to_screen((int32_t)c->rcx - cmap.wx + 0.5, (int32_t)c->rdx - cmap.wy + 0.5);
+    CGFloat top = NSMaxY([[NSScreen screens][0] frame]);
+    CGPoint g = CGPointMake(q.x, top - q.y);
+    if (pthread_main_np()) CGWarpMouseCursorPosition(g); else dispatch_async(dispatch_get_main_queue(), ^{ CGWarpMouseCursorPosition(g); });
     RET(c, 1);
 }
 static _Atomic int cursor_count;
@@ -716,7 +801,15 @@ static void h_ShowCursor(y0_ctx* c) {
     if (pthread_main_np()) cursor_apply(); else dispatch_async(dispatch_get_main_queue(), ^{ cursor_apply(); });
     RET(c, n);
 }
-static void h_ClipCursor(y0_ctx* c) { RET(c, 1); }
+static void h_ClipCursor(y0_ctx* c) {
+    if (c->rcx) { memcpy(clip_rect, (void*)c->rcx, 16); clip_on = 1; } else clip_on = 0;
+    RET(c, 1);
+}
+static void h_GetClipCursor(y0_ctx* c) {
+    if (clip_on) memcpy((void*)c->rcx, clip_rect, 16);
+    else { NSRect s = main_screen(); put_rect(c->rcx, 0, 0, (int32_t)s.size.width, (int32_t)s.size.height); }
+    RET(c, 1);
+}
 static void h_LoadCursorW(y0_ctx* c) { RET(c, 0x30001); }
 static void h_LoadIconW(y0_ctx* c) { RET(c, 0x30002); }
 static void h_RegisterRawInputDevices(y0_ctx* c) {
@@ -759,8 +852,8 @@ static void h_GetRawInputData(y0_ctx* c) {
 static void h_GetActiveWindow(y0_ctx* c) { RET(c, active_hwnd); }
 static void h_GetForegroundWindow(y0_ctx* c) { RET(c, active_hwnd); }
 static void h_GetFocus(y0_ctx* c) { RET(c, active_hwnd); }
-static void h_SetFocus(y0_ctx* c) { uint64_t old = active_hwnd; wnd* w = wget(c->rcx); if (w && w->visible) show_window(c, w, 5); RET(c, old); }
-static void h_SetForegroundWindow(y0_ctx* c) { wnd* w = wget(c->rcx); if (w && w->visible) show_window(c, w, 5); RET(c, w != NULL); }
+static void h_SetFocus(y0_ctx* c) { uint64_t old = active_hwnd; wnd* w = wget(c->rcx); if (w && w->visible && !user_away()) show_window(c, w, 5); RET(c, old); }
+static void h_SetForegroundWindow(y0_ctx* c) { wnd* w = wget(c->rcx); if (!w || user_away()) { RET(c, 0); return; } if (w->visible) show_window(c, w, 5); RET(c, 1); }
 static void h_GetDesktopWindow(y0_ctx* c) { RET(c, 0x1fffe); }
 static void h_GetParent(y0_ctx* c) { RET(c, 0); }
 static void h_EnumWindows(y0_ctx* c) { RET(c, 1); }
@@ -809,6 +902,7 @@ void y0_window_fullscreen(uint64_t hwnd, int on) {
     if (!w || !w->ns || getenv("Y0_WINDOWED")) return;
     NSWindow* ns = w->ns;
     void (^go)(void) = ^{
+        if (user_away()) { fs_pending = on; fs_pending_hwnd = hwnd; return; }
         if (!!(ns.styleMask & NSWindowStyleMaskFullScreen) != !!on) [ns toggleFullScreen:nil];
     };
     if (pthread_main_np()) go(); else dispatch_async(dispatch_get_main_queue(), go);
@@ -825,7 +919,7 @@ const y0_export y0_user32_exports[] = {
     U(DefWindowProcW) U(GetWindowLongPtrW) U(SetWindowLongPtrW) U(GetWindowLongW) U(SetWindowLongW) U(GetClientRect) U(GetWindowRect)
     U(SetWindowPos) U(MoveWindow) U(AdjustWindowRectEx) U(OffsetRect) U(InflateRect) U(PtInRect) U(ScreenToClient) U(ClientToScreen)
     U(GetSystemMetrics) U(EnumDisplaySettingsW) U(EnumDisplayDevicesW) U(EnumDisplayMonitors) U(GetMonitorInfoW) U(GetAsyncKeyState)
-    U(GetKeyboardLayout) U(GetCursorPos) U(GetCursorInfo) U(ShowCursor) U(ClipCursor) U(LoadCursorW) U(LoadIconW)
+    U(GetKeyboardLayout) U(GetCursorPos) U(GetCursorInfo) U(ShowCursor) U(ClipCursor) U(GetClipCursor) U(SetCursorPos) U(LoadCursorW) U(LoadIconW)
     U(RegisterRawInputDevices) U(GetRawInputData) U(GetActiveWindow) U(GetForegroundWindow) U(GetFocus) U(SetFocus)
     U(SetForegroundWindow) U(GetDesktopWindow) U(GetParent) U(EnumWindows) U(GetMenu) U(GetSystemMenu) U(EnableMenuItem)
     U(LockWindowUpdate) U(InvalidateRect) U(ShowScrollBar) U(GetDC) U(ReleaseDC) U(BeginPaint) U(EndPaint) U(DrawTextA)
