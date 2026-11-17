@@ -46,6 +46,12 @@ UT = {1: "uint8_t", 2: "uint16_t", 4: "uint32_t", 8: "uint64_t"}
 ST = {1: "int8_t", 2: "int16_t", 4: "int32_t", 8: "int64_t"}
 
 
+X87_OPS = {"fld", "fild", "fst", "fstp", "fist", "fistp", "fisttp", "fxch", "fchs", "fabs", "fsqrt", "frndint", "fsin", "fcos",
+           "fscale", "fincstp", "fdecstp", "ffree", "ffreep", "fldz", "fld1", "fldpi", "fldl2e", "fldln2", "fldlg2", "fldl2t",
+           "fadd", "faddp", "fiadd", "fsub", "fsubp", "fisub", "fsubr", "fsubrp", "fisubr", "fmul", "fmulp", "fimul",
+           "fdiv", "fdivp", "fidiv", "fdivr", "fdivrp", "fidivr"}
+
+
 class Unsupported(Exception):
     def __init__(self, what):
         super().__init__(what)
@@ -121,6 +127,96 @@ class Lifter:
         elif m.segment == X.X86_REG_FS:
             parts.append("c->fs_base")
         return "(" + mark + "+".join(parts) + ")"
+
+    def x87(self, m, ops, insn):
+        def a(o):
+            return self.addr(o, insn).replace("@P@", "")
+
+        def st(i):
+            return f"(*y0_st(c,{i}))"
+
+        def sti(o):
+            return o.reg - X.X86_REG_ST0
+
+        ity = {2: "int16_t", 4: "int32_t", 8: "int64_t"}
+
+        def load(o, integer=False):
+            if integer:
+                return f"(double)Y0_LD({ity[o.size]},{a(o)})"
+            if o.size == 4:
+                return f"(double)Y0_LD(float,{a(o)})"
+            if o.size == 8:
+                return f"Y0_LD(double,{a(o)})"
+            if o.size == 10:
+                return f"y0_ld80((const void*)({a(o)}))"
+            raise Unsupported(f"x87 load size {o.size}")
+
+        mems = [o for o in ops if o.type == X.X86_OP_MEM]
+        regs = [sti(o) for o in ops if o.type == X.X86_OP_REG]
+        consts = {"fldz": "0.0", "fld1": "1.0", "fldpi": "3.141592653589793", "fldl2e": "1.4426950408889634",
+                  "fldln2": "0.6931471805599453", "fldlg2": "0.3010299956639812", "fldl2t": "3.321928094887362"}
+        if m in consts:
+            return [f"y0_fpush(c,{consts[m]});"]
+        if m == "fld":
+            if mems:
+                return [f"{{double _t={load(mems[0])};y0_fpush(c,_t);}}"]
+            return [f"{{double _t={st(regs[0])};y0_fpush(c,_t);}}"]
+        if m == "fild":
+            return [f"{{double _t={load(mems[0], True)};y0_fpush(c,_t);}}"]
+        if m in ("fst", "fstp"):
+            pop = "y0_fpop(c);" if m == "fstp" else ""
+            if mems:
+                o = mems[0]
+                if o.size == 4:
+                    return [f"Y0_ST(float,{a(o)},(float){st(0)});{pop}"]
+                if o.size == 8:
+                    return [f"Y0_ST(double,{a(o)},{st(0)});{pop}"]
+                if o.size == 10:
+                    return [f"y0_st80((void*)({a(o)}),{st(0)});{pop}"]
+                raise Unsupported(f"x87 store size {o.size}")
+            return [f"{st(regs[0])}={st(0)};{pop}"]
+        if m in ("fist", "fistp", "fisttp"):
+            o = mems[0]
+            t = ity[o.size]
+            pop = "" if m == "fist" else "y0_fpop(c);"
+            return [f"Y0_ST({t},{a(o)},({t})y0_f2i({st(0)},{o.size * 8},{1 if m == 'fisttp' else 0}));{pop}"]
+        if m == "fxch":
+            i = regs[0] if regs else 1
+            if len(regs) == 2:
+                i = regs[1] if regs[0] == 0 else regs[0]
+            return [f"{{double _t={st(0)};{st(0)}={st(i)};{st(i)}=_t;}}"]
+        un = {"fchs": "-{0}", "fabs": "__builtin_fabs({0})", "fsqrt": "__builtin_sqrt({0})", "frndint": "__builtin_nearbyint({0})",
+              "fsin": "__builtin_sin({0})", "fcos": "__builtin_cos({0})"}
+        if m in un:
+            return [f"{st(0)}={un[m].format(st(0))};"]
+        if m == "fscale":
+            return [f"{st(0)}=__builtin_ldexp({st(0)},(int)__builtin_trunc({st(1)}));"]
+        if m in ("fincstp", "fdecstp"):
+            return [f"Y0_FTOP(c)=(Y0_FTOP(c){'+' if m == 'fincstp' else '-'}1)&7;"]
+        if m in ("ffree", "ffreep"):
+            return ["y0_fpop(c);"] if m == "ffreep" else [";"]
+        base = m.rstrip("p") if m not in ("fsubrp", "fdivrp") else m[:-1]
+        pop = m.endswith("p") and base != m
+        integer = base.startswith("fi")
+        core = base[2:] if integer else base[1:]
+        rev = core.endswith("r")
+        core = core[:-1] if rev else core
+        sym = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(core)
+        if sym is None:
+            raise Unsupported(f"x87 {m}")
+        if mems:
+            src = load(mems[0], integer)
+            d = st(0)
+            return [f"{{double _s={src};{d}={'_s' + sym + d if rev else d + sym + '_s'};}}"]
+        if not regs:
+            dst, srcr = 1, 0
+        elif len(regs) == 1:
+            dst, srcr = (regs[0], 0) if pop else (0, regs[0])
+        else:
+            dst, srcr = regs
+        d, s_ = st(dst), st(srcr)
+        expr = f"{s_}{sym}{d}" if rev else f"{d}{sym}{s_}"
+        return [f"{d}={expr};" + ("y0_fpop(c);" if pop else "")]
 
     def rd(self, op, insn, sz=None):
         if op.type == X.X86_OP_REG:
@@ -255,6 +351,8 @@ class Lifter:
             return [";"]
         if m in ("fnstcw", "fstcw"):
             return [self.wr(ops[0], insn, "0x27f", 2)]
+        if m in X87_OPS:
+            return self.x87(m, ops, insn)
         if m == "cld":
             return ["c->rflags&=~Y0_DF;"]
         if m == "std":

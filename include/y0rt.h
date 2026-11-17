@@ -311,6 +311,37 @@ Y0I y0_xmm y0_pmaddwd(y0_xmm a, y0_xmm b) {
     int32x4_t lo = vmull_s16(vget_low_s16(x), vget_low_s16(y)), hi = vmull_high_s16(x, y);
     return y0_xd(vreinterpretq_u32_s32(vpaddq_s32(lo, hi)));
 }
+#define Y0_FTOP(c) (*(uint32_t *)((c)->x87 + 64))
+Y0I double *y0_st(y0_ctx *c, int i) { return &((double *)c->x87)[(Y0_FTOP(c) + (uint32_t)i) & 7]; }
+Y0I void y0_fpush(y0_ctx *c, double v) { Y0_FTOP(c) = (Y0_FTOP(c) - 1) & 7; *y0_st(c, 0) = v; }
+Y0I void y0_fpop(y0_ctx *c) { Y0_FTOP(c) = (Y0_FTOP(c) + 1) & 7; }
+Y0I double y0_ld80(const void *p) {
+    uint64_t m; uint16_t se;
+    memcpy(&m, p, 8); memcpy(&se, (const uint8_t *)p + 8, 2);
+    int e = se & 0x7fff;
+    double v;
+    if (e == 0x7fff) v = (m << 1) ? __builtin_nan("") : __builtin_inf();
+    else if (!m) v = 0.0;
+    else v = __builtin_ldexp((double)m, e - 16383 - 63);
+    return (se & 0x8000) ? -v : v;
+}
+Y0I void y0_st80(void *p, double v) {
+    uint64_t m = 0; uint16_t se = __builtin_signbit(v) ? 0x8000 : 0;
+    if (__builtin_isnan(v)) { m = 0xc000000000000000ull; se |= 0x7fff; }
+    else if (__builtin_isinf(v)) { m = 0x8000000000000000ull; se |= 0x7fff; }
+    else if (v != 0) {
+        int e; double f = __builtin_frexp(__builtin_fabs(v), &e);
+        m = (uint64_t)__builtin_ldexp(f, 64);
+        se |= (uint16_t)(e - 1 + 16383);
+    }
+    memcpy(p, &m, 8); memcpy((uint8_t *)p + 8, &se, 2);
+}
+Y0I int64_t y0_f2i(double v, int bits, int trunc) {
+    double r = trunc ? __builtin_trunc(v) : __builtin_nearbyint(v);
+    double lim = __builtin_ldexp(1.0, bits - 1);
+    if (!(r >= -lim && r < lim)) return bits == 64 ? INT64_MIN : bits == 32 ? INT32_MIN : INT16_MIN;
+    return (int64_t)r;
+}
 Y0I y0_xmm y0_psadbw(y0_xmm a, y0_xmm b) { return y0_xq(vpaddlq_u32(vpaddlq_u16(vpaddlq_u8(vabdq_u8(y0_v8(a), y0_v8(b)))))); }
 Y0I y0_xmm y0_packsswb(y0_xmm a, y0_xmm b) { return y0_x8(vreinterpretq_u8_s8(vcombine_s8(vqmovn_s16(vreinterpretq_s16_u16(y0_v16(a))), vqmovn_s16(vreinterpretq_s16_u16(y0_v16(b)))))); }
 Y0I y0_xmm y0_packuswb(y0_xmm a, y0_xmm b) { return y0_x8(vcombine_u8(vqmovun_s16(vreinterpretq_s16_u16(y0_v16(a))), vqmovun_s16(vreinterpretq_s16_u16(y0_v16(b))))); }
