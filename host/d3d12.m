@@ -340,7 +340,7 @@ static id<MTLTexture> buffer_tex(r12* r, uint64_t off, MTLPixelFormat pf, uint32
         if (t) return t;
         NSUInteger align = [dev minimumTextureBufferAlignmentForPixelFormat:pf];
         if (off % align) { static int warned; if (!warned++) fprintf(stderr, "[y0 d3d12] buffer view offset %llu not aligned to %lu\n", off, (unsigned long)align); return nil; }
-        MTLTextureDescriptor* td = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:pf width:n resourceOptions:r->buf.resourceOptions usage:MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite];
+        MTLTextureDescriptor* td = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:pf width:n resourceOptions:r->buf.resourceOptions usage:MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | (pf == MTLPixelFormatR32Uint || pf == MTLPixelFormatR32Sint ? MTLTextureUsageShaderAtomic : 0)];
         t = [r->buf newTextureWithDescriptor:td offset:off bytesPerRow:n * bpp];
         if (t) r->views[key] = t;
         return t;
@@ -1469,7 +1469,7 @@ static com_obj* make_resource(const D3D12_RESOURCE_DESC* d, uint32_t heap, HRESU
         td.storageMode = MTLStorageModePrivate;
         td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
         if (d->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) td.usage |= MTLTextureUsageRenderTarget;
-        if (d->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) td.usage |= MTLTextureUsageShaderWrite;
+        if (d->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) td.usage |= MTLTextureUsageShaderWrite | (pf == MTLPixelFormatR32Uint || pf == MTLPixelFormatR32Sint ? MTLTextureUsageShaderAtomic : 0);
         if (pf == MTLPixelFormatDepth32Float_Stencil8 || pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth16Unorm) td.usage |= MTLTextureUsageRenderTarget;
         r->tex = [dev newTextureWithDescriptor:td];
         if (!r->tex) { fprintf(stderr, "[y0 d3d12] texture %llux%u fmt %u failed\n", d->Width, d->Height, d->Format); r->views = nil; free(r); *hr = E_OUTOFMEMORY; return NULL; }
@@ -1723,7 +1723,7 @@ static id<MTLFunction> compile(NSString* src, const char* entry) {
     pthread_mutex_unlock(&cache_lk);
     if (f) return f;
     MTLCompileOptions* o = [MTLCompileOptions new];
-    o.languageVersion = MTLLanguageVersion2_3;
+    o.languageVersion = [src containsString:@"spvDescriptor"] ? MTLLanguageVersion3_1 : MTLLanguageVersion2_3;
     NSError* err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:o error:&err];
     if (!lib) { fprintf(stderr, "[y0 d3d12] MSL compile error: %s\n", err.localizedDescription.UTF8String); if (getenv("Y0_D3D12_DUMP")) fprintf(stderr, "%s\n", src.UTF8String); return nil; }

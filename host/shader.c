@@ -284,7 +284,7 @@ int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
     if (spvc_context_parse_spirv(ctx, (const SpvId*)spv.code, spv.size / 4, &ir) != SPVC_SUCCESS) goto done;
     if (spvc_context_create_compiler(ctx, SPVC_BACKEND_MSL, ir, SPVC_CAPTURE_MODE_TAKE_OWNERSHIP, &comp) != SPVC_SUCCESS) goto done;
     spvc_compiler_create_compiler_options(comp, &opts);
-    spvc_compiler_options_set_uint(opts, SPVC_COMPILER_OPTION_MSL_VERSION, SPVC_MAKE_MSL_VERSION(2, 3, 0));
+    spvc_compiler_options_set_uint(opts, SPVC_COMPILER_OPTION_MSL_VERSION, nset ? SPVC_MAKE_MSL_VERSION(3, 1, 0) : SPVC_MAKE_MSL_VERSION(2, 3, 0));
     spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ENABLE_DECORATION_BINDING, SPVC_FALSE);
     spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_TEXTURE_BUFFER_NATIVE, SPVC_TRUE);
     spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ENABLE_POINT_SIZE_BUILTIN, SPVC_FALSE);

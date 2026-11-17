@@ -19,3 +19,4 @@ cs_heap:cs_6_6
 ps_heap:ps_6_6
 ps_col66:ps_6_6
 cs_root66:cs_6_6
+cs_hatom:cs_6_6

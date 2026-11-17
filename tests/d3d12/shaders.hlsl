@@ -76,6 +76,16 @@ float4 ps_heap(VO i) : SV_Target {
     SamplerState s = SamplerDescriptorHeap[hk_samp];
     return t.Sample(s, i.col.xy * 1.5);
 }
+[numthreads(16, 1, 1)]
+void cs_hatom(uint3 id : SV_DispatchThreadID) {
+    RWByteAddressBuffer o = ResourceDescriptorHeap[hk_out];
+    uint old;
+    o.InterlockedAdd(0, id.x, old);
+    o.InterlockedMax(4, id.x * 3);
+    o.Store(8 + id.x * 4, old < 200 ? 1 : 0);
+    RWStructuredBuffer<uint> s = ResourceDescriptorHeap[hk_out + 1];
+    InterlockedOr(s[id.x & 3], 1u << id.x);
+}
 float4 ps_col66(VD i) : SV_Target { return i.col * 0.5 + qcol * 0.25; }
 [numthreads(64, 1, 1)]
 void cs_root66(uint3 id : SV_DispatchThreadID) { outb.Store(id.x * 4, id.x * mulk + addk + 7); }
