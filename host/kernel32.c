@@ -526,7 +526,22 @@ static void h_RaiseException(y0_ctx* c) {
     y0_raise_exception(c);
 }
 
-static uint8_t fake_module[0x400] __attribute__((aligned(4096)));
+static uint8_t fake_module[0x1000] __attribute__((aligned(4096)));
+static uint64_t fake_base(void) {
+    if (!fake_module[0]) {
+        *(uint32_t*)(fake_module + 0x3c) = 0x80;
+        memcpy(fake_module + 0x80, "PE\0\0", 4);
+        *(uint16_t*)(fake_module + 0x84) = 0x8664;
+        *(uint16_t*)(fake_module + 0x94) = 240;
+        *(uint16_t*)(fake_module + 0x98) = 0x20b;
+        *(uint32_t*)(fake_module + 0x98 + 56) = sizeof fake_module;
+        *(uint32_t*)(fake_module + 0x98 + 60) = 0x400;
+        *(uint32_t*)(fake_module + 0x98 + 108) = 16;
+        fake_module[1] = 'Z';
+        fake_module[0] = 'M';
+    }
+    return (uint64_t)fake_module;
+}
 static const char* const known_dlls[] = { "kernel32", "kernelbase", "ntdll", "user32", "gdi32", "advapi32", "shell32", "ole32", "oleaut32",
                                           "ws2_32", "winmm", "version", "shlwapi", "dbghelp", "imm32", "setupapi", "hid", "crypt32", "bcrypt",
                                           "winhttp", "wininet", "iphlpapi", "secur32", "psapi", "dwmapi", "uxtheme", "comctl32", "comdlg32",
@@ -563,17 +578,7 @@ static uint64_t module_for(const char* name) {
         for (size_t k = 0; k < n && !found; k++) found = !strcasecmp(ex[k].dll, stem);
     }
     if (!found) { SETERR(126); return 0; }
-    if (!fake_module[0]) {
-        fake_module[0] = 'M';
-        fake_module[1] = 'Z';
-        *(uint32_t*)(fake_module + 0x3c) = 0x80;
-        memcpy(fake_module + 0x80, "PE\0\0", 4);
-        *(uint16_t*)(fake_module + 0x84) = 0x8664;
-        *(uint16_t*)(fake_module + 0x94) = 240;
-        *(uint16_t*)(fake_module + 0x98) = 0x20b;
-        *(uint32_t*)(fake_module + 0x98 + 108) = 16;
-    }
-    return (uint64_t)fake_module;
+    return fake_base();
 }
 static void h_GetModuleHandleA(y0_ctx* c) { RET(c, module_for((const char*)c->rcx)); }
 static void h_GetModuleHandleW(y0_ctx* c) {
@@ -600,6 +605,7 @@ static void h_GetModuleHandleExW(y0_ctx* c) {
 }
 static const char* module_path(uint64_t h, char* buf) {
     if (!h || h == y0_main.image_base) return exe_path;
+    if (h == (uint64_t)fake_module) return "C:\\Windows\\System32\\KERNEL32.DLL";
     const char* n = y0_module_name(h);
     if (!n) return NULL;
     const char* sl = strrchr(exe_path, '\\');
@@ -639,6 +645,74 @@ static void h_GetModuleFileNameW(y0_ctx* c) {
     memcpy(out, w, (n + 1) * 2);
     SETERR(0);
     RET(c, n);
+}
+int y0_module_list(uint64_t* out, int cap);
+static int own_process(uint64_t h) {
+    if (h == (uint64_t)-1) return 1;
+    SETERR(6);
+    return 0;
+}
+static int module_bases(uint64_t* out, int cap) {
+    if (cap > 0) out[0] = y0_main.image_base;
+    if (cap > 1) out[1] = fake_base();
+    return 2 + y0_module_list(out + 2, cap > 2 ? cap - 2 : 0);
+}
+static void h_K32EnumProcessModules(y0_ctx* c) {
+    if (!own_process(c->rcx)) { RET(c, 0); return; }
+    uint64_t all[64];
+    int n = module_bases(all, 64);
+    uint32_t cap = (uint32_t)c->r8 / 8;
+    for (uint32_t i = 0; i < cap && i < (uint32_t)n; i++) ((uint64_t*)c->rdx)[i] = all[i];
+    *(uint32_t*)c->r9 = (uint32_t)n * 8;
+    RET(c, 1);
+}
+static void h_K32EnumProcessModulesEx(y0_ctx* c) { h_K32EnumProcessModules(c); }
+static int module_known(uint64_t h) { return h == y0_main.image_base || h == (uint64_t)fake_module || y0_is_module(h); }
+static void h_K32GetModuleInformation(y0_ctx* c) {
+    if (!own_process(c->rcx)) { RET(c, 0); return; }
+    if ((uint32_t)ARG(c, 3) < 24) { SETERR(122); RET(c, 0); return; }
+    uint64_t h = c->rdx ? c->rdx : y0_main.image_base;
+    if (!module_known(h)) { SETERR(6); RET(c, 0); return; }
+    const uint8_t* nt = (const uint8_t*)h + *(const uint32_t*)(h + 0x3c);
+    uint32_t ep = *(const uint32_t*)(nt + 40);
+    uint64_t* mi = (uint64_t*)c->r8;
+    mi[0] = h;
+    mi[1] = *(const uint32_t*)(nt + 80);
+    mi[2] = ep ? h + ep : 0;
+    RET(c, 1);
+}
+static void module_name_ex(y0_ctx* c, int base, int wide) {
+    if (!own_process(c->rcx)) { RET(c, 0); return; }
+    uint64_t h = c->rdx ? c->rdx : y0_main.image_base;
+    char buf[1100];
+    const char* p = module_known(h) ? module_path(h, buf) : NULL;
+    if (!p) { SETERR(6); RET(c, 0); return; }
+    if (base) { const char* s = strrchr(p, '\\'); if (s) p = s + 1; }
+    uint32_t cap = (uint32_t)ARG(c, 3);
+    if (!cap) { SETERR(122); RET(c, 0); return; }
+    uint16_t w[1100];
+    size_t n = k32_u2w(p, w, 1100);
+    if (n >= cap) n = cap - 1;
+    if (wide) { memcpy((void*)c->r8, w, n * 2); ((uint16_t*)c->r8)[n] = 0; }
+    else { n = (size_t)k32_w2a(w, (int)n, (char*)c->r8, (int)cap - 1); ((char*)c->r8)[n] = 0; }
+    RET(c, n + (n == cap - 1 && n < k32_wlen(w) ? 1 : 0));
+}
+static void h_K32GetModuleBaseNameW(y0_ctx* c) { module_name_ex(c, 1, 1); }
+static void h_K32GetModuleBaseNameA(y0_ctx* c) { module_name_ex(c, 1, 0); }
+static void h_K32GetModuleFileNameExW(y0_ctx* c) { module_name_ex(c, 0, 1); }
+static void h_K32GetModuleFileNameExA(y0_ctx* c) { module_name_ex(c, 0, 0); }
+static void h_K32EnumProcesses(y0_ctx* c) {
+    if ((uint32_t)c->rdx >= 4) *(uint32_t*)c->rcx = (uint32_t)getpid();
+    *(uint32_t*)c->r8 = (uint32_t)c->rdx >= 4 ? 4 : 0;
+    RET(c, 1);
+}
+static void h_SetHandleCount(y0_ctx* c) { RET(c, (uint32_t)c->rcx); }
+static void h_WaitForInputIdle(y0_ctx* c) {
+    if (c->rcx != (uint64_t)-1) { SETERR(6); RET(c, 0xffffffffu); return; }
+    const uint8_t* nt = (const uint8_t*)y0_main.image_base + *(const uint32_t*)(y0_main.image_base + 0x3c);
+    if (*(const uint16_t*)(nt + 24 + 68) == 2) { RET(c, 0); return; }
+    SETERR(1471);
+    RET(c, 0xffffffffu);
 }
 uint64_t y0_module_export(uint64_t module, const char* name);
 static void h_GetProcAddress(y0_ctx* c) {
@@ -1116,6 +1190,12 @@ const y0_export y0_k32_exports[] = {
     X(WritePrivateProfileStringA) X(WritePrivateProfileStringW) X(GetPrivateProfileSectionNamesA)
     { "ntdll", "RtlGetVersion", h_RtlGetVersion }, { "ntdll", "RtlGetNtVersionNumbers", h_RtlGetNtVersionNumbers },
     { "ntdll", "RtlEncodePointer", h_RtlEncodePointer }, { "ntdll", "RtlDecodePointer", h_RtlDecodePointer },
-    { "psapi", "GetModuleFileNameExW", h_GetModuleFileNameW },
+    X(K32EnumProcessModules) X(K32EnumProcessModulesEx) X(K32GetModuleInformation) X(K32GetModuleBaseNameW) X(K32GetModuleBaseNameA)
+    X(K32GetModuleFileNameExW) X(K32GetModuleFileNameExA) X(K32EnumProcesses) X(SetHandleCount)
+    { "psapi", "EnumProcessModules", h_K32EnumProcessModules }, { "psapi", "EnumProcessModulesEx", h_K32EnumProcessModulesEx },
+    { "psapi", "GetModuleInformation", h_K32GetModuleInformation }, { "psapi", "GetModuleBaseNameW", h_K32GetModuleBaseNameW },
+    { "psapi", "GetModuleBaseNameA", h_K32GetModuleBaseNameA }, { "psapi", "GetModuleFileNameExW", h_K32GetModuleFileNameExW },
+    { "psapi", "GetModuleFileNameExA", h_K32GetModuleFileNameExA }, { "psapi", "EnumProcesses", h_K32EnumProcesses },
+    { "user32", "WaitForInputIdle", h_WaitForInputIdle },
 };
 const size_t y0_k32_nexports = sizeof y0_k32_exports / sizeof y0_k32_exports[0];

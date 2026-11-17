@@ -1253,6 +1253,91 @@ static void h_CloseThreadpoolCleanupGroup(y0_ctx* c) { (void)c; }
 static void h_CallbackMayRunLong(y0_ctx* c) { RET(c, 1); }
 static void h_SetEventWhenCallbackReturns(y0_ctx* c) { event_op(c->rdx, 1); }
 
+typedef struct { uint64_t obj, fn, ctx, cancel, completion; uint32_t ms, flags; int refs, running, finished; } reg_wait;
+static pthread_mutex_t rw_m = PTHREAD_MUTEX_INITIALIZER;
+static void rw_release(reg_wait* w) {
+    if (--w->refs) return;
+    k32_close(w->cancel);
+    free(w);
+}
+static void rw_thread(void* p) {
+    reg_wait* w = p;
+    for (;;) {
+        uint64_t hs[2] = { w->cancel, w->obj };
+        uint32_t r = k32_wait(2, hs, 0, w->ms, 0);
+        if (r != 1 && r != 0x102) break;
+        pthread_mutex_lock(&rw_m);
+        w->running = 1;
+        pthread_mutex_unlock(&rw_m);
+        uint64_t a[2] = { w->ctx, r == 0x102 };
+        y0_guest_call(y0_tls_ctx, w->fn, 2, a);
+        pthread_mutex_lock(&rw_m);
+        w->running = 0;
+        pthread_mutex_unlock(&rw_m);
+        if (w->flags & 8) break;
+    }
+    pthread_mutex_lock(&rw_m);
+    w->finished = 1;
+    if (w->completion) event_op(w->completion, 1);
+    rw_release(w);
+    pthread_mutex_unlock(&rw_m);
+}
+static void h_RegisterWaitForSingleObject(y0_ctx* c) {
+    if (!c->rcx || !k32_hget(c->rdx)) { SETERR(6); RET(c, 0); return; }
+    reg_wait* w = calloc(1, sizeof *w);
+    w->obj = c->rdx;
+    w->fn = c->r8;
+    w->ctx = c->r9;
+    w->ms = (uint32_t)ARG(c, 4);
+    w->flags = (uint32_t)ARG(c, 5);
+    w->cancel = make_event(1, 0, NULL, 0);
+    w->refs = 2;
+    *(uint64_t*)c->rcx = (uint64_t)w;
+    k32_start_host_thread(rw_thread, w);
+    RET(c, 1);
+}
+static void unregister_wait(y0_ctx* c, uint64_t h, uint64_t completion) {
+    reg_wait* w = (reg_wait*)h;
+    if (!w) { SETERR(6); RET(c, 0); return; }
+    int blocking = completion == (uint64_t)-1;
+    pthread_mutex_lock(&rw_m);
+    int busy = w->running;
+    if (w->finished) { if (completion && !blocking) event_op(completion, 1); }
+    else w->completion = blocking ? 0 : completion;
+    event_op(w->cancel, 1);
+    if (blocking) {
+        w->refs++;
+        pthread_mutex_unlock(&rw_m);
+        while (!__atomic_load_n(&w->finished, __ATOMIC_ACQUIRE)) usleep(200);
+        pthread_mutex_lock(&rw_m);
+        rw_release(w);
+        busy = 0;
+    }
+    rw_release(w);
+    pthread_mutex_unlock(&rw_m);
+    if (busy && !completion) { SETERR(997); RET(c, 0); return; }
+    RET(c, 1);
+}
+static void h_UnregisterWait(y0_ctx* c) { unregister_wait(c, c->rcx, 0); }
+static void h_UnregisterWaitEx(y0_ctx* c) { unregister_wait(c, c->rcx, c->rdx); }
+static __thread uint32_t stack_guarantee;
+static void h_SetThreadStackGuarantee(y0_ctx* c) {
+    uint32_t* p = (uint32_t*)c->rcx;
+    uint32_t old = stack_guarantee;
+    if (*p > stack_guarantee) stack_guarantee = (*p + 0xfff) & ~0xfffu;
+    *p = old;
+    RET(c, 1);
+}
+static void h_FlushProcessWriteBuffers(y0_ctx* c) {
+    static uint8_t* page;
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&m);
+    if (!page) page = mmap(NULL, 16384, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    mprotect(page, 16384, PROT_READ | PROT_WRITE);
+    __atomic_add_fetch(page, 1, __ATOMIC_SEQ_CST);
+    mprotect(page, 16384, PROT_NONE);
+    pthread_mutex_unlock(&m);
+}
 typedef struct { uint64_t fn, arg; } qwi_job;
 static void qwi_run(void* p) {
     qwi_job* j = p;
@@ -1375,6 +1460,7 @@ const y0_export y0_k32obj_exports[] = {
     X(InterlockedPopEntrySList) X(InterlockedFlushSList) X(QueryDepthSList) X(InterlockedPushListSListEx) X(CreateThreadpoolWork)
     X(SubmitThreadpoolWork) X(WaitForThreadpoolWorkCallbacks) X(CloseThreadpoolWork) X(TrySubmitThreadpoolCallback)
     X(CreateThreadpoolTimer) X(SetThreadpoolTimer) X(IsThreadpoolTimerSet) X(WaitForThreadpoolTimerCallbacks) X(CloseThreadpoolTimer)
+    X(RegisterWaitForSingleObject) X(UnregisterWait) X(UnregisterWaitEx) X(SetThreadStackGuarantee) X(FlushProcessWriteBuffers)
     X(CreateThreadpoolWait) X(SetThreadpoolWait) X(WaitForThreadpoolWaitCallbacks) X(CloseThreadpoolWait) X(CreateThreadpool)
     X(SetThreadpoolThreadMaximum) X(SetThreadpoolThreadMinimum) X(CloseThreadpool) X(CreateThreadpoolCleanupGroup)
     X(CloseThreadpoolCleanupGroupMembers) X(CloseThreadpoolCleanupGroup) X(CallbackMayRunLong) X(SetEventWhenCallbackReturns)

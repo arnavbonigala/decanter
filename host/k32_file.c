@@ -1372,6 +1372,37 @@ static void h_SetConsoleTextAttribute(y0_ctx* c) { RET(c, 1); }
 static void h_GetConsoleScreenBufferInfo(y0_ctx* c) { SETERR(6); RET(c, 0); }
 static void h_FlushConsoleInputBuffer(y0_ctx* c) { RET(c, 1); }
 static void h_GetNumberOfConsoleInputEvents(y0_ctx* c) { *(uint32_t*)c->rdx = 0; RET(c, 1); }
+static void console_input(y0_ctx* c, int peek) {
+    int fd = fd_of(c->rcx, NULL);
+    if (fd < 0 || !isatty(fd)) { SETERR(peek ? 6 : 87); RET(c, 0); return; }
+    uint32_t* got = (uint32_t*)c->r9;
+    *got = 0;
+    if (peek || !(uint32_t)c->r8) { RET(c, 1); return; }
+    uint8_t ch;
+    if (read(fd, &ch, 1) != 1) { SETERR(6); RET(c, 0); return; }
+    uint8_t* r = (uint8_t*)c->rdx;
+    memset(r, 0, 20);
+    *(uint16_t*)r = 1;
+    *(uint32_t*)(r + 4) = 1;
+    *(uint16_t*)(r + 8) = 1;
+    if (ch == '\n') ch = '\r';
+    *(uint16_t*)(r + 10) = ch >= 'a' && ch <= 'z' ? ch - 32 : ch == '\r' ? 13 : ch;
+    *(uint16_t*)(r + 14) = ch;
+    *got = 1;
+    RET(c, 1);
+}
+static void h_PeekConsoleInputA(y0_ctx* c) { console_input(c, 1); }
+static void h_PeekConsoleInputW(y0_ctx* c) { console_input(c, 1); }
+static void h_ReadConsoleInputA(y0_ctx* c) { console_input(c, 0); }
+static void h_ReadConsoleInputW(y0_ctx* c) { console_input(c, 0); }
+static void link_file(y0_ctx* c, const char* to, const char* from) {
+    char a[1024], b[1024];
+    if (!to_host(from, a) || !to_host(to, b)) { RET(c, 0); return; }
+    if (link(a, b)) { SETERR(errno == EEXIST ? 183 : errno == ENOENT ? missing_err(a) : k32_errno(errno)); RET(c, 0); return; }
+    RET(c, 1);
+}
+static void h_CreateHardLinkW(y0_ctx* c) { W2U(c->rcx, to); W2U(c->rdx, from); link_file(c, to, from); }
+static void h_CreateHardLinkA(y0_ctx* c) { link_file(c, (const char*)c->rcx, (const char*)c->rdx); }
 static void h_ReadConsoleW(y0_ctx* c) { if (c->r9) *(uint32_t*)c->r9 = 0; RET(c, 1); }
 static void h_ReadConsoleA(y0_ctx* c) { if (c->r9) *(uint32_t*)c->r9 = 0; RET(c, 1); }
 static void h_WriteConsoleW(y0_ctx* c) {
@@ -1451,6 +1482,7 @@ const y0_export y0_k32file_exports[] = {
     X(GetVolumeInformationW) X(GetVolumeInformationByHandleW) X(GetVolumePathNameW) X(CreatePipe) X(PeekNamedPipe)
     X(CreateFileMappingA) X(CreateFileMappingW) X(CreateFileMappingFromApp) X(OpenFileMappingA) X(OpenFileMappingW)
     X(MapViewOfFile) X(MapViewOfFileEx) X(MapViewOfFileFromApp) X(UnmapViewOfFile) X(UnmapViewOfFileEx) X(FlushViewOfFile)
+    X(PeekConsoleInputA) X(PeekConsoleInputW) X(ReadConsoleInputA) X(ReadConsoleInputW) X(CreateHardLinkW) X(CreateHardLinkA)
     X(GetStdHandle) X(SetStdHandle) X(GetConsoleMode) X(SetConsoleMode) X(GetConsoleCP) X(GetConsoleOutputCP) X(SetConsoleCP)
     X(SetConsoleOutputCP) X(SetConsoleCtrlHandler) X(AllocConsole) X(FreeConsole) X(AttachConsole) X(GetConsoleWindow)
     X(SetConsoleTitleA) X(SetConsoleTitleW) X(SetConsoleTextAttribute) X(GetConsoleScreenBufferInfo) X(FlushConsoleInputBuffer)

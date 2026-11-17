@@ -166,6 +166,14 @@ uint64_t y0_module_proc(uint64_t base, const char* name, uint32_t ord) {
     return find_export(m, name, ord, 0);
 }
 int y0_is_module(uint64_t base) { mod_t* m = by_base(base); return m && m->loaded; }
+int y0_module_list(uint64_t* out, int cap) {
+    int n = 0;
+    pthread_mutex_lock(&mlk);
+    for (int i = 0; i < norder; i++)
+        if (mods[order[i]].loaded) { if (n < cap) out[n] = mods[order[i]].img.image_base; n++; }
+    pthread_mutex_unlock(&mlk);
+    return n;
+}
 const y0_image* y0_image_for(uint64_t pc) {
     if (pc >= y0_main.image_base && pc < y0_main.image_base + y0_main.size) return &y0_main;
     for (int i = 0; i < nmods; i++)
