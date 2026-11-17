@@ -14,7 +14,15 @@ static bool s_RequestCurrentStats(void* self) { (void)self; return true; }
 static uint32_t s_GetUserRestrictions(void* self) { (void)self; return 0; }
 static uint64_t s_SetPersonaName(void* self, const char* n) { (void)self; (void)n; return 0; }
 
+static void* s_generic(void* self, int32_t user, int32_t pipe, const char* ver) {
+    void* (*f)(void*, int32_t, int32_t, const char*) = dlsym(y0_steam_handle, "SteamAPI_ISteamClient_GetISteamGenericInterface");
+    return f ? f(self, user, pipe, ver) : NULL;
+}
+
 static const struct { const char* name; void* fn; } shims[] = {
+    { "SteamAPI_ISteamClient_GetISteamGameSearch", (void*)s_generic },
+    { "SteamAPI_ISteamClient_GetISteamAppList", (void*)s_generic },
+    { "SteamAPI_ISteamClient_GetISteamMusicRemote", (void*)s_generic },
     { "SteamAPI_Init", (void*)s_Init },
     { "SteamAPI_ISteamUserStats_RequestCurrentStats", (void*)s_RequestCurrentStats },
     { "SteamAPI_ISteamFriends_GetUserRestrictions", (void*)s_GetUserRestrictions },
