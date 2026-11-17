@@ -440,6 +440,18 @@ def mirror(game, out, skip):
                 d.symlink_to(src)
 
 
+def retarget_x64(out):
+    for f in out.rglob("*"):
+        if f.suffix.lower() in (".dll", ".exe") and not f.is_symlink():
+            info = cli_info(f)
+            if info and info["managed"] and info["machine"] == "x64":
+                with open(f, "r+b") as fh:
+                    fh.seek(0x3C)
+                    pe, = struct.unpack("<I", fh.read(4))
+                    fh.seek(pe + 4)
+                    fh.write(struct.pack("<H", 0xAA64))
+
+
 def link_libs(out, libs, det):
     aliases = {v: v for v in MAC_LIBS.values()}
     for lib, v in det["pinvoke"].items():
@@ -471,6 +483,7 @@ def setup(game, out):
         rc = game / (entry[:-4] + ".runtimeconfig.json")
         skip = runtime_pack_files(rc) | {rc.name, rc.name.replace(".runtimeconfig.json", ".deps.json")}
         mirror(game, out, skip)
+        retarget_x64(out)
         cfg = json.loads(rc.read_text())
         opts = cfg["runtimeOptions"]
         opts.pop("includedFrameworks", None)
