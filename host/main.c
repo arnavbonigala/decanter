@@ -138,7 +138,12 @@ static void (*find_func(uint64_t va))(y0_ctx*) {
 void y0_dispatch(y0_ctx* c, uint64_t va) {
     if (y0_is_thunk(va)) { y0_call_thunk(c, va); return; }
     void (*f)(y0_ctx*) = find_func(va);
-    if (!f && va >= y0_main.image_base && va < y0_main.image_base + y0_main.size) {
+    if (!f && y0_image_for(va) && *(const uint16_t*)va == 0x25ff) {
+        uint64_t slot = va + 6 + (int64_t)*(const int32_t*)(va + 2);
+        y0_dispatch(c, *(const uint64_t*)slot);
+        return;
+    }
+    if (!f && y0_image_for(va)) {
         _Noreturn void y0_resume_at(y0_ctx* c, uint64_t target);
         y0_resume_at(c, va);
     }
