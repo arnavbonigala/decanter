@@ -81,10 +81,28 @@ tools/bench.sh games/yakuza0/walk.route
 
 The harness and ISA suite compare the recompiled code against the original instructions, so a failure names the exact function or instruction that diverges. `bench.sh` drives the game through a scripted route and reports frame rate and GPU time.
 
+The Win32 layer has its own conformance suite in `tests/win32`. Each test is a small C program that logs the result of hundreds of API calls. `ref.sh` builds it with MSVC on a Windows machine (set `Y0_WIN_SSH` and `Y0_WIN_KEY`) to record the reference log, and `run_mac.sh` recompiles the same executable, runs it natively and diffs the two:
+
+```
+tests/win32/run_mac.sh --build          # all tests
+tests/win32/run_mac.sh --build c32 m32  # just the C runtime and DLL tests
+```
+
+| Test | Covers |
+|---|---|
+| k32 | kernel32: memory, files, threads and synchronization, time, NLS, exceptions |
+| u32 | user32 and advapi32: classes, messages, frames, metrics, input, registry, tokens |
+| a32 | winmm, XInput, DXGI and XAudio2 |
+| n32 | Winsock, CNG, COM and shell folders |
+| m32 | game DLLs: imports, data exports, DllMain, LoadLibrary, ordinals |
+| c32 | the Universal C Runtime |
+
+The tests also build without the PC using mingw-w64 (`brew install mingw-w64`).
+
 ## Other games
 
 Game-specific settings live in `games/<name>/`: an `app.conf` with the app name, executable and Discord id, and benchmark routes. The lifter and host are not tied to Yakuza 0, though each new game will exercise Windows APIs and instructions the host does not cover yet.
 
 ## Legal
 
-vkd3d and the Wine interface definitions fetched by `setup.sh` are under the LGPL 2.1 and remain separate downloads. Yakuza 0 is a trademark of SEGA; this project is not affiliated with or endorsed by SEGA or GOG.
+y0recomp is released under the [MIT License](LICENSE). vkd3d and the Wine interface definitions fetched by `setup.sh` are under the LGPL 2.1 and remain separate downloads. Yakuza 0 is a trademark of SEGA; this project is not affiliated with or endorsed by SEGA or GOG.

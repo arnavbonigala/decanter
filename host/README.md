@@ -7,12 +7,18 @@ The host runs recompiled x86-64 Windows game code as a native ARM64 macOS proces
 | Area | Implementation |
 |---|---|
 | Loader | Maps the PE at its preferred base (0x140000000), applies relocations, fills the import table with host thunks, sets up TLS and a per-thread TEB/PEB |
-| Kernel | Heap, virtual memory, files, find, file mapping, threads, events, semaphores, mutexes, critical sections, FLS, time, code pages, strings |
+| DLLs | Game DLLs are recompiled with the exe and mapped beside it; imports resolve by name, ordinal and forwarder, DllMain runs for process and thread attach and detach, and LoadLibrary, GetProcAddress and FreeLibrary work on them |
+| Kernel | Heap, virtual memory, files, find, file mapping, threads, waits, events, semaphores, mutexes, critical sections, SRW locks, condition variables, fibers, FLS, vectored handlers, time zones, code pages, strings |
+| C runtime | The Universal CRT (ucrtbase and api-ms-win-crt-*) with Windows semantics: startup and argv, text-mode stdio, a UCRT-exact printf and scanf, wide strings on 16-bit wchar_t, time, low-level I/O, setjmp/longjmp and the math library |
+| Registry and security | advapi32: a persistent per-game registry seeded with the keys games read, CryptoAPI hashing, tokens and SIDs |
+| Network and crypto | Winsock on BSD sockets with Windows error codes, select, WSAPoll and getaddrinfo; CNG hashing, HMAC, PBKDF2, AES and the system RNG |
+| COM and shell | Apartment rules, task memory, GUIDs, BSTRs and VARIANTs; known folders, SHCreateDirectoryEx and the shlwapi path and string helpers |
 | Filesystem | Virtual `C:` drive: `C:\Yakuza0` is the game folder, `C:\Users\Player` and everything else is sandboxed under `~/Library/Application Support/Yakuza0` |
-| Windowing and input | USER32 on Cocoa: windows, message queue, keyboard and mouse translation to WM_* messages, raw mouse input, monitors and display modes |
+| Windowing and input | USER32 on Cocoa: window classes, a filtered message queue with timers, the full creation and destruction message sequence, Windows frame metrics, keyboard and mouse translation to WM_* messages, raw mouse input, monitors and display modes |
+| Controllers | XInput for every xinput DLL on GameController.framework, so Xbox, PlayStation and other MFi pads work |
 | Graphics | D3D11 and DXGI on Metal: device, swap chain on a CAMetalLayer, buffers with D3D discard semantics, textures, views, samplers, blend, depth, raster state, pipelines, indexed and instanced draws, copies, resolves, mip generation |
 | Shaders | DXBC to SPIR-V with vkd3d-shader, SPIR-V to Metal Shading Language with SPIRV-Cross, compiled at creation time with D3D register slots mapped to Metal argument indices |
-| Audio | XAudio2 2.7 on CoreAudio: source voices with resampling, volume, looping, and voice callbacks on a dedicated engine thread |
+| Audio | XAudio2 2.7, 2.8 and 2.9 on CoreAudio: source voices with resampling, volume, looping, and voice callbacks on a dedicated engine thread; winmm timers and waveOut on AudioQueue |
 | Exceptions | Win64 unwinder over the game's own .pdata and unwind info, two-phase SEH dispatch, RtlUnwindEx, and non-local resume into recompiled frames |
 | Storefront | Steam API entry points with inert interfaces so offline play does not depend on a client |
 
