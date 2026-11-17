@@ -113,6 +113,18 @@ def plan_module(img):
             worklist.add(rva)
             reloc_seeds += 1
     print(f"code pointers from relocations seeded as functions: {reloc_seeds}")
+    rva_seeds = 0
+    tlo, thi = text_lo - base, text_hi - base
+    for name, va, size, ch in img.sections:
+        if ch & 0x20000000:
+            continue
+        end = min(va + size, len(img.mem)) - 3
+        for off in range(va, end, 4):
+            v = struct.unpack_from("<I", img.mem, off)[0]
+            if tlo <= v < thi and not v & 15 and v not in pdata_starts and v not in worklist and not inside_known(v):
+                worklist.add(v)
+                rva_seeds += 1
+    print(f"code RVAs in data seeded as functions: {rva_seeds}")
     lea_seeds = 0
     for rva in lea_seen:
         if rva not in pdata_starts and not inside_known(rva) and rva not in worklist:
