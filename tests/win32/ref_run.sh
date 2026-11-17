@@ -13,6 +13,7 @@ for t in $tests; do
         sleep 1
         ssh $o "$Y0_WIN_SSH" "schtasks /Query /TN y0$t | findstr Running" >/dev/null || break
     done
+    ssh $o "$Y0_WIN_SSH" "taskkill /IM $t.exe /F" >/dev/null 2>&1 || true
     ssh $o "$Y0_WIN_SSH" "schtasks /Delete /TN y0$t /F" >/dev/null
     scp -q $o "$Y0_WIN_SSH:AppData/Local/Temp/w32m/$t.log" ref/$t.log
     echo "$t: $(wc -l < ref/$t.log) lines"
