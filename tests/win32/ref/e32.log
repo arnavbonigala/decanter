@@ -1,0 +1,16 @@
+== msvc eh
+int caught 42
+char caught x
+deep caught 77 'deep' live 1 dtors 5
+after deep live 0
+base ref caught kind 2 code 3
+after sub live 0
+by value kind 1 code 4
+after value live 0
+pointer kind 2
+rethrow 5
+ctor throw live 0
+nested 25
+loop caught 100 live 0
+catch all
+== done

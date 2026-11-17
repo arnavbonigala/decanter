@@ -5,3 +5,4 @@ a32 /MT user32.lib winmm.lib xinput.lib dxgi.lib xaudio2.lib ole32.lib dxguid.li
 m32 /MT user32.lib m32dll.lib
 c32 /MD
 x32 /MD /EHsc
+e32 /MD /EHsc /d2FH4-
