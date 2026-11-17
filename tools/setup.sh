@@ -5,7 +5,7 @@ VKD3D_VER=1.19
 WINE_TAG=wine-10.0
 
 command -v brew >/dev/null || { echo "Homebrew is required: https://brew.sh"; exit 1; }
-brew list spirv-cross >/dev/null 2>&1 || brew install spirv-cross
+for p in spirv-cross vulkan-headers molten-vk; do brew list $p >/dev/null 2>&1 || brew install $p; done
 for p in autoconf automake libtool pkg-config bison flex; do brew list $p >/dev/null 2>&1 || brew install $p; done
 
 [ -x .venv/bin/python ] || python3 -m venv .venv
