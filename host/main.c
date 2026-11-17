@@ -33,6 +33,8 @@ extern const y0_export y0_winmm_exports[];
 extern const y0_export y0_hid_exports[];
 extern const y0_export y0_gdi_exports[];
 extern const y0_export y0_mono_exports[];
+extern const y0_export y0_winextra_exports[];
+extern const size_t y0_winextra_nexports;
 extern const size_t y0_mono_nexports;
 extern const size_t y0_gdi_nexports;
 extern const y0_export y0_winhttp_exports[];
@@ -65,8 +67,8 @@ const y0_export* y0_exports(size_t* n) {
     static y0_export* all;
     static size_t count;
     if (!all) {
-        const y0_export* parts[] = { y0_k32_exports, y0_k32obj_exports, y0_k32mem_exports, y0_k32file_exports, y0_k32nls_exports, y0_k32time_exports, y0_advapi_exports, y0_ws2_exports, y0_bcrypt_exports, y0_ole_exports, y0_winmm_exports, y0_hid_exports, y0_gdi_exports, y0_winhttp_exports, y0_xinput_exports, y0_xaudio_exports, y0_crt_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_d3d12_exports, y0_unwind_exports, y0_mono_exports };
-        size_t sizes[] = { y0_k32_nexports, y0_k32obj_nexports, y0_k32mem_nexports, y0_k32file_nexports, y0_k32nls_nexports, y0_k32time_nexports, y0_advapi_nexports, y0_ws2_nexports, y0_bcrypt_nexports, y0_ole_nexports, y0_winmm_nexports, y0_hid_nexports, y0_gdi_nexports, y0_winhttp_nexports, y0_xinput_nexports, y0_xaudio_nexports, y0_crt_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_d3d12_nexports, y0_unwind_nexports, y0_mono_nexports };
+        const y0_export* parts[] = { y0_k32_exports, y0_k32obj_exports, y0_k32mem_exports, y0_k32file_exports, y0_k32nls_exports, y0_k32time_exports, y0_advapi_exports, y0_ws2_exports, y0_bcrypt_exports, y0_ole_exports, y0_winmm_exports, y0_hid_exports, y0_gdi_exports, y0_winhttp_exports, y0_xinput_exports, y0_xaudio_exports, y0_crt_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_d3d12_exports, y0_unwind_exports, y0_mono_exports, y0_winextra_exports };
+        size_t sizes[] = { y0_k32_nexports, y0_k32obj_nexports, y0_k32mem_nexports, y0_k32file_nexports, y0_k32nls_nexports, y0_k32time_nexports, y0_advapi_nexports, y0_ws2_nexports, y0_bcrypt_nexports, y0_ole_nexports, y0_winmm_nexports, y0_hid_nexports, y0_gdi_nexports, y0_winhttp_nexports, y0_xinput_nexports, y0_xaudio_nexports, y0_crt_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_d3d12_nexports, y0_unwind_nexports, y0_mono_nexports, y0_winextra_nexports };
         for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) count += sizes[i];
         all = malloc(count * sizeof *all);
         size_t o = 0;
@@ -157,6 +159,7 @@ void y0_dispatch(y0_ctx* c, uint64_t va) {
         _Noreturn void y0_resume_at(y0_ctx* c, uint64_t target);
         y0_resume_at(c, va);
     }
+    if (!f) { int y0_mono_native_target(y0_ctx* c, uint64_t va); if (y0_mono_native_target(c, va)) return; }
     if (!f) { void y0_backtrace(void); y0_backtrace(); fprintf(stderr, "[y0] guest ret 0x%llx rcx 0x%llx rdx 0x%llx\n", (unsigned long long)*(uint64_t*)c->rsp, (unsigned long long)c->rcx, (unsigned long long)c->rdx); }
     if (!f) y0_fatal("dispatch to unknown target 0x%llx (rva 0x%llx)", (unsigned long long)va,
                      (unsigned long long)(va - y0_main.image_base));

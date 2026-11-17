@@ -8,6 +8,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
 #include <sys/time.h>
@@ -54,6 +55,45 @@ static int w_lchmod(const char* p, mode_t m) { P(p); return lchmod(p, m); }
 static int w_chflags(const char* p, unsigned int f) { P(p); return chflags(p, f); }
 static FILE* w_fopen(const char* p, const char* m) { P(p); return fopen(p, m); }
 static int w_mkstemps(char* t, int s) { return mkstemps(t, s); }
+#include <dlfcn.h>
+extern const char* y0_mono_dir;
+void* y0_steam_handle;
+void* y0_steam_shim(const char* name);
+static void* w_dlopen(const char* p, int mode) {
+    static const char* const own[] = { "libmono-native.dylib", "libMonoPosixHelper.dylib", "libmonobdwgc-2.0.dylib" };
+    if (p && y0_mono_dir) {
+        const char* leaf = strrchr(p, '/');
+        leaf = leaf ? leaf + 1 : p;
+        for (size_t i = 0; i < sizeof own / sizeof *own; i++)
+            if (!strcmp(leaf, own[i])) {
+                char b[1024];
+                snprintf(b, sizeof b, "%s/%s", y0_mono_dir, own[i]);
+                return dlopen(b, mode);
+            }
+    }
+    if (p) {
+        const char* leaf = strrchr(p, '/');
+        leaf = leaf ? leaf + 1 : p;
+        if (!strncasecmp(leaf, "steam_api64", 11) || !strncasecmp(leaf, "libsteam_api64", 14) || !strncasecmp(leaf, "steam_api.", 10)) {
+            const char* sp = getenv("Y0_STEAM_API");
+            char b[1024];
+            if (!sp) {
+                snprintf(b, sizeof b, "%s/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/Frameworks/Steam Helper.app/Contents/MacOS/libsteam_api.dylib", getenv("HOME"));
+                sp = b;
+            }
+            void* h = dlopen(sp, mode);
+            if (h) { y0_steam_handle = h; return h; }
+        }
+    }
+    P(p);
+    return dlopen(p, mode);
+}
+
+static void* w_dlsym(void* h, const char* name) {
+    void* r = dlsym(h, name);
+    if (!r && h && h == y0_steam_handle) r = y0_steam_shim(name);
+    return r;
+}
 
 static const struct { const char* name; void* fn; } hooks[] = {
     { "open", w_open }, { "openat", w_openat }, { "stat", w_stat }, { "lstat", w_lstat }, { "fstatat", w_fstatat }, { "access", w_access },
@@ -61,7 +101,7 @@ static const struct { const char* name; void* fn; } hooks[] = {
     { "realpath", w_realpath }, { "realpath$DARWIN_EXTSN", w_realpath }, { "chdir", w_chdir }, { "chmod", w_chmod }, { "readlink", w_readlink },
     { "symlink", w_symlink }, { "link", w_link }, { "truncate", w_truncate }, { "utimes", w_utimes }, { "utimensat", w_utimensat },
     { "statfs", w_statfs }, { "lchmod", w_lchmod }, { "chflags", w_chflags }, { "fopen", w_fopen }, { "opendir$INODE64", w_opendir },
-    { "stat$INODE64", w_stat }, { "lstat$INODE64", w_lstat }, { "statfs$INODE64", w_statfs }, { "mkstemps", w_mkstemps },
+    { "stat$INODE64", w_stat }, { "dlopen", w_dlopen }, { "dlsym", w_dlsym }, { "lstat$INODE64", w_lstat }, { "statfs$INODE64", w_statfs }, { "mkstemps", w_mkstemps },
 };
 
 static void rebind_section(const struct section_64* sec, intptr_t slide, const struct nlist_64* syms, const char* strs, const uint32_t* ind) {

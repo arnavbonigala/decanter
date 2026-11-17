@@ -49,7 +49,7 @@ def collect(files):
         elif a in U16:
             U16.add(b)
     protos = {}
-    pat = re.compile(r"(?:^|(?<=[;}{]))\s*([A-Za-z_][\w\s\*]*?)[\s\*]+\**\s*\b(mono_\w+)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*(?:MONO_\w+(?:\([^)]*\))?\s*)*([;{])", re.S)
+    pat = re.compile(r"(?:^|(?<=[;}{]))\s*([A-Za-z_][\w\s\*]*?)[\s\*]+\**\s*\b((?:unity_)?mono_\w+)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*(?:MONO_\w+(?:\([^)]*\))?\s*)*([;{])", re.S)
     for m in pat.finditer(text):
         ret, name, args = m.group(1), m.group(2), m.group(3)
         star = text[m.start(1):m.start(2)].count("*")
@@ -148,16 +148,27 @@ def sigchar(k):
 OVERRIDE = {"mono_add_internal_call", "mono_dl_fallback_register", "mono_set_assemblies_path_null_separated"}
 
 
-def main(src_dir, out_path):
-    files = glob.glob(os.path.join(src_dir, "**", "*.h"), recursive=True) + glob.glob(os.path.join(src_dir, "**", "unity-utils.c"), recursive=True) + \
-        glob.glob(os.path.join(src_dir, "**", "mono-debug.c"), recursive=True)
+STUBS = {"mono_gc_set_heap_validate_frequency", "mono_gc_set_heap_verifier_callback",
+         "mono_unity_lock_dynamic_function_access_tables64", "mono_unity_unlock_dynamic_function_access_tables64"}
+
+
+def exported(dylib):
+    import subprocess
+    out = subprocess.run(["nm", "-gU", dylib], capture_output=True, text=True, check=True).stdout
+    return {ln.split()[-1][1:] for ln in out.splitlines() if ln.split() and ln.split()[-1].startswith("_")}
+
+
+def main(src_dir, out_path, dylib):
+    files = glob.glob(os.path.join(src_dir, "**", "*.h"), recursive=True) + glob.glob(os.path.join(src_dir, "**", "*.c"), recursive=True)
     protos, enums, ptrs, structs, cbs = collect(files)
+    have = exported(dylib)
+    protos = {k: v for k, v in protos.items() if k in have}
     info = (enums, ptrs, structs, cbs)
     lines = ['#include "mono_bridge.h"', ""]
     rows = []
     skipped = []
     for i, name in enumerate(sorted(protos)):
-        if name in OVERRIDE:
+        if name in OVERRIDE or name in STUBS:
             lines.append(f"void m_{name}(y0_ctx* c);")
             rows.append(name)
             continue
@@ -212,6 +223,9 @@ def main(src_dir, out_path):
         lines.append(f"static void m_{name}(y0_ctx* c) {{ y0_ctx* p = y0_mono_enter(c); {body} y0_tls_ctx = p; }}")
         rows.append(name)
     lines.append("")
+    for name in sorted(STUBS - set(rows)):
+        lines.append(f"void m_{name}(y0_ctx* c);")
+        rows.append(name)
     lines.append(f"void* y0_mono_ptr[{len(rows)}];")
     lines.append("const char* const y0_mono_names[] = {")
     lines += [f'    "{name}",' for name in rows]
@@ -226,4 +240,4 @@ def main(src_dir, out_path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main(sys.argv[1], sys.argv[2], sys.argv[3])

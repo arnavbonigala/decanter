@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -10,6 +11,8 @@ extern const size_t y0_mono_nexports;
 y0_ctx* y0_adopt_thread(void);
 
 static pthread_once_t once = PTHREAD_ONCE_INIT;
+static int mtrace = -1;
+#define MT(...) do { if (mtrace < 0) mtrace = getenv("Y0_MONO_TRACE") != NULL; if (mtrace) fprintf(stderr, "[mono] " __VA_ARGS__); } while (0)
 static void* lib;
 
 void y0_mono_hook_fs(const char* leaf);
@@ -17,13 +20,13 @@ const char* y0_mono_dir;
 
 static void load(void) {
     y0_mono_dir = getenv("Y0_MONO_DIR");
-    if (!y0_mono_dir) { y0_log("mono: set Y0_MONO_DIR to the native Mono runtime folder"); abort(); }
+    if (!y0_mono_dir) { y0_fatal("mono: set Y0_MONO_DIR to the native Mono runtime folder"); }
     static const char* const libs[] = { "libmonobdwgc-2.0.dylib", "libmono-native.dylib", "libMonoPosixHelper.dylib" };
     for (int i = 0; i < 3; i++) {
         char path[1024];
         snprintf(path, sizeof path, "%s/%s", y0_mono_dir, libs[i]);
         void* h = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
-        if (!h) { y0_log("mono: %s", dlerror()); if (!i) abort(); continue; }
+        if (!h) { if (!i) y0_fatal("mono: %s", dlerror()); y0_log("mono: %s", dlerror()); continue; }
         if (!i) lib = h;
         y0_mono_hook_fs(libs[i]);
     }
@@ -38,6 +41,18 @@ static void load(void) {
     dllmap(NULL, "MonoPosixHelper", NULL, path, NULL);
     void install_gc_roots(void);
     install_gc_roots();
+    void install_host_fallback(void);
+    install_host_fallback();
+    if (!getenv("SteamAppId")) {
+        char wp[1024], hp[1024], id[32] = "";
+        snprintf(wp, sizeof wp, "C:\\%s\\steam_appid.txt", y0_game_name);
+        int k32_to_host(const char* in, char* hp);
+        FILE* f = k32_to_host(wp, hp) ? fopen(hp, "r") : NULL;
+        if (f) {
+            if (fscanf(f, "%31s", id) == 1) { setenv("SteamAppId", id, 1); setenv("SteamGameId", id, 1); }
+            fclose(f);
+        }
+    }
     y0_log("mono: native runtime from %s, %zu/%zu functions", y0_mono_dir, y0_mono_nexports - miss, y0_mono_nexports);
 }
 
@@ -81,7 +96,7 @@ uint64_t y0_mono_callback(uint64_t fn, const char* sig) {
     int i = 0;
     while (i < ncb && !(cbs[i].fn == fn && !strcmp(cbs[i].sig, sig))) i++;
     if (i == ncb) {
-        if (ncb == NCB) { pthread_mutex_unlock(&cbm); y0_log("mono: callback table full"); abort(); }
+        if (ncb == NCB) { pthread_mutex_unlock(&cbm); y0_fatal("mono: callback table full"); }
         cbs[i].fn = fn;
         snprintf(cbs[i].sig, sizeof cbs[i].sig, "%s", sig);
         ncb++;
@@ -123,8 +138,8 @@ MF(int, p_table_info_get_rows, void*);
 MF(void, p_metadata_decode_row, void*, int, uint32_t*, int);
 MF(const char*, p_metadata_string_heap, void*, uint32_t);
 MF(void*, p_get_method, void*, uint32_t, void*);
-MF(int32_t, p_class_native_size, void*, uint32_t*);
 MF(void*, p_dl_fallback_register, void*, void*, void*, void*);
+MF(int, p_class_init, void*);
 
 static void bind(void) {
     if (p_add_internal_call) return;
@@ -139,15 +154,15 @@ static void bind(void) {
     B(p_field_get_type, "mono_field_get_type"); B(p_assembly_foreach, "mono_assembly_foreach"); B(p_assembly_get_image, "mono_assembly_get_image");
     B(p_image_get_table_rows, "mono_image_get_table_rows"); B(p_class_get, "mono_class_get"); B(p_add_internal_call, "mono_add_internal_call");
     B(p_image_get_table_info, "mono_image_get_table_info"); B(p_table_info_get_rows, "mono_table_info_get_rows"); B(p_metadata_decode_row, "mono_metadata_decode_row");
-    B(p_metadata_string_heap, "mono_metadata_string_heap"); B(p_get_method, "mono_get_method"); B(p_class_native_size, "mono_class_native_size");
-    B(p_dl_fallback_register, "mono_dl_fallback_register");
+    B(p_metadata_string_heap, "mono_metadata_string_heap"); B(p_get_method, "mono_get_method");
+    B(p_dl_fallback_register, "mono_dl_fallback_register"); B(p_class_init, "mono_class_init");
 #undef B
 }
 
 enum { K_VOID, K_INT, K_F32, K_F64, K_STRUCT };
 typedef struct { uint8_t kind, sign, hfa, hfa64; uint16_t size; } targ;
 typedef struct { uint64_t fn; char* name; char* dll; int state, nargs; targ ret, a[24]; } icall_t;
-#define NIC 8192
+#define NIC 32768
 static icall_t ics[NIC];
 static int nic;
 static pthread_mutex_t icm = PTHREAD_MUTEX_INITIALIZER;
@@ -167,6 +182,8 @@ static int hfa_scan(void* k, int* kind, int* n) {
             if (++*n > 4) return 0;
         } else if ((ty == 0x11 || ty == 0x15) && !p_type_is_byref(t)) {
             void* fk = p_class_from_mono_type(t);
+            if (!fk) return 0;
+            p_class_init(fk);
             if (p_class_is_enum(fk) || !hfa_scan(fk, kind, n)) return 0;
         } else return 0;
     }
@@ -175,7 +192,7 @@ static int hfa_scan(void* k, int* kind, int* n) {
 
 static targ classify(void* t, int pinv) {
     targ r = { K_INT, 0, 0, 0, 8 };
-    if (p_type_is_byref(t)) return r;
+    if (!t || p_type_is_byref(t)) return r;
     switch (p_type_get_type(t)) {
     case 0x01: r.kind = K_VOID; r.size = 0; return r;
     case 0x02: r.size = pinv ? 4 : 1; r.sign = pinv; return r;
@@ -189,11 +206,12 @@ static targ classify(void* t, int pinv) {
     case 0x0d: r.kind = K_F64; r.size = 8; return r;
     case 0x11: case 0x15: {
         void* k = p_class_from_mono_type(t);
-        if (!p_class_is_valuetype(k)) return r;
+        if (!k || !p_class_is_valuetype(k)) return r;
+        p_class_init(k);
         if (p_class_is_enum(k)) return classify(p_class_enum_basetype(k), pinv);
         uint32_t al;
         r.kind = K_STRUCT;
-        r.size = (uint16_t)(pinv ? p_class_native_size(k, &al) : p_class_value_size(k, &al));
+        r.size = (uint16_t)p_class_value_size(k, &al);
         int kind = -1, n = 0;
         if (hfa_scan(k, &kind, &n) && n > 0 && r.size == n * (kind ? 8 : 4)) { r.hfa = (uint8_t)n; r.hfa64 = (uint8_t)kind; }
         return r;
@@ -261,11 +279,26 @@ static void scan_asm(void* as, void* ud) {
     }
 }
 
+static void dll_stem(const char* in, char* out, size_t cap) {
+    const char* b = in;
+    for (const char* p = in; *p; p++) if (*p == '/' || *p == '\\') b = p + 1;
+    if (!strncmp(b, "lib", 3) && strchr(b, '.') && (strstr(b, ".dylib") || strstr(b, ".so") || strstr(b, ".bundle"))) b += 3;
+    snprintf(out, cap, "%s", b);
+    static const char* const ext[] = { ".dll", ".dylib", ".so", ".bundle" };
+    for (int changed = 1; changed;) {
+        changed = 0;
+        size_t l = strlen(out);
+        for (int i = 0; i < 4; i++) {
+            size_t e = strlen(ext[i]);
+            if (l > e && !strcasecmp(out + l - e, ext[i])) { out[l - e] = 0; changed = 1; break; }
+        }
+    }
+}
 static int same_dll(const char* a, const char* b) {
-    size_t la = strlen(a), lb = strlen(b);
-    if (la > 4 && !strcasecmp(a + la - 4, ".dll")) la -= 4;
-    if (lb > 4 && !strcasecmp(b + lb - 4, ".dll")) lb -= 4;
-    return la == lb && !strncasecmp(a, b, la);
+    char x[256], y[256];
+    dll_stem(a, x, sizeof x);
+    dll_stem(b, y, sizeof y);
+    return !strcasecmp(x, y);
 }
 static void scan_pinvoke(void* as, void* ud) {
     search_t* st = ud;
@@ -288,6 +321,7 @@ static void scan_pinvoke(void* as, void* ud) {
 }
 
 static int resolve(icall_t* ic) {
+    MT("resolve %s%s%s\n", ic->dll ? ic->dll : "", ic->dll ? "!" : "", ic->name);
     search_t st = { ic, NULL, 0 };
     p_assembly_foreach(ic->dll ? scan_pinvoke : scan_asm, &st);
     int pinv = ic->dll != NULL;
@@ -308,7 +342,7 @@ void m_mono_add_internal_call(y0_ctx* c) {
     pthread_once(&once, load);
     bind();
     pthread_mutex_lock(&icm);
-    if (nic == NIC) { pthread_mutex_unlock(&icm); y0_log("icall: table full"); abort(); }
+    if (nic == NIC) { pthread_mutex_unlock(&icm); y0_fatal("icall: table full"); }
     int i = nic++;
     ics[i].fn = c->rdx;
     ics[i].name = strdup((const char*)c->rcx);
@@ -320,7 +354,7 @@ static void* new_stub(uint64_t fn, const char* name, const char* dll) {
     pthread_mutex_lock(&icm);
     for (int k = 0; k < nic; k++)
         if (ics[k].fn == fn && ics[k].dll && dll && !strcmp(ics[k].name, name) && same_dll(ics[k].dll, dll)) { pthread_mutex_unlock(&icm); return y0_icall_stubs + 8 * k; }
-    if (nic == NIC) { pthread_mutex_unlock(&icm); y0_log("icall: table full"); abort(); }
+    if (nic == NIC) { pthread_mutex_unlock(&icm); y0_fatal("icall: table full"); }
     int i = nic++;
     ics[i].fn = fn;
     ics[i].name = strdup(name);
@@ -329,38 +363,67 @@ static void* new_stub(uint64_t fn, const char* name, const char* dll) {
     return y0_icall_stubs + 8 * i;
 }
 
+static uint64_t host_call(const char* dll, const char* name, uint64_t a0, uint64_t a1) {
+    size_t n;
+    const y0_export* ex = y0_exports(&n);
+    for (size_t i = 0; i < n; i++)
+        if (!strcasecmp(ex[i].dll, dll) && !strcmp(ex[i].name, name)) {
+            y0_ctx s = *y0_adopt_thread();
+            s.rcx = a0;
+            s.rdx = a1;
+            ex[i].fn(&s);
+            return s.rax;
+        }
+    return 0;
+}
+
 typedef struct { uint64_t load, sym, close, ud; } dlfb;
 typedef struct { void* h; char* name; } dlh;
-static dlh dlhs[256];
+static dlh dlhs[1024];
 static int ndlh;
 static void* fb_load(const char* name, int flags, char** err, void* ud) {
     dlfb* f = ud;
-    if (!f->load) return NULL;
-    uint64_t a[4] = { (uint64_t)name, (uint64_t)(uint32_t)flags, (uint64_t)err, f->ud };
-    void* h = (void*)y0_guest_call(y0_adopt_thread(), f->load, 4, a);
-    if (h) {
-        pthread_mutex_lock(&icm);
-        int k = 0;
-        while (k < ndlh && dlhs[k].h != h) k++;
-        if (k == ndlh && ndlh < 256) { dlhs[ndlh].h = h; dlhs[ndlh].name = strdup(name); ndlh++; }
-        pthread_mutex_unlock(&icm);
+    void* h = NULL;
+    if (f->load) {
+        uint64_t a[4] = { (uint64_t)name, (uint64_t)(uint32_t)flags, (uint64_t)err, f->ud };
+        h = (void*)y0_guest_call(y0_adopt_thread(), f->load, 4, a);
     }
-    return h;
+    if (!h) h = (void*)host_call("kernel32", "LoadLibraryA", (uint64_t)name, 0);
+    MT("load %s -> %p\n", name, h);
+    if (!h) return NULL;
+    pthread_mutex_lock(&icm);
+    int k = 0;
+    while (k < ndlh && !(dlhs[k].h == h && !strcmp(dlhs[k].name, name))) k++;
+    if (k == ndlh) {
+        if (ndlh == 1024) { pthread_mutex_unlock(&icm); y0_fatal("mono: too many native libraries"); }
+        dlhs[k].h = h;
+        dlhs[k].name = strdup(name);
+        ndlh++;
+    }
+    pthread_mutex_unlock(&icm);
+    return &dlhs[k];
 }
-static void* fb_sym(void* h, const char* name, char** err, void* ud) {
+static void* fb_sym(void* hd, const char* name, char** err, void* ud) {
     dlfb* f = ud;
-    uint64_t a[4] = { (uint64_t)h, (uint64_t)name, (uint64_t)err, f->ud };
-    uint64_t va = y0_guest_call(y0_adopt_thread(), f->sym, 4, a);
-    if (!va) return NULL;
-    const char* dll = "?";
-    for (int k = 0; k < ndlh; k++) if (dlhs[k].h == h) dll = dlhs[k].name;
-    return new_stub(va, name, dll);
+    dlh* d = hd;
+    uint64_t a[4] = { (uint64_t)d->h, (uint64_t)name, (uint64_t)err, f->ud };
+    uint64_t va = f->sym ? y0_guest_call(y0_adopt_thread(), f->sym, 4, a) : 0;
+    if (!va) va = host_call("kernel32", "GetProcAddress", (uint64_t)d->h, (uint64_t)name);
+    MT("sym %s!%s -> %llx\n", d->name, name, (unsigned long long)va);
+    return va ? new_stub(va, name, d->name) : NULL;
 }
-static void* fb_close(void* h, void* ud) {
+static void* fb_close(void* hd, void* ud) {
     dlfb* f = ud;
-    if (f->close) { uint64_t a[2] = { (uint64_t)h, f->ud }; y0_guest_call(y0_adopt_thread(), f->close, 2, a); }
+    dlh* d = hd;
+    if (f->close) { uint64_t a[2] = { (uint64_t)d->h, f->ud }; y0_guest_call(y0_adopt_thread(), f->close, 2, a); }
     return NULL;
 }
+void install_host_fallback(void) {
+    static dlfb host;
+    void* (*reg)(void*, void*, void*, void*) = dlsym(lib, "mono_dl_fallback_register");
+    if (reg) reg((void*)fb_load, (void*)fb_sym, (void*)fb_close, &host);
+}
+
 void m_mono_dl_fallback_register(y0_ctx* c) {
     pthread_once(&once, load);
     bind();
@@ -387,7 +450,7 @@ void y0_icall_dispatch(icregs* r, int slot, uint8_t* stk) {
         pthread_mutex_lock(&icm);
         if (ic->state <= 0) ic->state = resolve(ic) ? 1 : -1;
         pthread_mutex_unlock(&icm);
-        if (ic->state < 0) { y0_log("icall: cannot call %s", ic->name); abort(); }
+        if (ic->state < 0) { y0_fatal("icall: cannot call %s", ic->name); }
     }
     y0_ctx* c = y0_adopt_thread();
     y0_ctx s = *c;
@@ -428,7 +491,7 @@ void y0_icall_dispatch(icregs* r, int slot, uint8_t* stk) {
             }
             if (a->size == 1 || a->size == 2 || a->size == 4 || a->size == 8) { memcpy(&v, src, a->size); w[nw++] = v; }
             else {
-                if (src == bufs[i] && a->size > 64) { y0_log("icall: %s struct arg too big", ic->name); abort(); }
+                if (src == bufs[i] && a->size > 64) { y0_fatal("icall: %s struct arg too big", ic->name); }
                 w[nw++] = (uint64_t)src;
             }
         }
@@ -512,4 +575,111 @@ void install_gc_roots(void) {
     if (!get || !set || !gc_push_all_stack || !gc_push_all) { y0_log("mono: no GC root hooks, guest stacks unscanned"); return; }
     prev_push = (void (*)(void))get();
     set(push_guest_roots);
+}
+
+void m_mono_gc_set_heap_validate_frequency(y0_ctx* c) { (void)c; }
+void m_mono_gc_set_heap_verifier_callback(y0_ctx* c) { (void)c; }
+void m_mono_unity_lock_dynamic_function_access_tables64(y0_ctx* c) { (void)c; }
+void m_mono_unity_unlock_dynamic_function_access_tables64(y0_ctx* c) { (void)c; }
+
+void y0_native_call(icregs* r, void* fn, const uint8_t* stk, size_t n);
+MF(void*, p_jit_info_table_find, void*, void*);
+MF(void*, p_jit_info_get_method, void*);
+MF(void*, p_get_root_domain, void);
+
+typedef struct { uint64_t va; int nargs; targ ret, a[24]; } ntarget;
+static ntarget nts[4096];
+static int nnts;
+static pthread_mutex_t ntm = PTHREAD_MUTEX_INITIALIZER;
+
+static ntarget* native_sig(uint64_t va) {
+    pthread_mutex_lock(&ntm);
+    for (int i = 0; i < nnts; i++) if (nts[i].va == va) { pthread_mutex_unlock(&ntm); return &nts[i]; }
+    pthread_mutex_unlock(&ntm);
+    if (!p_jit_info_table_find) {
+        *(void**)&p_jit_info_table_find = dlsym(lib, "mono_jit_info_table_find");
+        *(void**)&p_jit_info_get_method = dlsym(lib, "mono_jit_info_get_method");
+        *(void**)&p_get_root_domain = dlsym(lib, "mono_get_root_domain");
+    }
+    void* ji = p_jit_info_table_find(p_get_root_domain(), (void*)va);
+    void* m = ji ? p_jit_info_get_method(ji) : NULL;
+    if (!m) return NULL;
+    ntarget t = { va, 0, { 0 }, { { 0 } } };
+    void* sig = p_method_signature(m);
+    void* it = NULL;
+    void* ty;
+    if (p_signature_is_instance(sig)) t.a[t.nargs++] = (targ){ K_INT, 0, 0, 0, 8 };
+    while ((ty = p_signature_get_params(sig, &it))) { if (t.nargs == 24) return NULL; t.a[t.nargs++] = classify(ty, 1); }
+    t.ret = classify(p_signature_get_return_type(sig), 1);
+    pthread_mutex_lock(&ntm);
+    ntarget* r = NULL;
+    if (nnts < 4096) { nts[nnts] = t; r = &nts[nnts++]; }
+    pthread_mutex_unlock(&ntm);
+    return r;
+}
+
+static void put_stack(uint8_t* stk, size_t* off, const void* v, size_t size, size_t align) {
+    *off = (*off + align - 1) & ~(align - 1);
+    memcpy(stk + *off, v, size);
+    *off += size;
+}
+
+int y0_mono_native_target(y0_ctx* c, uint64_t va) {
+    if (!lib) return 0;
+    bind();
+    ntarget* t = native_sig(va);
+    if (!t) return 0;
+    icregs r;
+    memset(&r, 0, sizeof r);
+    _Alignas(16) uint8_t stk[512], ret[256], tmp[24][64];
+    size_t so = 0;
+    int ngrn = 0, nsrn = 0;
+    int hidden = t->ret.kind == K_STRUCT && !(t->ret.size == 1 || t->ret.size == 2 || t->ret.size == 4 || t->ret.size == 8);
+    int slot = hidden ? 1 : 0;
+#define SLOT(i) ((i) == 0 ? c->rcx : (i) == 1 ? c->rdx : (i) == 2 ? c->r8 : (i) == 3 ? c->r9 : *(uint64_t*)(c->rsp + 8 + 8 * (uint64_t)(i)))
+    for (int i = 0; i < t->nargs; i++, slot++) {
+        const targ* a = &t->a[i];
+        uint64_t v = SLOT(slot);
+        if (a->kind == K_INT) {
+            if (ngrn < 8) r.x[ngrn++] = sext(v, a);
+            else put_stack(stk, &so, &v, a->size, a->size);
+        } else if (a->kind == K_F32 || a->kind == K_F64) {
+            if (slot < 4) memcpy(&v, &c->xmm[slot], 8);
+            if (a->kind == K_F32) v &= 0xffffffffu;
+            if (nsrn < 8) r.d[nsrn++] = v;
+            else put_stack(stk, &so, &v, a->size, a->size);
+        } else {
+            const uint8_t* src = (a->size == 1 || a->size == 2 || a->size == 4 || a->size == 8) ? (const uint8_t*)&v : (const uint8_t*)v;
+            if (a->hfa) {
+                int es = a->hfa64 ? 8 : 4;
+                if (nsrn + a->hfa <= 8) { for (int k = 0; k < a->hfa; k++) { r.d[nsrn + k] = 0; memcpy(&r.d[nsrn + k], src + k * es, (size_t)es); } nsrn += a->hfa; }
+                else { nsrn = 8; put_stack(stk, &so, src, a->size, (size_t)es); }
+            } else if (a->size <= 16) {
+                int k = (a->size + 7) / 8;
+                if (ngrn + k <= 8) { memcpy(&r.x[ngrn], src, a->size); ngrn += k; }
+                else { ngrn = 8; put_stack(stk, &so, src, a->size, 8); }
+            } else {
+                if (a->size > 64) y0_fatal("native call: struct arg of %u bytes", a->size);
+                memcpy(tmp[i], src, a->size);
+                uint64_t p = (uint64_t)tmp[i];
+                if (ngrn < 8) r.x[ngrn++] = p;
+                else put_stack(stk, &so, &p, 8, 8);
+            }
+        }
+        if (so > sizeof stk - 64) y0_fatal("native call: too many stack args");
+    }
+#undef SLOT
+    const targ* rt = &t->ret;
+    if (rt->kind == K_STRUCT && !rt->hfa && rt->size > 16) r.x8 = (uint64_t)ret;
+    y0_native_call(&r, (void*)va, stk, so);
+    if (rt->kind == K_INT) c->rax = sext(r.x[0], rt);
+    else if (rt->kind == K_F32 || rt->kind == K_F64) { memset(&c->xmm[0], 0, 16); memcpy(&c->xmm[0], &r.d[0], rt->kind == K_F32 ? 4 : 8); }
+    else if (rt->kind == K_STRUCT) {
+        if (rt->hfa) { int es = rt->hfa64 ? 8 : 4; for (int k = 0; k < rt->hfa; k++) memcpy(ret + k * es, &r.d[k], (size_t)es); }
+        else if (rt->size <= 16) memcpy(ret, r.x, rt->size);
+        if (hidden) { memcpy((void*)c->rcx, ret, rt->size); c->rax = c->rcx; }
+        else { c->rax = 0; memcpy(&c->rax, ret, rt->size); }
+    }
+    c->rsp += 8;
+    return 1;
 }
