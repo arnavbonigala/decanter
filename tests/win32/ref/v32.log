@@ -44,4 +44,46 @@ ex vartype 0 2
 empty ok 1 data 1
 create empty vt 1
 lock unlock 80070057 80070057 80070057
+== version
+size 820 handle 0 err 0
+get 1 err 0
+header len 408 vlen 52 type 0 key 'VS_VERSION_INFO'
+tail 46 45 32 58 cc cc cc cc
+fixed sig feef04bd ver 10000 fv 10002.30004 pv 50006.70008 mask 3f os 40004 type 1
+qw root ok 1 len 52 off 40
+qw root ok 1 len 52 off 40
+qw '\VarFileInfo\Translation' ok 1 len 4 off 404 val 4b00409
+qw '\StringFileInfo\040904b0\ProductName' ok 1 len 4 off 312 str 'v32'
+qw '\StringFileInfo\040904B0\companyname' ok 1 len 8 off 184 str 'y0 test'
+qw 'StringFileInfo\040904b0\FileDescription' ok 1 len 20 off 240 str 'Version parity test'
+qw '\StringFileInfo\040904b0\Empty' ok 1 len 0 off 336 str ''
+qw '\StringFileInfo\040904b0\Missing' ok 0 len 0 err 1813 null 1
+qw '\StringFileInfo\040904b0' ok 1 len 0 off 150 str ''
+qw '\StringFileInfo\\040904b0\ProductName' ok 1 len 4 off 312 str 'v32'
+qw '\StringFileInfo\040904b0\ProductName\' ok 1 len 4 off 312 str 'v32'
+qa '\' ok 1 len 52 off 40
+qa '\VarFileInfo\Translation' ok 1 len 4 off 404
+qa '\StringFileInfo\040904b0\ProductName' ok 1 len 4 off 724 str 'v32'
+qa '\StringFileInfo\040904b0\FileDescription' ok 1 len 20 off 652 str 'Version parity test'
+qa '\StringFileInfo\040904b0\Nope' ok 0 len 0 err 1813
+size a 820
+get a 1 same 1
+qa '\StringFileInfo\040904b0\CompanyName' ok 1 len 8 off 596 str 'y0 test'
+qw '\StringFileInfo\040904b0\CompanyName' ok 1 len 8 off 184 str 'y0 test'
+get small 0 err 122 head cc cc tail cc
+size missing 0 err 2
+size text 0 err 1812
+size ex 820 err 0
+get ex 1 same 1
+langname 409 23 'English (United States)'
+langname 809 24 'English (United Kingdom)'
+langname 407 16 'German (Germany)'
+langname 40c 15 'French (France)'
+langname 411 16 'Japanese (Japan)'
+langname 0 16 'Language Neutral'
+langname 9 7 'English'
+langname 7f 38 'Invariant Language (Invariant Country)'
+langname ffff 16 'Language Neutral'
+langname a 23 'English (United States)'
+langname short 4 'Engl'
 == done

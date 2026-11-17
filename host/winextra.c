@@ -69,9 +69,151 @@ static void h_QueryDisplayConfig(y0_ctx* c) { RET(c, 50); }
 static void h_DisplayConfigGetDeviceInfo(y0_ctx* c) { RET(c, 50); }
 static void h_DragDetect(y0_ctx* c) { RET(c, 0); }
 
-static void h_GetFileVersionInfoSizeA(y0_ctx* c) { if (c->rdx) *(uint32_t*)c->rdx = 0; SETERR(1813); RET(c, 0); }
-static void h_GetFileVersionInfoA(y0_ctx* c) { SETERR(1813); RET(c, 0); }
-static void h_VerQueryValueA(y0_ctx* c) { RET(c, 0); }
+static uint32_t pe_rva_off(const uint8_t* f, size_t n, uint32_t pe, uint32_t rva) {
+    uint16_t ns = *(const uint16_t*)(f + pe + 6), opt = *(const uint16_t*)(f + pe + 20);
+    for (uint32_t i = 0; i < ns; i++) {
+        const uint8_t* s = f + pe + 24 + opt + 40 * i;
+        if (s + 40 > f + n) return 0;
+        uint32_t va = *(const uint32_t*)(s + 12), vs = *(const uint32_t*)(s + 8), raw = *(const uint32_t*)(s + 20), rs = *(const uint32_t*)(s + 16);
+        if (rva >= va && rva < va + (vs > rs ? vs : rs)) return rva - va + raw;
+    }
+    return 0;
+}
+static uint32_t res_first(const uint8_t* f, size_t n, uint32_t root, uint32_t dir, int want) {
+    if (root + dir + 16 > n) return 0;
+    const uint8_t* d = f + root + dir;
+    uint32_t cnt = *(const uint16_t*)(d + 12) + *(const uint16_t*)(d + 14);
+    for (uint32_t i = 0; i < cnt; i++) {
+        const uint8_t* e = d + 16 + 8 * i;
+        if (e + 8 > f + n) return 0;
+        uint32_t id = *(const uint32_t*)e, off = *(const uint32_t*)(e + 4);
+        if (want < 0 || (!(id >> 31) && id == (uint32_t)want)) return off;
+    }
+    return 0;
+}
+static uint32_t ver_load(const char* win, uint8_t** out, uint32_t* len) {
+    char hp[1024];
+    k32_to_host(win, hp);
+    FILE* fp = fopen(hp, "rb");
+    if (!fp) return 2;
+    fseek(fp, 0, SEEK_END);
+    long n = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    uint8_t* f = n > 0 ? malloc((size_t)n) : NULL;
+    if (!f || fread(f, 1, (size_t)n, fp) != (size_t)n) { fclose(fp); free(f); return 1812; }
+    fclose(fp);
+    uint32_t err = 1812, pe;
+    if (n < 0x40 || f[0] != 'M' || f[1] != 'Z' || (pe = *(uint32_t*)(f + 0x3c)) > (uint32_t)n - 0x108 || memcmp(f + pe, "PE\0\0", 4)) goto done;
+    err = 1813;
+    uint32_t dd = pe + 24 + (*(uint16_t*)(f + pe + 24) == 0x20b ? 112 : 96);
+    uint32_t root = *(uint32_t*)(f + dd + 16) ? pe_rva_off(f, (size_t)n, pe, *(uint32_t*)(f + dd + 16)) : 0;
+    if (!root) goto done;
+    uint32_t t = res_first(f, (size_t)n, root, 0, 16);
+    if (!(t >> 31)) goto done;
+    uint32_t nm = res_first(f, (size_t)n, root, t & 0x7fffffff, -1);
+    if (!(nm >> 31)) goto done;
+    uint32_t lg = res_first(f, (size_t)n, root, nm & 0x7fffffff, -1);
+    if (!lg || (lg >> 31) || root + lg + 8 > (uint32_t)n) goto done;
+    uint32_t data = pe_rva_off(f, (size_t)n, pe, *(uint32_t*)(f + root + lg)), sz = *(uint32_t*)(f + root + lg + 4);
+    if (!data || data + sz > (uint32_t)n || sz < 6) goto done;
+    *out = malloc(sz);
+    memcpy(*out, f + data, sz);
+    *len = sz;
+    err = 0;
+done:
+    free(f);
+    return err;
+}
+static void ver_size(y0_ctx* c, const char* win, uint64_t ph) {
+    uint8_t* r;
+    uint32_t n;
+    if (ph) *(uint32_t*)ph = 0;
+    uint32_t e = ver_load(win, &r, &n);
+    if (e) { SETERR(e); RET(c, 0); return; }
+    uint32_t wl = *(uint16_t*)r;
+    free(r);
+    RET(c, wl * 2 + 4);
+}
+static void ver_get(y0_ctx* c, const char* win, uint32_t cap, uint8_t* out) {
+    uint8_t* r;
+    uint32_t n;
+    uint32_t e = ver_load(win, &r, &n);
+    if (e) { SETERR(e); RET(c, 0); return; }
+    uint32_t wl = *(uint16_t*)r;
+    if (wl > n) wl = n;
+    if (cap < wl) { free(r); SETERR(122); RET(c, 0); return; }
+    memcpy(out, r, wl);
+    if (cap >= wl + 4) memcpy(out + wl, "FE2X", 4);
+    free(r);
+    RET(c, 1);
+}
+static void h_GetFileVersionInfoSizeW(y0_ctx* c) { W2U(c->rcx, p); ver_size(c, p, c->rdx); }
+static void h_GetFileVersionInfoSizeA(y0_ctx* c) { ver_size(c, (const char*)c->rcx, c->rdx); }
+static void h_GetFileVersionInfoSizeExW(y0_ctx* c) { W2U(c->rdx, p); ver_size(c, p, c->r8); }
+static void h_GetFileVersionInfoSizeExA(y0_ctx* c) { ver_size(c, (const char*)c->rdx, c->r8); }
+static void h_GetFileVersionInfoW(y0_ctx* c) { W2U(c->rcx, p); ver_get(c, p, (uint32_t)c->r8, (uint8_t*)c->r9); }
+static void h_GetFileVersionInfoA(y0_ctx* c) { ver_get(c, (const char*)c->rcx, (uint32_t)c->r8, (uint8_t*)c->r9); }
+static void h_GetFileVersionInfoExW(y0_ctx* c) { W2U(c->rdx, p); ver_get(c, p, (uint32_t)c->r9, (uint8_t*)ARG(c, 4)); }
+static void h_GetFileVersionInfoExA(y0_ctx* c) { ver_get(c, (const char*)c->rdx, (uint32_t)c->r9, (uint8_t*)ARG(c, 4)); }
+static uint32_t al4(uint32_t x) { return (x + 3) & ~3u; }
+static uint16_t wlow(uint16_t ch) { return ch >= 'A' && ch <= 'Z' ? ch + 32 : ch; }
+static const uint8_t* ver_find(const uint8_t* blk, const uint16_t* path, const uint8_t** val) {
+    const uint8_t* node = blk;
+    for (;;) {
+        while (*path == '\\') path++;
+        if (!*path) break;
+        const uint16_t* end = path;
+        while (*end && *end != '\\') end++;
+        uint32_t len = *(const uint16_t*)node, vl = *(const uint16_t*)(node + 2), ty = *(const uint16_t*)(node + 4);
+        uint32_t ko = 6;
+        while (*(const uint16_t*)(node + ko)) ko += 2;
+        uint32_t off = al4(al4(ko + 2) + vl * (ty ? 2 : 1));
+        const uint8_t* hit = NULL;
+        while (off + 6 < len) {
+            const uint8_t* ch = node + off;
+            uint32_t cl = *(const uint16_t*)ch;
+            if (!cl) break;
+            const uint16_t* k = (const uint16_t*)(ch + 6);
+            size_t i = 0;
+            while (path + i < end && k[i] && wlow(k[i]) == wlow(path[i])) i++;
+            if (path + i == end && !k[i]) { hit = ch; break; }
+            off = al4(off + cl);
+        }
+        if (!hit) return NULL;
+        node = hit;
+        path = end;
+    }
+    uint32_t ko = 6;
+    while (*(const uint16_t*)(node + ko)) ko += 2;
+    *val = node + (*(const uint16_t*)(node + 2) ? al4(ko + 2) : ko);
+    return node;
+}
+static int ver_query(y0_ctx* c, const uint8_t* blk, const uint16_t* path, int ansi) {
+    uint64_t* pp = (uint64_t*)c->r8;
+    uint32_t* pl = (uint32_t*)c->r9;
+    const uint8_t* v;
+    const uint8_t* node = blk && path ? ver_find(blk, path, &v) : NULL;
+    if (!node) { if (pp) *pp = 0; if (pl) *pl = 0; SETERR(1813); return 0; }
+    uint32_t vl = *(const uint16_t*)(node + 2);
+    if (ansi && node != blk && *(const uint16_t*)(node + 4) == 1) {
+        uint32_t pos = (uint32_t)(v - blk), wl = *(const uint16_t*)blk;
+        char* dst = (char*)blk + wl + 4 + pos;
+        int n = k32_w2a((const uint16_t*)v, (int)vl, dst, (int)(wl - pos));
+        if (!vl) { *dst = 0; n = 1; }
+        if (pp) *pp = (uint64_t)dst;
+        if (pl) *pl = (uint32_t)n;
+        return 1;
+    }
+    if (pp) *pp = (uint64_t)v;
+    if (pl) *pl = vl;
+    return 1;
+}
+static void h_VerQueryValueW(y0_ctx* c) { RET(c, ver_query(c, (const uint8_t*)c->rcx, (const uint16_t*)c->rdx, 0)); }
+static void h_VerQueryValueA(y0_ctx* c) {
+    uint16_t w[512];
+    if (c->rdx) k32_u2w((const char*)c->rdx, w, 512);
+    RET(c, ver_query(c, (const uint8_t*)c->rcx, c->rdx ? w : NULL, 1));
+}
 
 static void h_PropVariantCopy(y0_ctx* c) { memcpy((void*)c->rcx, (void*)c->rdx, 24); RET(c, 0); }
 static void h_RoGetAgileReference(y0_ctx* c) { RET(c, E_NOTIMPL); }
@@ -227,6 +369,9 @@ const y0_export y0_winextra_exports[] = {
     X("user32", GetClipboardData) X("user32", SetClipboardData) X("user32", GetDisplayConfigBufferSizes) X("user32", QueryDisplayConfig)
     X("user32", DisplayConfigGetDeviceInfo) X("user32", DragDetect)
     X("version", GetFileVersionInfoSizeA) X("version", GetFileVersionInfoA) X("version", VerQueryValueA)
+    X("version", GetFileVersionInfoSizeW) X("version", GetFileVersionInfoW) X("version", VerQueryValueW)
+    X("version", GetFileVersionInfoSizeExW) X("version", GetFileVersionInfoSizeExA) X("version", GetFileVersionInfoExW)
+    X("version", GetFileVersionInfoExA)
     X("ole32", PropVariantCopy) X("ole32", RoGetAgileReference) X("ole32", CoCreateFreeThreadedMarshaler)
     X("shlwapi", SHDeleteKeyW) X("shell32", SHFileOperationW) X("shell32", DllGetVersion)
     X("opengl32", wglGetProcAddress) X("opengl32", wglDeleteContext) X("opengl32", wglMakeCurrent) X("opengl32", wglGetCurrentDC)

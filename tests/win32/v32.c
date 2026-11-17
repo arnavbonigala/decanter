@@ -128,10 +128,98 @@ static void test_safearray(void) {
     L("lock unlock %x %x %x", SafeArrayLock(NULL), SafeArrayUnlock(NULL), SafeArrayGetUBound(NULL, 1, &hi));
 }
 
+static void query_w(const BYTE* blk, const WCHAR* key) {
+    void* p = NULL;
+    UINT n = 12345;
+    SetLastError(0);
+    BOOL ok = VerQueryValueW(blk, key, &p, &n);
+    char k[128];
+    WideCharToMultiByte(CP_ACP, 0, key, -1, k, sizeof k, NULL, NULL);
+    if (ok && p && n && lstrlenW(key) > 16 && !lstrcmpW(key + lstrlenW(key) - 11, L"Translation")) L("qw '%s' ok %d len %u off %d val %x", k, ok, n, (int)((BYTE*)p - blk), *(DWORD*)p);
+    else if (ok && p && (!key[0] || (key[0] == '\\' && key[1] == 0))) L("qw root ok %d len %u off %d", ok, n, (int)((BYTE*)p - blk));
+    else if (ok && p) L("qw '%s' ok %d len %u off %d str '%S'", k, ok, n, (int)((BYTE*)p - blk), (WCHAR*)p);
+    else L("qw '%s' ok %d len %u err %u null %d", k, ok, n, GetLastError(), p == NULL);
+}
+static void query_a(const BYTE* blk, const char* key) {
+    void* p = NULL;
+    UINT n = 12345;
+    SetLastError(0);
+    BOOL ok = VerQueryValueA(blk, key, &p, &n);
+    if (ok && p && lstrlenA(key) > 2 && key[1] == 'S') L("qa '%s' ok %d len %u off %d str '%s'", key, ok, n, (int)((BYTE*)p - blk), (char*)p);
+    else if (ok && p) L("qa '%s' ok %d len %u off %d", key, ok, n, (int)((BYTE*)p - blk));
+    else L("qa '%s' ok %d len %u err %u", key, ok, n, GetLastError());
+}
+static void test_version(void) {
+    WCHAR self[MAX_PATH];
+    GetModuleFileNameW(NULL, self, MAX_PATH);
+    DWORD h = 77;
+    SetLastError(0);
+    DWORD sz = GetFileVersionInfoSizeW(self, &h);
+    L("size %u handle %u err %u", sz, h, GetLastError());
+    BYTE* buf = (BYTE*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sz + 64);
+    for (DWORD i = 0; i < sz + 64; i++) buf[i] = 0xcc;
+    SetLastError(0);
+    L("get %d err %u", GetFileVersionInfoW(self, 0, sz, buf), GetLastError());
+    WORD wl = *(WORD*)buf;
+    L("header len %u vlen %u type %u key '%S'", wl, *(WORD*)(buf + 2), *(WORD*)(buf + 4), (WCHAR*)(buf + 6));
+    L("tail %x %x %x %x %x %x %x %x", buf[wl], buf[wl + 1], buf[wl + 2], buf[wl + 3], buf[wl + 4], buf[wl + 5], buf[sz - 1], buf[sz]);
+    VS_FIXEDFILEINFO* fi = NULL;
+    UINT fl = 0;
+    VerQueryValueW(buf, L"\\", (void**)&fi, &fl);
+    L("fixed sig %x ver %x fv %x.%x pv %x.%x mask %x os %x type %x", fi->dwSignature, fi->dwStrucVersion, fi->dwFileVersionMS, fi->dwFileVersionLS, fi->dwProductVersionMS, fi->dwProductVersionLS, fi->dwFileFlagsMask, fi->dwFileOS, fi->dwFileType);
+    query_w(buf, L"\\");
+    query_w(buf, L"");
+    query_w(buf, L"\\VarFileInfo\\Translation");
+    query_w(buf, L"\\StringFileInfo\\040904b0\\ProductName");
+    query_w(buf, L"\\StringFileInfo\\040904B0\\companyname");
+    query_w(buf, L"StringFileInfo\\040904b0\\FileDescription");
+    query_w(buf, L"\\StringFileInfo\\040904b0\\Empty");
+    query_w(buf, L"\\StringFileInfo\\040904b0\\Missing");
+    query_w(buf, L"\\StringFileInfo\\040904b0");
+    query_w(buf, L"\\StringFileInfo\\\\040904b0\\ProductName");
+    query_w(buf, L"\\StringFileInfo\\040904b0\\ProductName\\");
+    query_a(buf, "\\");
+    query_a(buf, "\\VarFileInfo\\Translation");
+    query_a(buf, "\\StringFileInfo\\040904b0\\ProductName");
+    query_a(buf, "\\StringFileInfo\\040904b0\\FileDescription");
+    query_a(buf, "\\StringFileInfo\\040904b0\\Nope");
+    char selfa[MAX_PATH];
+    GetModuleFileNameA(NULL, selfa, MAX_PATH);
+    DWORD sza = GetFileVersionInfoSizeA(selfa, &h);
+    L("size a %u", sza);
+    BYTE* bufa = (BYTE*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sza);
+    L("get a %d same %d", GetFileVersionInfoA(selfa, 0, sza, bufa), !memcmp(bufa, buf, wl));
+    query_a(bufa, "\\StringFileInfo\\040904b0\\CompanyName");
+    query_w(bufa, L"\\StringFileInfo\\040904b0\\CompanyName");
+    BYTE sm[64];
+    for (int i = 0; i < 64; i++) sm[i] = 0xcc;
+    SetLastError(0);
+    L("get small %d err %u head %x %x tail %x", GetFileVersionInfoW(self, 0, sizeof sm, sm), GetLastError(), sm[0], sm[1], sm[63]);
+    SetLastError(0);
+    L("size missing %u err %u", GetFileVersionInfoSizeW(L"C:\\nonexistent\\nothere.dll", &h), GetLastError());
+    SetLastError(0);
+    L("size text %u err %u", GetFileVersionInfoSizeW(L"v32.log", &h), GetLastError());
+    SetLastError(0);
+    L("size ex %u err %u", GetFileVersionInfoSizeExW(FILE_VER_GET_NEUTRAL, self, &h), GetLastError());
+    BYTE* bx = (BYTE*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sz);
+    L("get ex %d same %d", GetFileVersionInfoExW(FILE_VER_GET_NEUTRAL, self, 0, sz, bx), !memcmp(bx, buf, wl));
+    WCHAR ln[64];
+    char lna[64];
+    DWORD langs[] = { 0x409, 0x809, 0x407, 0x40c, 0x411, 0x0, 0x9, 0x7f, 0xffff };
+    for (int i = 0; i < 9; i++) {
+        DWORD n = VerLanguageNameW(langs[i], ln, 64);
+        L("langname %x %u '%S'", langs[i], n, ln);
+    }
+    L("langname a %u '%s'", VerLanguageNameA(0x409, lna, 64), lna);
+    L("langname short %u '%S'", VerLanguageNameW(0x409, ln, 5), ln);
+}
+
 int main(void) {
     lg = CreateFileA("v32.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     L("== safearray");
     test_safearray();
+    L("== version");
+    test_version();
     L("== done");
     CloseHandle(lg);
     return 0;

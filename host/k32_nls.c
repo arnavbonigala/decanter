@@ -925,6 +925,24 @@ static int locale_info(const locdef* L, uint32_t type, void* out, int cap, int w
 static void h_GetLocaleInfoW(y0_ctx* c) { RET(c, (uint32_t)locale_info(loc_by_lcid((uint32_t)c->rcx), (uint32_t)c->rdx, (void*)c->r8, (int32_t)c->r9, 1)); }
 static void h_GetLocaleInfoA(y0_ctx* c) { RET(c, (uint32_t)locale_info(loc_by_lcid((uint32_t)c->rcx), (uint32_t)c->rdx, (void*)c->r8, (int32_t)c->r9, 0)); }
 static void h_GetLocaleInfoEx(y0_ctx* c) { RET(c, (uint32_t)locale_info(loc_by_name((const uint16_t*)c->rcx), (uint32_t)c->rdx, (void*)c->r8, (int32_t)c->r9, 1)); }
+static void ver_language_name(y0_ctx* c, int wide) {
+    uint32_t id = (uint32_t)c->rcx & 0xffff, cap = (uint32_t)c->r8;
+    char name[160] = "Language Neutral";
+    for (size_t i = 0; i < sizeof locs / sizeof *locs; i++) {
+        if (locs[i].lcid == id && id >= 0x400) { snprintf(name, sizeof name, "%s (%s)", locs[i].lang, locs[i].ctry); break; }
+        if (id == 0x7f && locs[i].lcid == 0x7f) { snprintf(name, sizeof name, "%s (%s)", locs[i].lang, locs[i].ctry); break; }
+        if (id && id < 0x400 && id != 0x7f && (locs[i].lcid & 0x3ff) == id) { snprintf(name, sizeof name, "%s", locs[i].lang); break; }
+    }
+    uint16_t w[160];
+    size_t n = k32_u2w(name, w, 160);
+    if (!c->rdx || !cap) { RET(c, n); return; }
+    if (n >= cap) n = cap - 1;
+    if (wide) { memcpy((void*)c->rdx, w, n * 2); ((uint16_t*)c->rdx)[n] = 0; }
+    else { n = (size_t)k32_w2a(w, (int)n, (char*)c->rdx, (int)cap - 1); ((char*)c->rdx)[n] = 0; }
+    RET(c, n);
+}
+static void h_VerLanguageNameW(y0_ctx* c) { ver_language_name(c, 1); }
+static void h_VerLanguageNameA(y0_ctx* c) { ver_language_name(c, 0); }
 static void h_GetUserDefaultLCID(y0_ctx* c) { RET(c, 0x409); }
 static void h_GetSystemDefaultLCID(y0_ctx* c) { RET(c, 0x409); }
 static void h_GetUserDefaultLangID(y0_ctx* c) { RET(c, 0x409); }
@@ -1459,7 +1477,8 @@ const y0_export y0_k32nls_exports[] = {
     X(GetProcessPreferredUILanguages) X(GetSystemPreferredUILanguages) X(SetProcessPreferredUILanguages) X(SetThreadPreferredUILanguages)
     X(GetUserGeoID) X(GetGeoInfoW) X(IsValidLanguageGroup) X(NormalizeString) X(IsNormalizedString) X(GetDateFormatA) X(GetTimeFormatA)
     X(GetDateFormatW) X(GetTimeFormatW) X(GetDateFormatEx) X(GetTimeFormatEx) X(GetNumberFormatA) X(GetNumberFormatW) X(GetNumberFormatEx)
-    X(GetCurrencyFormatW) X(GetCurrencyFormatEx) X(FormatMessageA) X(FormatMessageW)
+    X(GetCurrencyFormatW) X(GetCurrencyFormatEx) X(FormatMessageA) X(FormatMessageW) X(VerLanguageNameW) X(VerLanguageNameA)
+    { "version", "VerLanguageNameW", h_VerLanguageNameW }, { "version", "VerLanguageNameA", h_VerLanguageNameA },
     U(CharUpperA) U(CharLowerA) U(CharUpperW) U(CharLowerW) U(CharUpperBuffA) U(CharLowerBuffA) U(CharUpperBuffW) U(CharLowerBuffW)
     U(CharNextA) U(CharNextW) U(CharPrevA) U(CharPrevW) U(IsCharAlphaW) U(IsCharAlphaA) U(IsCharAlphaNumericW) U(IsCharAlphaNumericA)
     U(IsCharUpperW) U(IsCharUpperA) U(IsCharLowerW) U(IsCharLowerA) U(wsprintfA) U(wsprintfW) U(wvsprintfA) U(wvsprintfW)
