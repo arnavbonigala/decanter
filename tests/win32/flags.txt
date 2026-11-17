@@ -10,3 +10,4 @@ s32 /MT user32.lib
 w32 /MT ole32.lib user32.lib
 h32 /MT user32.lib setupapi.lib hid.lib cfgmgr32.lib
 t32 /MT user32.lib ws2_32.lib winhttp.lib
+g32 /MT user32.lib gdi32.lib

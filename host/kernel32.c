@@ -531,7 +531,7 @@ static const char* const known_dlls[] = { "kernel32", "kernelbase", "ntdll", "us
                                           "ws2_32", "winmm", "version", "shlwapi", "dbghelp", "imm32", "setupapi", "hid", "crypt32", "bcrypt",
                                           "winhttp", "wininet", "iphlpapi", "secur32", "psapi", "dwmapi", "uxtheme", "comctl32", "comdlg32",
                                           "powrprof", "xinput1_3", "xinput1_4", "xinput9_1_0", "dinput8", "d3d11", "dxgi", "d3d12", "d3dcompiler_47",
-                                          "d3dcompiler_43", "xaudio2_7", "xaudio2_8", "xaudio2_9", "mfplat", "userenv", "wintrust", "rpcrt4", "dsound", "cfgmgr32" };
+                                          "d3dcompiler_43", "xaudio2_7", "xaudio2_8", "xaudio2_9", "mfplat", "userenv", "wintrust", "rpcrt4", "dsound", "cfgmgr32", "msimg32" };
 uint64_t y0_module_load(const char* name);
 uint64_t y0_module_handle(const char* name);
 int y0_module_free(uint64_t base);

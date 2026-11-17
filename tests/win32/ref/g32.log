@@ -1,0 +1,111 @@
+== stock objects
+types brush 2 pen 1 font 6 palette 5
+white brush size 16 style 0 color ffffff
+null brush style 1
+black pen size 16 style 0 width 0 color 000000
+bad stock 0
+delete stock 1
+== brushes
+solid type 2
+solid style 0 color 563412
+get object small 16
+get object null size 16
+hatch style 2 hatch 4
+delete 1 delete again 0
+type after delete 2
+pen style 1 width 3 color 070809
+== memory dc
+screen dc type 3
+memory dc type 10
+default bitmap 1x1 bpp 1 planes 1
+default brush is white 1 pen is black 1
+default font is system 1
+default text color 000000 bk ffffff mode 2
+dib created 1 bits 1
+dibsection size 104
+dib 8x4 bpp 32 stride 32 bits match 1 height 4
+bitmap size for dib 32
+select returns default 1
+select twice returns dib 1
+delete selected 1
+still valid 7
+set pixel 030201
+pixel word 00010203 get 030201
+pixel outside ffffffff
+fill rect 1
+filled 00123456 00123456 untouched 00000000
+patblt black 1 word 00000000
+whiteness ffffffff
+patcopy 00123456
+== blits
+bitblt 1
+copied 00010203 00123456 00000000
+offset blit 1 word 00123456
+blackness 00000000
+srcinvert 00010203
+notsrccopy fffefdfc
+stretch 1
+stretched 00010203 00123456 00123456
+stretch mode 3
+== dib transfer
+getdibits header 1
+header 8x4 bpp 32 size image 128 compression 3
+getdibits rows 4
+bottom up row0 00000000 row3 00000000
+setdibits rows 4
+set top down 00102030 0010204f
+setdibits 16 4
+from 555 00ff0000 00ff00ff
+setdibitstodevice 1
+from 24 00030201 00060504
+stretchdibits 4
+stretched dib 00102030 00102031
+== bitmaps
+compatible 16x8 bpp 32 bits null 1
+compatible with fresh memory dc bpp 1
+createbitmap 2x1 bpp 32 stride 8
+getbitmapbits 8 ff ff
+dimension 1
+== fonts
+logfont size 92 height -16 face Arial
+text face 6
+arial -12: height 15 ascent 12 descent 3 internal 3 external 0 ave 5 max 32 weight 400 extent 67x15 i 3
+arial -16: height 18 ascent 15 descent 3 internal 2 external 1 ave 7 max 43 weight 400 extent 84x18 i 4
+arial -24: height 27 ascent 21 descent 6 internal 3 external 1 ave 11 max 64 weight 400 extent 133x27 i 5
+arial -32: height 36 ascent 29 descent 7 internal 4 external 1 ave 14 max 85 weight 400 extent 173x36 i 7
+arial 20: height 19 ascent 15 descent 4 internal 2 external 1 ave 8 max 45 weight 400 extent 89x19 i 4
+arial 40: height 40 ascent 32 descent 8 internal 5 external 1 ave 15 max 93 weight 400 extent 187x40 i 7
+arial bold -16: height 19 weight 700 extent 92
+courier -16: height 18 ave 10 max 12 extent 120 pitch 0
+fit in 40 6 dx5 35
+char abc 1 width 15
+== text drawing
+textout 1
+ink drawn 1 inside extent 1
+opaque background 000000ff outside 00ffffff
+drawtext height 18
+calcrect 15 18
+text align 10
+== device caps
+bitspixel 32 planes 1 technology 1
+logpixels 96 96
+resolution positive 1 refresh sane 1
+rastercaps bitblt 1 stretch 1 numcolors -1
+memory dc bitspixel 32
+gamma ramp 1
+ramp ends 1
+== pixel format
+window dc type 3
+choose 1
+describe count 1 flags ok 1 color 32 depth 24 stencil 8
+get before set 0
+set 1 get 1
+set again other 1
+release 1
+== cleanup
+delete dc 1
+delete dib after dc 1
+delete memory dc 1 type after 3
+release screen 1
+delete bad dc 0 err 6
+== done

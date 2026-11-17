@@ -1441,13 +1441,6 @@ static void h_EnableMenuItem(y0_ctx* c) { RET(c, 0); }
 static void h_LockWindowUpdate(y0_ctx* c) { RET(c, 1); }
 static void h_InvalidateRect(y0_ctx* c) { RET(c, 1); }
 static void h_ShowScrollBar(y0_ctx* c) { RET(c, 1); }
-static void h_GetDC(y0_ctx* c) { RET(c, 0x40001); }
-static void h_ReleaseDC(y0_ctx* c) { RET(c, 1); }
-static void h_BeginPaint(y0_ctx* c) { memset((void*)c->rdx, 0, 72); RET(c, 0x40001); }
-static void h_EndPaint(y0_ctx* c) { RET(c, 1); }
-static void h_DrawTextA(y0_ctx* c) { RET(c, 16); }
-static void h_SelectObject(y0_ctx* c) { RET(c, 0x50001); }
-static void h_GetStockObject(y0_ctx* c) { RET(c, 0x50002); }
 static void h_GetDlgItem(y0_ctx* c) { RET(c, 0); }
 static void h_GetDlgCtrlID(y0_ctx* c) { RET(c, 0); }
 static void h_EndDialog(y0_ctx* c) { RET(c, 1); }
@@ -1997,12 +1990,7 @@ static void h_SetWindowRgn(y0_ctx* c) { RET(c, 1); }
 static void h_ValidateRect(y0_ctx* c) { RET(c, 1); }
 static void h_RedrawWindow(y0_ctx* c) { RET(c, 1); }
 static void h_GetUpdateRect(y0_ctx* c) { if (c->rdx) put_rect(c->rdx, 0, 0, 0, 0); RET(c, 0); }
-static void h_FillRect(y0_ctx* c) { RET(c, 1); }
-static void h_FrameRect(y0_ctx* c) { RET(c, 1); }
 static void h_GetSysColor(y0_ctx* c) { static const uint32_t col[31] = { 0xc8c8c8, 0, 0xd1b499, 0xdbcdbf, 0xf0f0f0, 0xffffff, 0x646464, 0, 0, 0, 0xb4b4b4, 0xfcf7f4, 0xababab, 0xd77800, 0xffffff, 0xf0f0f0, 0xa0a0a0, 0x6d6d6d, 0, 0, 0xffffff, 0x696969, 0xe3e3e3, 0, 0xe1ffff, 0, 0xcc6600, 0xead1b9, 0xf2e4d7, 0xd77800, 0xf0f0f0 }; uint32_t i = (uint32_t)c->rcx; RET(c, i < 31 ? col[i] : 0); }
-static void h_GetSysColorBrush(y0_ctx* c) { RET(c, 0x50100 + ((uint32_t)c->rcx & 0x1f)); }
-static void h_GetWindowDC(y0_ctx* c) { RET(c, 0x40001); }
-static void h_GetDCEx(y0_ctx* c) { RET(c, 0x40001); }
 static void h_SetProcessDPIAware(y0_ctx* c) { RET(c, 1); }
 static void h_IsProcessDPIAware(y0_ctx* c) { RET(c, 1); }
 static void h_SetProcessDpiAwarenessContext(y0_ctx* c) { RET(c, 1); }
@@ -2193,8 +2181,8 @@ const y0_export y0_user32_exports[] = {
     U(RegisterWindowMessageA) U(EnumDisplayMonitors) U(GetMonitorInfoW) U(GetAsyncKeyState) U(GetKeyboardLayout) U(GetCursorPos)
     U(SetCursorPos) U(GetCursorInfo) U(ShowCursor) U(ClipCursor) U(GetClipCursor) U(LoadCursorW) U(LoadIconW) U(RegisterRawInputDevices)
     U(GetRawInputData) U(GetActiveWindow) U(GetForegroundWindow) U(GetFocus) U(SetFocus) U(SetForegroundWindow) U(GetDesktopWindow)
-    U(GetMenu) U(GetSystemMenu) U(EnableMenuItem) U(LockWindowUpdate) U(InvalidateRect) U(ShowScrollBar) U(GetDC) U(ReleaseDC) U(BeginPaint)
-    U(EndPaint) U(DrawTextA) U(GetDlgItem) U(GetDlgCtrlID) U(EndDialog) U(DialogBoxParamW) U(MessageBoxA) U(GetClientRect) U(GetWindowRect)
+    U(GetMenu) U(GetSystemMenu) U(EnableMenuItem) U(LockWindowUpdate) U(InvalidateRect) U(ShowScrollBar)
+    U(GetDlgItem) U(GetDlgCtrlID) U(EndDialog) U(DialogBoxParamW) U(MessageBoxA) U(GetClientRect) U(GetWindowRect)
     U(SetWindowPos) U(MoveWindow) U(BringWindowToTop) U(AdjustWindowRect) U(AdjustWindowRectEx) U(AdjustWindowRectExForDpi)
     U(ClientToScreen) U(ScreenToClient) U(MapWindowPoints) U(SetRect) U(SetRectEmpty) U(CopyRect) U(IsRectEmpty) U(EqualRect)
     U(IntersectRect) U(UnionRect) U(SubtractRect) U(OffsetRect) U(InflateRect) U(PtInRect) U(GetSystemMetrics) U(GetSystemMetricsForDpi)
@@ -2207,8 +2195,8 @@ const y0_export y0_user32_exports[] = {
     U(GetWindowThreadProcessId) U(GetWindowPlacement) U(SetWindowPlacement) U(GetWindowInfo) U(WindowFromPoint) U(ChildWindowFromPoint)
     U(GetTopWindow) U(GetShellWindow) U(SetCapture) U(ReleaseCapture) U(GetCapture) U(TrackMouseEvent) U(SetActiveWindow) U(SetParent)
     U(GetLastActivePopup) U(AllowSetForegroundWindow) U(LockSetForegroundWindow) U(AttachThreadInput) U(FlashWindow) U(FlashWindowEx)
-    U(SetLayeredWindowAttributes) U(UpdateLayeredWindow) U(SetWindowRgn) U(ValidateRect) U(RedrawWindow) U(GetUpdateRect) U(FillRect)
-    U(FrameRect) U(GetSysColor) U(GetSysColorBrush) U(GetWindowDC) U(GetDCEx) U(SetProcessDPIAware) U(IsProcessDPIAware)
+    U(SetLayeredWindowAttributes) U(UpdateLayeredWindow) U(SetWindowRgn) U(ValidateRect) U(RedrawWindow) U(GetUpdateRect)
+    U(GetSysColor) U(SetProcessDPIAware) U(IsProcessDPIAware)
     U(SetProcessDpiAwarenessContext) U(SetThreadDpiAwarenessContext) U(GetThreadDpiAwarenessContext) U(GetWindowDpiAwarenessContext)
     U(GetAwarenessFromDpiAwarenessContext) U(AreDpiAwarenessContextsEqual) U(IsValidDpiAwarenessContext) U(GetDpiForWindow)
     U(GetDpiForSystem) U(EnableNonClientDpiScaling) U(SetWindowsHookExW) U(SetWindowsHookExA) U(UnhookWindowsHookEx) U(CallNextHookEx)
@@ -2221,6 +2209,5 @@ const y0_export y0_user32_exports[] = {
     U(GetMenuItemCount) U(DeleteMenu) U(RemoveMenu) U(MessageBoxW) U(MessageBoxExW) U(MessageBoxExA) U(GetMonitorInfoA)
     U(EnumDisplaySettingsW) U(EnumDisplaySettingsA) U(EnumDisplaySettingsExW) U(EnumDisplaySettingsExA) U(EnumDisplayDevicesW)
     U(EnumDisplayDevicesA)
-    { "gdi32", "SelectObject", h_SelectObject }, { "gdi32", "GetStockObject", h_GetStockObject },
 };
 const size_t y0_user32_nexports = sizeof y0_user32_exports / sizeof y0_user32_exports[0];

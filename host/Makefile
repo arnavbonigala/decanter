@@ -3,9 +3,9 @@ OUT ?= $(GAME_OUT)/build
 VKD3D ?= ../deps/vkd3d-1.19
 CFLAGS = -O2 -g -Wall -Wno-unused-parameter -D_DARWIN_C_SOURCE -I../include -I$(VKD3D)/include -I/opt/homebrew/include
 LIBS = $(VKD3D)/.libs/libvkd3d-shader.a $(VKD3D)/.libs/libvkd3d-common.a -L/opt/homebrew/opt/spirv-cross/lib -lspirv-cross-c -lspirv-cross-msl -lspirv-cross-hlsl -lspirv-cross-cpp -lspirv-cross-glsl -lspirv-cross-reflect -lspirv-cross-util -lspirv-cross-core -lc++
-SRCS = selftest.c discord.c main.c loader.c thunks.c kernel32.c k32_obj.c k32_mem.c k32_file.c k32_nls.c k32_time.c advapi.c modules.c crt.c ws2.c bcrypt.c ole.c winmm.c misc.c rt.c com.c shader.c spvx.c unwind.c xaudio.c mmdev.c hid.c winhttp.c eh.c ../out/gen/com_gen.c
+SRCS = selftest.c discord.c main.c loader.c thunks.c kernel32.c k32_obj.c k32_mem.c k32_file.c k32_nls.c k32_time.c advapi.c modules.c crt.c ws2.c bcrypt.c ole.c winmm.c misc.c rt.c com.c shader.c spvx.c unwind.c xaudio.c mmdev.c hid.c winhttp.c gdi.c eh.c ../out/gen/com_gen.c
 FUNCS ?= nofuncs.c
-FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore -framework AudioToolbox -framework CoreAudio -framework IOKit -framework Network -framework GameController -framework CoreFoundation -liconv
+FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore -framework AudioToolbox -framework CoreAudio -framework IOKit -framework Network -framework CoreText -framework GameController -framework CoreFoundation -liconv
 
 ../out/gen/com_gen.c: ../tools/gen_com.py
 	@mkdir -p ../out/gen

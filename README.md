@@ -100,6 +100,7 @@ tests/win32/run_mac.sh --build c32 m32  # just the C runtime and DLL tests
 | e32 | MSVC C++ exceptions (`__CxxFrameHandler3`): catch matching, destructors, rethrow, nested throws |
 | s32 | structured exceptions raised by hardware faults inside callees of `__try` blocks, filters and `__finally` |
 | c32m | the C runtime test linked against msvcrt.dll instead of the UCRT |
+| g32 | GDI: stock objects, brushes, pens, memory DCs, DIB sections, raster ops, stretching, DIB transfers, font metrics, text drawing, device caps, pixel formats |
 | h32 | setupapi, cfgmgr32 and hid.dll device enumeration, paths, properties, preparsed data and error codes |
 | t32 | WinHTTP against an in-process server: URLs, headers, redirects, POST and streamed uploads, chunked and large bodies, timeouts, errors, async callbacks |
 | w32 | WASAPI: device enumeration, properties, shared-mode event and timer streams, format conversion, clock, volume, sessions |
