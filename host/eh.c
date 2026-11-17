@@ -82,8 +82,10 @@ void raise_dispatch_inner(y0_ctx* c, uint8_t* rec, uint8_t* start_ctx) {
     memcpy(ctx, start_ctx, CTX_SIZE);
     int y0_veh_dispatch(y0_ctx* c, uint8_t* rec, uint8_t* ctx);
     if (y0_veh_dispatch(c, rec, ctx)) { free(ctx); free(prev); return; }
+    int cont = ndisp - 2;
     for (int depth = 0; depth < 4096; depth++) {
         uint64_t pc = *(uint64_t*)(ctx + CTX_RIP);
+        if (!pc && cont >= 0 && cont < 16) { memcpy(ctx, disp_ctx[cont--], CTX_SIZE); continue; }
         if (!pc) break;
         const uint32_t* fe = y0_lookup_function(pc);
         memcpy(prev, ctx, CTX_SIZE);
@@ -166,7 +168,10 @@ void y0_unwind_ex(y0_ctx* c) {
         if (handler) {
             *(uint32_t*)(rec + 4) |= 2 | (at_target ? 0x20 : 0);
             dispatcher_context dc = { pc, y0_image_base_of(pc), (uint64_t)fe, frame, target_ip, (uint64_t)prev, handler, hd, 0, 0, 0 };
+            if (ndisp < 16) disp_ctx[ndisp] = prev;
+            ndisp++;
             call_handler(c, handler, rec, frame, prev, &dc);
+            ndisp--;
             *(uint32_t*)(rec + 4) &= ~0x20u;
         }
         if (at_target) {
@@ -181,5 +186,6 @@ void y0_unwind_ex(y0_ctx* c) {
     apply_context(c, ctx);
     free(ctx);
     free(prev);
+    ndisp = 0;
     y0_resume_at(c, target_ip);
 }
