@@ -565,3 +565,48 @@ uint64_t y0_xaudio2_create(void) {
     engine_obj[0] = (uint64_t)vt_engine;
     return (uint64_t)engine_obj;
 }
+
+static uint64_t vt_engine28[13], vt_source28[29], vt_master28[20];
+static uint64_t engine_obj28[2];
+static void v_GetVoiceDetails28(y0_ctx* c) {
+    voice* v = V(c);
+    uint32_t d[4] = { v->cflags, 0, v->kind == 1 ? v->channels : v->in_ch, v->kind == 1 ? v->rate : v->in_rate };
+    memcpy((void*)c->rdx, d, 16);
+}
+static void m_GetChannelMask(y0_ctx* c) { if (c->rdx) *(uint32_t*)c->rdx = V(c)->in_ch == 1 ? 4 : V(c)->in_ch >= 6 ? 0x3f : 3; RET(c, 0); }
+static void e28_CreateSourceVoice(y0_ctx* c) { uint64_t* out = (uint64_t*)c->rdx; e_CreateSourceVoice(c); if (out && *out) ((voice*)*out)->vtbl = (uint64_t)vt_source28; }
+static void e28_CreateSubmixVoice(y0_ctx* c) { uint64_t* out = (uint64_t*)c->rdx; e_CreateSubmixVoice(c); if (out && *out) ((voice*)*out)->vtbl = (uint64_t)vt_master28; }
+static void e28_CreateMasteringVoice(y0_ctx* c) { uint64_t* out = (uint64_t*)c->rdx; e_CreateMasteringVoice(c); if (out && *out) ((voice*)*out)->vtbl = (uint64_t)vt_master28; }
+
+uint64_t y0_xaudio28_create(void) {
+    if (engine_obj28[0]) return (uint64_t)engine_obj28;
+    y0_xaudio2_create();
+    y0_hostfn e[13] = { e_QueryInterface, e_AddRef, e_Release, e_RegisterForCallbacks, e_UnregisterForCallbacks, e28_CreateSourceVoice,
+                        e28_CreateSubmixVoice, e28_CreateMasteringVoice, e_StartEngine, e_StopEngine, e_CommitChanges, e_GetPerformanceData,
+                        e_SetDebugConfiguration };
+    for (int i = 0; i < 13; i++) vt_engine28[i] = y0_thunk_new("xaudio2_9", "IXAudio2", e[i]);
+    memcpy(vt_source28, vt_source, sizeof vt_source);
+    memcpy(vt_master28, vt_master, sizeof vt_master);
+    vt_source28[0] = vt_master28[0] = y0_thunk_new("xaudio2_9", "IXAudio2Voice", v_GetVoiceDetails28);
+    vt_master28[19] = y0_thunk_new("xaudio2_9", "IXAudio2MasteringVoice", m_GetChannelMask);
+    engine_obj28[0] = (uint64_t)vt_engine28;
+    return (uint64_t)engine_obj28;
+}
+static void h_XAudio2Create(y0_ctx* c) {
+    if (!c->rcx) { RET(c, 0x80004003u); return; }
+    *(uint64_t*)c->rcx = y0_xaudio28_create();
+    start_output();
+    engine_running = 1;
+    RET(c, 0);
+}
+static void h_XAudio2CreateWithVersionInfo(y0_ctx* c) { h_XAudio2Create(c); }
+static void h_CreateAudioVolumeMeter(y0_ctx* c) { RET(c, 0x80004001u); }
+static void h_CreateAudioReverb(y0_ctx* c) { RET(c, 0x80004001u); }
+const y0_export y0_xaudio_exports[] = {
+    { "xaudio2_9", "XAudio2Create", h_XAudio2Create }, { "xaudio2_8", "XAudio2Create", h_XAudio2Create },
+    { "xaudio2_9redist", "XAudio2Create", h_XAudio2Create }, { "xaudio2_9", "XAudio2CreateWithVersionInfo", h_XAudio2CreateWithVersionInfo },
+    { "xaudio2_9redist", "XAudio2CreateWithVersionInfo", h_XAudio2CreateWithVersionInfo }, { "xaudio2_9", "CreateAudioVolumeMeter", h_CreateAudioVolumeMeter },
+    { "xaudio2_9", "CreateAudioReverb", h_CreateAudioReverb }, { "xaudio2_8", "CreateAudioVolumeMeter", h_CreateAudioVolumeMeter },
+    { "xaudio2_8", "CreateAudioReverb", h_CreateAudioReverb },
+};
+const size_t y0_xaudio_nexports = sizeof y0_xaudio_exports / sizeof y0_xaudio_exports[0];

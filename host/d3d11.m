@@ -3303,14 +3303,19 @@ static const com_class cls_factory = { "Factory", "IDXGIFactory2", fac_methods, 
 
 static void adapter_desc(uint8_t* d, int v1) {
     memset(d, 0, v1 ? 312 : 304);
-    const char* name = "Apple M3 (y0host Metal)";
-    for (int i = 0; name[i]; i++) ((uint16_t*)d)[i] = (uint16_t)name[i];
+    const char* name = [dev name].UTF8String ?: "Apple GPU";
+    for (int i = 0; name[i] && i < 127; i++) ((uint16_t*)d)[i] = (uint16_t)name[i];
     uint32_t vendor = 0x106b, device = 0x1;
     memcpy(d + 256, &vendor, 4);
     memcpy(d + 260, &device, 4);
     uint64_t vram = (uint64_t)[dev recommendedMaxWorkingSetSize], shared = 8ull << 30;
     memcpy(d + 272, &vram, 8);
     memcpy(d + 288, &shared, 8);
+    uint64_t luid = dev.registryID ? dev.registryID : 0x10000;
+    uint32_t lo = (uint32_t)luid, hi = (uint32_t)(luid >> 32);
+    if (!lo) lo = 1;
+    memcpy(d + 296, &lo, 4);
+    memcpy(d + 300, &hi, 4);
 }
 M(ad_GetDesc) { adapter_desc((uint8_t*)c->rdx, 0); RET(c, HR_OK); }
 M(ad_GetDesc1) { adapter_desc((uint8_t*)c->rdx, 1); RET(c, HR_OK); }
