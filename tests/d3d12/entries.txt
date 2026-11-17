@@ -1,0 +1,7 @@
+cs_root:cs_6_0
+cs_table:cs_6_0
+cs_tex:cs_6_0
+vs_tri:vs_6_0
+ps_tri:ps_6_0
+vs_quad:vs_6_0
+ps_tex:ps_6_0

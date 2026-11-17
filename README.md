@@ -2,7 +2,7 @@
 
 Yakuza 0 running natively on Apple Silicon Macs. No Wine, no Rosetta, no emulator.
 
-y0recomp statically recompiles the x86-64 Windows executable into ARM64 C, then links it against a native macOS host that implements the Windows, Direct3D 11 and XAudio2 APIs the game calls on Cocoa, Metal and CoreAudio. The result is one ordinary macOS app that runs the game's own code at native speed.
+y0recomp statically recompiles the x86-64 Windows executable into ARM64 C, then links it against a native macOS host that implements the Windows, Direct3D 11, Direct3D 12 and XAudio2 APIs the game calls on Cocoa, Metal and CoreAudio. The result is one ordinary macOS app that runs the game's own code at native speed.
 
 This repository contains only tooling. You need your own copy of the game (the GOG release). No game files, disassembly or recompiled game code are included, and everything derived from your executable stays in `out/`, which git ignores.
 
@@ -20,7 +20,7 @@ This repository contains only tooling. You need your own copy of the game (the G
 | Analysis | Parses the PE, the `.pdata` function table and unwind info, and finds every function including ones reached only through pointers |
 | Lifting | Translates all 54,784 functions to C over a guest CPU state, with promoted registers, per-flag liveness, NEON implementations of SSE, and x86 memory ordering (TSO) on loads and stores |
 | Verification | A differential harness runs each lifted function and the original x86-64 code (in Unicorn) on the same random inputs and compares registers, flags, vector state and memory |
-| Host | Maps the executable at its preferred base and implements its 244 imports natively: kernel, files, threads, windows and input on Cocoa, D3D11 and DXGI on Metal, shaders through vkd3d-shader and SPIRV-Cross, XAudio2 on CoreAudio, and Win64 structured exception handling over the game's own unwind data |
+| Host | Maps the executable at its preferred base and implements its 244 imports natively: kernel, files, threads, windows and input on Cocoa, D3D11, D3D12 and DXGI on Metal, DXBC and DXIL shaders through vkd3d-shader and SPIRV-Cross, XAudio2 on CoreAudio, and Win64 structured exception handling over the game's own unwind data |
 | App | Packages the build as a double-clickable `.app` with the icon taken from your executable |
 
 More detail on the analysis and verification results is in [REPORT.md](REPORT.md), and on the runtime in [host/README.md](host/README.md).
@@ -40,7 +40,7 @@ tools/setup.sh
 Y0_EXE=/path/to/Yakuza0/Yakuza0.exe tools/pipeline.sh
 ```
 
-`setup.sh` installs SPIRV-Cross and the Python packages, builds vkd3d-shader into `deps/`, and downloads the D3D11 and DXGI interface definitions from Wine. `pipeline.sh` recompiles the executable, runs the instruction-semantics tests and a sample of the differential harness, and links `out/build/y0game`. The first run takes a while: most of it is compiling the recompiled code.
+`setup.sh` installs SPIRV-Cross and the Python packages, builds vkd3d-shader into `deps/`, and downloads the D3D11, D3D12 and DXGI interface definitions from Wine. `pipeline.sh` recompiles the executable, runs the instruction-semantics tests and a sample of the differential harness, and links `out/build/y0game`. The first run takes a while: most of it is compiling the recompiled code.
 
 ## Play
 
@@ -106,6 +106,13 @@ tests/win32/run_mac.sh --build c32 m32  # just the C runtime and DLL tests
 | w32 | WASAPI: device enumeration, properties, shared-mode event and timer streams, format conversion, clock, volume, sessions |
 
 `tests/win32/build_mingw.sh` builds every test except k32 on the Mac with mingw-w64 and clang (`brew install mingw-w64`); k32 uses `__try` and needs MSVC.
+
+The graphics layers are checked the same way, pixel for pixel. `tests/d3d11` and `tests/d3d12` render and compute into small targets, read the results back and compare them byte for byte with outputs recorded on a Windows GPU. The D3D12 shaders are compiled to DXIL with dxc on the Windows machine:
+
+```
+tests/d3d12/ref.sh            # build with mingw-w64, compile shaders with dxc, record references
+tests/d3d12/run_mac.sh --build
+```
 
 ## Other games
 

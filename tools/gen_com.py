@@ -7,7 +7,17 @@ WANT = ["IUnknown", "IDXGIObject", "IDXGIFactory", "IDXGIFactory1", "IDXGIAdapte
         "ID3D11UnorderedAccessView", "ID3D11VertexShader", "ID3D11PixelShader", "ID3D11GeometryShader", "ID3D11HullShader",
         "ID3D11DomainShader", "ID3D11ComputeShader", "ID3D11InputLayout", "ID3D11SamplerState", "ID3D11BlendState",
         "ID3D11DepthStencilState", "ID3D11RasterizerState", "ID3D11Asynchronous", "ID3D11Query", "ID3D11Predicate",
-        "ID3D11Counter", "ID3D11ClassLinkage", "ID3D11CommandList", "IDirectInput8W", "IDirectInputDevice8W"]
+        "ID3D11Counter", "ID3D11ClassLinkage", "ID3D11CommandList", "IDirectInput8W", "IDirectInputDevice8W",
+        "IDXGIFactory3", "IDXGIFactory4", "IDXGIFactory5", "IDXGIFactory6", "IDXGIAdapter2", "IDXGIAdapter3", "IDXGIAdapter4",
+        "IDXGISwapChain2", "IDXGISwapChain3", "IDXGISwapChain4", "IDXGIOutput2", "IDXGIOutput3", "IDXGIOutput4", "IDXGIOutput5", "IDXGIOutput6",
+        "ID3D12Object", "ID3D12DeviceChild", "ID3D12Pageable", "ID3D12Heap", "ID3D12Heap1", "ID3D12Resource", "ID3D12Resource1",
+        "ID3D12Resource2", "ID3D12CommandAllocator", "ID3D12Fence", "ID3D12Fence1", "ID3D12PipelineState", "ID3D12DescriptorHeap",
+        "ID3D12QueryHeap", "ID3D12CommandSignature", "ID3D12CommandList", "ID3D12GraphicsCommandList", "ID3D12GraphicsCommandList1",
+        "ID3D12GraphicsCommandList2", "ID3D12GraphicsCommandList3", "ID3D12GraphicsCommandList4", "ID3D12GraphicsCommandList5",
+        "ID3D12GraphicsCommandList6", "ID3D12CommandQueue", "ID3D12RootSignature", "ID3D12RootSignatureDeserializer",
+        "ID3D12VersionedRootSignatureDeserializer", "ID3D12Device", "ID3D12Device1", "ID3D12Device2", "ID3D12Device3", "ID3D12Device4",
+        "ID3D12Device5", "ID3D12Device6", "ID3D12Device7", "ID3D12Device8", "ID3D12Device9", "ID3D12PipelineLibrary", "ID3D12PipelineLibrary1",
+        "ID3D12Debug", "ID3D12Debug1", "ID3D12Debug3", "ID3D12InfoQueue", "ID3D12DebugDevice", "ID3D10Blob"]
 
 
 def parse(text):

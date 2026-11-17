@@ -3246,8 +3246,14 @@ static const com_method swap_methods[] = {
 static const com_class cls_swap = { "SwapChain", "IDXGISwapChain1", swap_methods, NULL, NULL, 2 };
 
 static void swap_create(y0_ctx* c, swapc* s, uint64_t out);
+int y0_d3d12_is_queue(uint64_t obj);
+void y0_d3d12_swapchain(y0_ctx* c, uint64_t queue, uint64_t hwnd, uint32_t w, uint32_t h, uint32_t fmt, uint32_t count, uint32_t flags, int fs, uint64_t out);
 M(fac_CreateSwapChain) {
     uint8_t* d = (uint8_t*)c->r8;
+    if (y0_d3d12_is_queue(c->rdx)) {
+        y0_d3d12_swapchain(c, c->rdx, *(uint64_t*)(d + 48), *(uint32_t*)d, *(uint32_t*)(d + 4), *(uint32_t*)(d + 16), *(uint32_t*)(d + 40), *(uint32_t*)(d + 64), !*(uint32_t*)(d + 56), c->r9);
+        return;
+    }
     swapc* s = calloc(1, sizeof *s);
     memcpy(&s->w, d, 4);
     memcpy(&s->h, d + 4, 4);
@@ -3258,13 +3264,18 @@ M(fac_CreateSwapChain) {
 }
 M(fac_CreateSwapChainForHwnd) {
     uint8_t* d = (uint8_t*)c->r9;
+    if (y0_d3d12_is_queue(c->rdx)) {
+        const uint8_t* f = (const uint8_t*)ARG(c, 4);
+        y0_d3d12_swapchain(c, c->rdx, c->r8, *(uint32_t*)d, *(uint32_t*)(d + 4), *(uint32_t*)(d + 8), *(uint32_t*)(d + 28), *(uint32_t*)(d + 44), f && !*(const uint32_t*)(f + 16), ARG(c, 6));
+        return;
+    }
     swapc* s = calloc(1, sizeof *s);
     memcpy(&s->w, d, 4);
     memcpy(&s->h, d + 4, 4);
     memcpy(&s->format, d + 8, 4);
     memcpy(s->desc1, d, 48);
     s->hwnd = c->r8;
-    const uint8_t* fsd = (const uint8_t*)ARG(c, 5);
+    const uint8_t* fsd = (const uint8_t*)ARG(c, 4);
     s->fs = fsd && !*(const uint32_t*)(fsd + 16);
     swap_create(c, s, ARG(c, 6));
 }
@@ -3295,11 +3306,23 @@ M(fac_EnumAdapters) {
 }
 M(fac_MakeWindowAssociation) { RET(c, HR_OK); }
 M(fac_IsCurrent) { RET(c, 1); }
+M(fac_EnumAdapterByGpuPreference) {
+    if ((uint32_t)c->rdx > 0) { com_out(ARG(c, 4), NULL); RET(c, DXGI_ERROR_NOT_FOUND_); return; }
+    addref(the_adapter);
+    com_out(ARG(c, 4), the_adapter);
+    RET(c, HR_OK);
+}
+M(fac_EnumAdapterByLuid) { addref(the_adapter); com_out(c->r9, the_adapter); RET(c, HR_OK); }
+M(fac_EnumWarpAdapter) { com_out(c->r8, NULL); RET(c, DXGI_ERROR_NOT_FOUND_); }
+M(fac_CheckFeatureSupport) { if (c->r8) memset((void*)c->r8, 0, (uint32_t)c->r9); RET(c, HR_OK); }
+M(fac_GetCreationFlags) { RET(c, 0); }
 static const com_method fac_methods[] = {
     { "CreateSwapChain", fac_CreateSwapChain }, { "CreateSwapChainForHwnd", fac_CreateSwapChainForHwnd }, { "EnumAdapters", fac_EnumAdapters }, { "EnumAdapters1", fac_EnumAdapters },
-    { "MakeWindowAssociation", fac_MakeWindowAssociation }, { "IsCurrent", fac_IsCurrent },
+    { "MakeWindowAssociation", fac_MakeWindowAssociation }, { "IsCurrent", fac_IsCurrent }, { "EnumAdapterByGpuPreference", fac_EnumAdapterByGpuPreference },
+    { "EnumAdapterByLuid", fac_EnumAdapterByLuid }, { "EnumWarpAdapter", fac_EnumWarpAdapter }, { "CheckFeatureSupport", fac_CheckFeatureSupport },
+    { "GetCreationFlags", fac_GetCreationFlags },
     { NULL, NULL } };
-static const com_class cls_factory = { "Factory", "IDXGIFactory2", fac_methods, NULL };
+static const com_class cls_factory = { "Factory", "IDXGIFactory6", fac_methods, NULL };
 
 static void adapter_desc(uint8_t* d, int v1) {
     memset(d, 0, v1 ? 312 : 304);
@@ -3327,10 +3350,24 @@ M(ad_EnumOutputs) {
 }
 M(ad_GetParent) { addref(the_factory); com_out(c->r8, the_factory); RET(c, HR_OK); }
 M(ad_CheckInterfaceSupport) { if (c->r8) *(uint64_t*)c->r8 = 0x000b000000000000ull; RET(c, HR_OK); }
+M(ad_GetDesc2) { memset((void*)c->rdx, 0, 320); adapter_desc((uint8_t*)c->rdx, 1); RET(c, HR_OK); }
+M(ad_QueryVideoMemoryInfo) {
+    uint64_t* m = (uint64_t*)c->r9;
+    if (!m) { RET(c, E_INVALIDARG_); return; }
+    memset(m, 0, 32);
+    if ((uint32_t)c->r8 == 0) { m[0] = (uint64_t)[dev recommendedMaxWorkingSetSize]; m[1] = (uint64_t)dev.currentAllocatedSize; m[2] = m[0] / 2; }
+    RET(c, HR_OK);
+}
+M(ad_SetVideoMemoryReservation) { RET(c, HR_OK); }
+M(ad_RegisterVideoMemoryBudgetChangeNotificationEvent) { if (c->r8) *(uint32_t*)c->r8 = 1; RET(c, HR_OK); }
+M(ad_UnregisterVideoMemoryBudgetChangeNotification) { RET(c, HR_OK); }
 static const com_method ad_methods[] = {
     { "GetDesc", ad_GetDesc }, { "GetDesc1", ad_GetDesc1 }, { "EnumOutputs", ad_EnumOutputs }, { "GetParent", ad_GetParent },
-    { "CheckInterfaceSupport", ad_CheckInterfaceSupport }, { NULL, NULL } };
-static const com_class cls_adapter = { "Adapter", "IDXGIAdapter1", ad_methods, NULL };
+    { "CheckInterfaceSupport", ad_CheckInterfaceSupport }, { "GetDesc2", ad_GetDesc2 }, { "GetDesc3", ad_GetDesc2 },
+    { "QueryVideoMemoryInfo", ad_QueryVideoMemoryInfo }, { "SetVideoMemoryReservation", ad_SetVideoMemoryReservation },
+    { "RegisterVideoMemoryBudgetChangeNotificationEvent", ad_RegisterVideoMemoryBudgetChangeNotificationEvent },
+    { "UnregisterVideoMemoryBudgetChangeNotification", ad_UnregisterVideoMemoryBudgetChangeNotification }, { NULL, NULL } };
+static const com_class cls_adapter = { "Adapter", "IDXGIAdapter4", ad_methods, NULL };
 
 int y0_display_modes(int32_t (*out)[2], int cap);
 static void mode_list(y0_ctx* c, uint32_t stride) {
@@ -3385,12 +3422,23 @@ M(out_FindClosestMatchingMode) {
     RET(c, HR_OK);
 }
 M(out_WaitForVBlank) { RET(c, HR_OK); }
+M(out_GetDesc1) {
+    y0_ctx t = *c;
+    out_GetDesc(&t);
+    uint8_t* d = (uint8_t*)c->rdx;
+    memset(d + 96, 0, 56);
+    uint32_t bpc = 8;
+    memcpy(d + 96, &bpc, 4);
+    RET(c, HR_OK);
+}
+M(out_CheckHardwareCompositionSupport) { if (c->rdx) *(uint32_t*)c->rdx = 0; RET(c, HR_OK); }
 static const com_method out_methods[] = {
+    { "GetDesc1", out_GetDesc1 }, { "CheckHardwareCompositionSupport", out_CheckHardwareCompositionSupport },
     { "GetDesc", out_GetDesc }, { "GetDisplayModeList", out_GetDisplayModeList },
     { "FindClosestMatchingMode", out_FindClosestMatchingMode }, { "WaitForVBlank", out_WaitForVBlank },
     { "GetDisplayModeList1", out_GetDisplayModeList1 }, { "FindClosestMatchingMode1", out_FindClosestMatchingMode1 },
     { NULL, NULL } };
-static const com_class cls_output = { "Output", "IDXGIOutput1", out_methods, NULL };
+static const com_class cls_output = { "Output", "IDXGIOutput6", out_methods, NULL };
 
 M(dxd_GetAdapter) { addref(the_adapter); com_out(c->rdx, the_adapter); RET(c, HR_OK); }
 M(dxd_SetGPUThreadPriority) { RET(c, HR_OK); }
@@ -3434,6 +3482,21 @@ static void h_CreateDXGIFactory1(y0_ctx* c) {
     RET(c, HR_OK);
 }
 
+static void h_CreateDXGIFactory2(y0_ctx* c) {
+    init_gpu();
+    addref(the_factory);
+    com_out(c->r8, the_factory);
+    RET(c, HR_OK);
+}
+static void h_DXGIGetDebugInterface1(y0_ctx* c) { com_out(c->r8, NULL); RET(c, E_NOINTERFACE_); }
+id<MTLDevice> y0_mtl_device(void) { init_gpu(); return dev; }
+MTLPixelFormat y0_mtl_format(uint32_t f, int depth) { return mtl_format(f, depth); }
+MTLVertexFormat y0_vtx_format(uint32_t f) { return vtx_format(f); }
+uint32_t y0_block_bytes(uint32_t f) { return block_bytes(f); }
+uint32_t y0_pixel_bytes(uint32_t f) { return pixel_bytes(f); }
+MTLBlendFactor y0_blend_factor(uint32_t d) { return blend_factor(d); }
+com_obj* y0_dxgi_output(void) { init_gpu(); addref(the_output); return the_output; }
+
 static void h_D3D11CreateDevice(y0_ctx* c) {
     init_gpu();
     if (!the_device) {
@@ -3466,6 +3529,9 @@ static void h_D3DReflect(y0_ctx* c) {
 
 const y0_export y0_d3d_exports[] = {
     { "dxgi", "CreateDXGIFactory1", h_CreateDXGIFactory1 },
+    { "dxgi", "CreateDXGIFactory", h_CreateDXGIFactory1 },
+    { "dxgi", "CreateDXGIFactory2", h_CreateDXGIFactory2 },
+    { "dxgi", "DXGIGetDebugInterface1", h_DXGIGetDebugInterface1 },
     { "d3d11", "D3D11CreateDevice", h_D3D11CreateDevice },
     { "d3dcompiler_43", "D3DReflect", h_D3DReflect },
 };

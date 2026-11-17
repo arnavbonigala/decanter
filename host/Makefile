@@ -11,10 +11,10 @@ FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore -framework 
 	@mkdir -p ../out/gen
 	python3 ../tools/gen_com.py ../out/idl $@ > /dev/null
 
-$(OUT)/y0host: $(SRCS) user32.m d3d11.m xinput.m $(FUNCS) host.h com.h k32.h ../tools/gen_com.py
+$(OUT)/y0host: $(SRCS) user32.m d3d11.m d3d12.m shader12.h xinput.m $(FUNCS) host.h com.h k32.h ../tools/gen_com.py
 	@mkdir -p $(OUT)
 	clang -std=gnu11 $(CFLAGS) -c $(SRCS) $(FUNCS)
-	clang $(CFLAGS) -fobjc-arc -c user32.m d3d11.m xinput.m
+	clang $(CFLAGS) -fobjc-arc -c user32.m d3d11.m d3d12.m xinput.m
 	clang -o $@ *.o $(FRAMEWORKS) $(LIBS)
 	@rm -f *.o
 
@@ -28,9 +28,9 @@ $(LIFT_OBJ)/%.o: $(LIFTED)/%.c
 	@mkdir -p $(LIFT_OBJ)
 	@clang $(LIFT_CFLAGS) -c $< -o $@
 
-game: $(LIFT_OBJS) $(SRCS) user32.m d3d11.m xinput.m host.h com.h k32.h ../tools/gen_com.py
+game: $(LIFT_OBJS) $(SRCS) user32.m d3d11.m d3d12.m shader12.h xinput.m host.h com.h k32.h ../tools/gen_com.py
 	@mkdir -p $(OUT)
 	clang -std=gnu11 $(CFLAGS) -c $(SRCS)
-	clang $(CFLAGS) -fobjc-arc -c user32.m d3d11.m xinput.m
+	clang $(CFLAGS) -fobjc-arc -c user32.m d3d11.m d3d12.m xinput.m
 	clang -o $(OUT)/y0game *.o $(LIFT_OBJS) $(FRAMEWORKS) $(LIBS) -Wl,-stack_size,0x4000000
 	@rm -f *.o

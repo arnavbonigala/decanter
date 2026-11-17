@@ -1,0 +1,24 @@
+options 1
+max feature level at least 12_0 1
+rgba8 rt 1 srv 1
+footprint 0: pitch 256 rows 64 rowsize 256 total 16384
+footprint 1: pitch 256 rows 7 rowsize 100 total 1636
+footprint 2: pitch 256 rows 32 rowsize 256 total 8192
+footprint 3: pitch 256 rows 3 rowsize 48 total 560
+footprint 4: pitch 1280 rows 2 rowsize 1200 total 2480
+mip 0 offset 0 w 64 h 32 pitch 256
+mip 1 offset 8192 w 32 h 16 pitch 256
+mip 2 offset 12288 w 16 h 8 pitch 256
+mip 3 offset 14336 w 8 h 4 pitch 256
+mip 4 offset 15360 w 64 h 32 pitch 256
+mip 5 offset 23552 w 32 h 16 pitch 256
+mip 6 offset 27648 w 16 h 8 pitch 256
+mip 7 offset 29696 w 8 h 4 pitch 256
+mip total 30496
+buffer alloc size 65536 align 65536
+fence initial 0
+timestamp freq 1
+queue type 0 priority 0
+fence created value 5
+cpu signal 9
+gpu signal waited 1 value 12
