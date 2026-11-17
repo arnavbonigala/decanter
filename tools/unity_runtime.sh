@@ -36,9 +36,9 @@ cp "$fw"/libmonobdwgc-2.0.dylib "$fw"/libmono-native.dylib "$fw"/libMonoPosixHel
 mkdir -p "$out/etc" && cp -R "$tmp/MonoBleedingEdge/etc/." "$out/etc/"
 
 fetch "MacEditorInstallerArm64/Unity-$ver.pkg" editor.pkg || fetch "MacEditorInstaller/Unity-$ver.pkg" editor.pkg
-payload editor.pkg Unity.pkg.tmp/Payload './Unity.app/Contents/MonoBleedingEdge/lib/mono/unityjit-macos/*'
+payload editor.pkg Unity.pkg.tmp/Payload './Unity/Unity.app/Contents/MonoBleedingEdge/lib/mono/unityjit-macos/*'
 mkdir -p "$out/lib/mono"
-cp -R "$tmp/Unity.app/Contents/MonoBleedingEdge/lib/mono/unityjit-macos" "$out/lib/mono/"
+cp -R "$tmp/Unity/Unity.app/Contents/MonoBleedingEdge/lib/mono/unityjit-macos" "$out/lib/mono/"
 for f in "$out"/*.dylib; do codesign -f -s - "$f" 2>/dev/null || true; done
 touch "$out/.done"
 rm -rf "$tmp"
