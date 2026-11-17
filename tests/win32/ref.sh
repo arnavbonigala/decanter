@@ -19,8 +19,8 @@ for t in $tests; do
         scp -q "${o[@]}" "$Y0_WIN_SSH:AppData/Local/Temp/w32t/$d.dll" build/
     done
     flags=$(grep "^$t " flags.txt | cut -d' ' -f2-)
-    src=$t.c; [ -f $t.cpp ] && src=$t.cpp
-    ssh "${o[@]}" "$Y0_WIN_SSH" "cmd /c \"call \"$vc\" >nul && cd /d %TEMP%\\w32t && cl /nologo /O2 /Zi /W3 /std:clatest $flags $src /Fe$t.exe /link /DEBUG /INCREMENTAL:NO >build_$t.txt 2>&1 || type build_$t.txt\"" | tr -d '\r'
+    src=$t.c; std=/std:clatest; [ -f $t.cpp ] && { src=$t.cpp; std=/std:c++20; }
+    ssh "${o[@]}" "$Y0_WIN_SSH" "cmd /c \"call \"$vc\" >nul && cd /d %TEMP%\\w32t && cl /nologo /O2 /Zi /W3 $std $flags $src /Fe$t.exe /link /DEBUG /INCREMENTAL:NO >build_$t.txt 2>&1 || type build_$t.txt\"" | tr -d '\r'
     scp -q "${o[@]}" "$Y0_WIN_SSH:AppData/Local/Temp/w32t/$t.exe" build/
     ssh "${o[@]}" "$Y0_WIN_SSH" "cmd /c \"cd /d %TEMP%\\w32t && $t.exe\"" | tr -d '\r' | tail -3
     scp -q "${o[@]}" "$Y0_WIN_SSH:AppData/Local/Temp/w32t/$t.log" ref/
