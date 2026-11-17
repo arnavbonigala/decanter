@@ -109,7 +109,75 @@ typedef struct desc12 {
     uint64_t off, size;
     r12* res;
     uint32_t fmt, plane;
+    uint64_t gid, gaddr;
 } desc12;
+
+typedef struct dh12 { D3D12_DESCRIPTOR_HEAP_DESC d; desc12* mem; id<MTLBuffer> ids, addrs; } dh12;
+static dh12** hmap;
+static int nh, ch;
+static pthread_rwlock_t hmap_lk = PTHREAD_RWLOCK_INITIALIZER;
+static void hmap_add(dh12* h) {
+    pthread_rwlock_wrlock(&hmap_lk);
+    if (nh == ch) { ch = ch ? ch * 2 : 64; hmap = realloc(hmap, sizeof *hmap * (size_t)ch); }
+    int i = nh;
+    while (i > 0 && hmap[i - 1]->mem > h->mem) { hmap[i] = hmap[i - 1]; i--; }
+    hmap[i] = h;
+    nh++;
+    pthread_rwlock_unlock(&hmap_lk);
+}
+static void hmap_del(dh12* h) {
+    pthread_rwlock_wrlock(&hmap_lk);
+    for (int i = 0; i < nh; i++)
+        if (hmap[i] == h) { memmove(hmap + i, hmap + i + 1, sizeof *hmap * (size_t)(nh - i - 1)); nh--; break; }
+    pthread_rwlock_unlock(&hmap_lk);
+}
+static dh12* hmap_find(uint64_t a) {
+    dh12* hit = NULL;
+    pthread_rwlock_rdlock(&hmap_lk);
+    int lo = 0, hi = nh - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        dh12* h = hmap[mid];
+        uint64_t b = (uint64_t)h->mem, e = b + (uint64_t)(h->d.NumDescriptors ? h->d.NumDescriptors : 1) * sizeof(desc12);
+        if (a < b) hi = mid - 1;
+        else if (a >= e) lo = mid + 1;
+        else { hit = h; break; }
+    }
+    pthread_rwlock_unlock(&hmap_lk);
+    return hit;
+}
+static void mirror_put(const desc12* d, uint32_t n) {
+    if (!n) return;
+    dh12* h = hmap_find((uint64_t)d);
+    if (!h || !h->ids) return;
+    uint64_t i0 = (uint64_t)(d - h->mem);
+    uint64_t* ids = h->ids.contents;
+    uint64_t* addrs = h->addrs.contents;
+    for (uint32_t k = 0; k < n && i0 + k < h->d.NumDescriptors; k++) { ids[i0 + k] = d[k].gid; addrs[i0 + k] = d[k].gaddr; }
+}
+static id<MTLResidencySet> resid;
+static int resid_dirty;
+static pthread_mutex_t resid_lk = PTHREAD_MUTEX_INITIALIZER;
+static void resid_add(id<MTLAllocation> a) {
+    if (!a || !resid) return;
+    pthread_mutex_lock(&resid_lk);
+    [resid addAllocation:a];
+    resid_dirty = 1;
+    pthread_mutex_unlock(&resid_lk);
+}
+static void resid_del(id<MTLAllocation> a) {
+    if (!a || !resid) return;
+    pthread_mutex_lock(&resid_lk);
+    [resid removeAllocation:a];
+    resid_dirty = 1;
+    pthread_mutex_unlock(&resid_lk);
+}
+static void resid_commit(void) {
+    pthread_mutex_lock(&resid_lk);
+    if (resid_dirty) { [resid commit]; resid_dirty = 0; }
+    pthread_mutex_unlock(&resid_lk);
+}
+static uint64_t res_id(id o) { return o ? ((id<MTLTexture>)o).gpuResourceID._impl : 0; }
 
 typedef struct { uint32_t type, num, reg, space, off; } range12;
 typedef struct { uint32_t type, vis, reg, space, nconst, koff, nranges; range12* ranges; } param12;
@@ -121,7 +189,7 @@ typedef struct rsig12 {
     NSMutableArray* keep;
 } rsig12;
 
-enum { SRC_K, SRC_ROOT, SRC_TABLE, SRC_STATIC };
+enum { SRC_K, SRC_ROOT, SRC_TABLE, SRC_STATIC, SRC_UTABLE, SRC_HEAP };
 typedef struct { uint8_t stage, kind, src, rtype, uav; uint16_t param; uint32_t slot, count, idx, koff, nconst, desc_type, abuf; void* samp; } bop;
 typedef struct pso12 {
     int compute;
@@ -150,6 +218,8 @@ typedef struct rp12 {
     uint64_t p[2][64];
     uint32_t k[2][64];
     desc12 rt[8], ds;
+    dh12* heaps[2];
+    id<MTLFence> fence;
     int nrt, has_ds, re_pso_dirty, re_vp_dirty;
     pso12* re_pso;
     pso12* ce_pso;
@@ -171,10 +241,20 @@ typedef struct cl12 {
     com_obj* self;
 } cl12;
 
+static int bindless_on;
+static id<MTLRenderCommandEncoder> new_render(rp12* p, MTLRenderPassDescriptor* rd) {
+    id<MTLRenderCommandEncoder> e = [p->cb renderCommandEncoderWithDescriptor:rd];
+    if (bindless_on && p->fence) [e waitForFence:p->fence beforeStages:MTLRenderStageVertex];
+    return e;
+}
+static void end_render(rp12* p, id<MTLRenderCommandEncoder> e) {
+    if (bindless_on && p->fence) [e updateFence:p->fence afterStages:MTLRenderStageFragment];
+    [e endEncoding];
+}
 static void end_enc(rp12* p) {
-    if (p->re) { [p->re endEncoding]; p->re = nil; }
-    if (p->ce) { [p->ce endEncoding]; p->ce = nil; }
-    if (p->be) { [p->be endEncoding]; p->be = nil; }
+    if (p->re) { end_render(p, p->re); p->re = nil; }
+    if (p->ce) { if (bindless_on && p->fence) [p->ce updateFence:p->fence]; [p->ce endEncoding]; p->ce = nil; }
+    if (p->be) { if (bindless_on && p->fence) [p->be updateFence:p->fence]; [p->be endEncoding]; p->be = nil; }
     p->re_pso = NULL;
     p->ce_pso = NULL;
 }
@@ -182,12 +262,14 @@ static id<MTLBlitCommandEncoder> blit_enc(rp12* p) {
     if (p->be) return p->be;
     end_enc(p);
     p->be = [p->cb blitCommandEncoder];
+    if (bindless_on && p->fence) [p->be waitForFence:p->fence];
     return p->be;
 }
 static id<MTLComputeCommandEncoder> comp_enc(rp12* p) {
     if (p->ce) return p->ce;
     end_enc(p);
     p->ce = [p->cb computeCommandEncoder];
+    if (bindless_on && p->fence) [p->ce waitForFence:p->fence];
     return p->ce;
 }
 static int is_depth(MTLPixelFormat f) { return f == MTLPixelFormatDepth32Float || f == MTLPixelFormatDepth16Unorm || f == MTLPixelFormatDepth32Float_Stencil8 || f == MTLPixelFormatX32_Stencil8; }
@@ -241,7 +323,7 @@ static id<MTLRenderCommandEncoder> render_enc(rp12* p) {
         rd.renderTargetHeight = p->th;
         rd.defaultRasterSampleCount = 1;
     }
-    p->re = [p->cb renderCommandEncoderWithDescriptor:rd];
+    p->re = new_render(p, rd);
     p->re_vp_dirty = 1;
     return p->re;
 }
@@ -328,6 +410,19 @@ static void bind_ops(rp12* p, pso12* s, int compute) {
             break;
         }
         case SRC_STATIC: bind_one(p, stage, 2, o->slot, o->samp ? (__bridge id)o->samp : dummy_samp, 0, NULL, 0); break;
+        case SRC_UTABLE: case SRC_HEAP: {
+            dh12* h = NULL;
+            uint64_t idx = 0;
+            if (o->src == SRC_HEAP) h = p->heaps[o->kind == 2 ? 1 : 0];
+            else {
+                uint64_t base = p->p[gi][o->param];
+                h = base ? hmap_find(base) : NULL;
+                if (h) idx = (base - (uint64_t)h->mem) / sizeof(desc12) + o->idx;
+            }
+            if (h && h->ids && idx < h->d.NumDescriptors) bind_one(p, stage, 0, o->slot, o->kind == 0 ? h->addrs : h->ids, idx * 8, NULL, 0);
+            else bind_one(p, stage, 0, o->slot, zero_buf, 0, NULL, 0);
+            break;
+        }
         default:
             if (o->kind == 0) bind_one(p, stage, 0, o->slot, zero_buf, 0, NULL, 0);
             else if (o->kind == 1) bind_one(p, stage, 1, o->slot, dummy_for(o->rtype), 0, NULL, 0);
@@ -432,7 +527,7 @@ static void clear_rtv(rp12* p, const desc12* d, const float* color, uint32_t n, 
     rd.colorAttachments[0].loadAction = n ? MTLLoadActionLoad : MTLLoadActionClear;
     rd.colorAttachments[0].clearColor = MTLClearColorMake(color[0], color[1], color[2], color[3]);
     rd.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> e = [p->cb renderCommandEncoderWithDescriptor:rd];
+    id<MTLRenderCommandEncoder> e = new_render(p, rd);
     if (n) {
         id<MTLTexture> t = (__bridge id<MTLTexture>)d->tex;
         id<MTLRenderPipelineState> ps = rect_pso(t.pixelFormat, t.sampleCount, 0, 0);
@@ -449,7 +544,7 @@ static void clear_rtv(rp12* p, const desc12* d, const float* color, uint32_t n, 
             }
         }
     }
-    [e endEncoding];
+    end_render(p, e);
 }
 static void clear_dsv(rp12* p, const desc12* d, uint32_t flags, float depth, uint8_t stencil) {
     if (!d || d->kind != DK_DSV || !d->tex) return;
@@ -470,7 +565,7 @@ static void clear_dsv(rp12* p, const desc12* d, uint32_t flags, float depth, uin
         rd.stencilAttachment.clearStencil = stencil;
         rd.stencilAttachment.storeAction = MTLStoreActionStore;
     }
-    [[p->cb renderCommandEncoderWithDescriptor:rd] endEncoding];
+    end_render(p, new_render(p, rd));
 }
 
 static NSString* const util_src = @"#include <metal_stdlib>\n"
@@ -628,6 +723,7 @@ static void copy_texture_region(rp12* p, const D3D12_TEXTURE_COPY_LOCATION* dst,
 
 typedef struct q12 {
     id<MTLCommandQueue> q;
+    id<MTLFence> fence;
     D3D12_COMMAND_QUEUE_DESC d;
     pthread_mutex_t lk;
 } q12;
@@ -637,7 +733,6 @@ static uint64_t fence_value(f12* f) { return f->ev.signaledValue; }
 typedef struct qh12 { uint32_t type, count; uint64_t* vals; id<MTLBuffer> vis; } qh12;
 typedef struct sig12 { uint32_t stride, nargs; D3D12_INDIRECT_ARGUMENT_DESC args[16]; } sig12;
 typedef struct heap12 { D3D12_HEAP_DESC d; } heap12;
-typedef struct dh12 { D3D12_DESCRIPTOR_HEAP_DESC d; desc12* mem; } dh12;
 typedef struct blob12 { void* p; size_t n; } blob12;
 typedef struct rsd12 { struct vkd3d_shader_versioned_root_signature_desc d; } rsd12;
 
@@ -659,6 +754,7 @@ static void rp_init(rp12* p) {
     memset(p->vb, 0, sizeof p->vb);
     memset(&p->ib, 0, sizeof p->ib);
     p->vis = nil;
+    p->heaps[0] = p->heaps[1] = NULL;
 }
 
 #define REC(l, ...) [(l)->ops addObject:[(op12)^(rp12* p) __VA_ARGS__ copy]]
@@ -780,7 +876,7 @@ M(cl_ResolveSubresource) {
             rd.colorAttachments[0].resolveLevel = dm;
             rd.colorAttachments[0].resolveSlice = dsl;
         }
-        [[p->cb renderCommandEncoderWithDescriptor:rd] endEncoding];
+        end_render(p, new_render(p, rd));
     });
 }
 M(cl_IASetPrimitiveTopology) { uint32_t t = (uint32_t)c->rdx; REC(LST(c), { p->topo = t; }); }
@@ -813,7 +909,19 @@ M(cl_ExecuteBundle) {
     cl12* b = o->host;
     REC(LST(c), { replay(b, p); });
 }
-M(cl_SetDescriptorHeaps) {}
+M(cl_SetDescriptorHeaps) {
+    uint32_t n = (uint32_t)c->rdx;
+    const uint64_t* hs = (const uint64_t*)c->r8;
+    dh12* v[2] = { NULL, NULL };
+    for (uint32_t i = 0; i < n && hs; i++) {
+        com_obj* o = O(hs[i]);
+        dh12* h = o ? o->host : NULL;
+        if (h && h->d.Type <= D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) v[h->d.Type] = h;
+    }
+    dh12* a = v[0];
+    dh12* b = v[1];
+    REC(LST(c), { if (a) p->heaps[0] = a; if (b) p->heaps[1] = b; });
+}
 static void set_rs(y0_ctx* c, int gi) {
     com_obj* o = O(c->rdx);
     rsig12* rs = o ? o->host : NULL;
@@ -1151,6 +1259,8 @@ static void q_exec(q12* q, uint32_t n, const uint64_t* lists) {
     @autoreleasepool {
         rp12 p = { 0 };
         p.cb = [q->q commandBuffer];
+        p.fence = q->fence;
+        resid_commit();
         for (uint32_t i = 0; i < n; i++) {
             com_obj* o = (com_obj*)lists[i];
             if (!o) continue;
@@ -1205,7 +1315,7 @@ static const com_method queue_methods[] = {
     { "GetClockCalibration", q_GetClockCalibration }, { "GetDesc", q_GetDesc }, { "UpdateTileMappings", q_UpdateTileMappings },
     { "CopyTileMappings", q_CopyTileMappings }, { "SetMarker", q_SetMarker }, { "BeginEvent", q_BeginEvent }, { "EndEvent", q_EndEvent },
     { "GetDevice", child_GetDevice }, { "SetName", obj_SetName }, { NULL, NULL } };
-static void destroy_queue(void* h) { q12* q = h; q->q = nil; free(q); }
+static void destroy_queue(void* h) { q12* q = h; q->q = nil; q->fence = nil; free(q); }
 static const com_class cls_queue = { "CommandQueue", "ID3D12CommandQueue", queue_methods, destroy_queue };
 int y0_d3d12_is_queue(uint64_t obj) { return obj && ((com_obj*)obj)->cls == &cls_queue; }
 
@@ -1293,6 +1403,8 @@ static const com_method res_methods[] = {
     { "GetProtectedResourceSession", res_GetProtectedResourceSession }, { "GetDevice", child_GetDevice }, { "SetName", obj_SetName }, { NULL, NULL } };
 static void destroy_res(void* h) {
     r12* r = h;
+    resid_del(r->buf);
+    resid_del(r->tex);
     if (r->buf) va_del(r);
     r->buf = nil;
     r->tex = nil;
@@ -1363,6 +1475,8 @@ static com_obj* make_resource(const D3D12_RESOURCE_DESC* d, uint32_t heap, HRESU
         if (!r->tex) { fprintf(stderr, "[y0 d3d12] texture %llux%u fmt %u failed\n", d->Width, d->Height, d->Format); r->views = nil; free(r); *hr = E_OUTOFMEMORY; return NULL; }
         r->pf = pf;
     }
+    resid_add(r->buf);
+    resid_add(r->tex);
     com_obj* o = com_new(&cls_res, r);
     r->self = o;
     return o;
@@ -1374,7 +1488,7 @@ M(dh_GetGPUDescriptorHandleForHeapStart) { dh12* h = com_this(c)->host; *(uint64
 static const com_method dheap_methods[] = {
     { "GetDesc", dh_GetDesc }, { "GetCPUDescriptorHandleForHeapStart", dh_GetCPUDescriptorHandleForHeapStart },
     { "GetGPUDescriptorHandleForHeapStart", dh_GetGPUDescriptorHandleForHeapStart }, { "GetDevice", child_GetDevice }, { "SetName", obj_SetName }, { NULL, NULL } };
-static void destroy_dheap(void* p) { dh12* h = p; free(h->mem); free(h); }
+static void destroy_dheap(void* p) { dh12* h = p; hmap_del(h); h->ids = nil; h->addrs = nil; free(h->mem); free(h); }
 static const com_class cls_dheap = { "DescriptorHeap", "ID3D12DescriptorHeap", dheap_methods, destroy_dheap };
 
 static const com_method rsig_methods[] = { { "GetDevice", child_GetDevice }, { "SetName", obj_SetName }, { NULL, NULL } };
@@ -1442,7 +1556,7 @@ static id<MTLSamplerState> make_sampler(uint32_t filter, uint32_t au, uint32_t a
         d.lodMinClamp = minlod;
         d.lodMaxClamp = maxlod;
         d.borderColor = border[3] < 0.5f ? MTLSamplerBorderColorTransparentBlack : border[0] > 0.5f ? MTLSamplerBorderColorOpaqueWhite : MTLSamplerBorderColorOpaqueBlack;
-        d.supportArgumentBuffers = NO;
+        d.supportArgumentBuffers = YES;
         s = [dev newSamplerStateWithDescriptor:d];
         if (s) samp_cache[key] = s;
     }
@@ -1554,6 +1668,23 @@ static void build_ops(pso12* s, const rsig12* rs, const y0_shader12* sh, int sta
                 }
             }
         }
+        if (b->count == ~0u) {
+            o.src = 255;
+            if (b->space >= 0x40000000u) o.src = SRC_HEAP;
+            for (int k = 0; rs && k < rs->n && o.src == 255; k++) {
+                const param12* p = &rs->p[k];
+                if (!vis_ok(p->vis, stage) || p->type != VKD3D_SHADER_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) continue;
+                for (uint32_t r = 0; r < p->nranges; r++) {
+                    const range12* g = &p->ranges[r];
+                    if (g->type != b->type || g->space != b->space || b->reg < g->reg || (g->num != 0xffffffffu && b->reg >= g->reg + g->num)) continue;
+                    o.src = SRC_UTABLE;
+                    o.param = (uint16_t)k;
+                    o.idx = g->off + (b->reg - g->reg);
+                    break;
+                }
+            }
+        }
+        if (o.src == SRC_HEAP || o.src == SRC_UTABLE) bindless_on = 1;
         if (o.src == 255 && b->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER && rs)
             for (int k = 0; k < rs->nstatic; k++)
                 if (vis_ok(rs->st[k].vis, stage) && rs->st[k].reg == b->reg && rs->st[k].space == b->space) { o.src = SRC_STATIC; o.samp = rs->st[k].samp; break; }
@@ -2024,7 +2155,19 @@ static MTLPixelFormat view_format(r12* r, uint32_t f) {
     if (f == 47 || f == 22) return MTLPixelFormatX32_Stencil8;
     return y0_mtl_format(f, 0);
 }
-M(dev_CreateShaderResourceView) {
+static uint8_t dim_rtype(uint32_t dim) {
+    static const uint8_t m[] = { 3, 1, 2, 7, 3, 8, 4, 4, 5, 6, 10 };
+    return dim < sizeof m ? m[dim] : 3;
+}
+static void desc_finish(desc12* out, uint32_t dim) {
+    if (out->tex) out->gid = res_id((__bridge id)out->tex);
+    else if (out->kind == DK_SRV || out->kind == DK_UAV) out->gid = res_id(dummy_for(dim_rtype(dim)));
+    if (out->kind == DK_SAMP && out->samp) out->gid = ((__bridge id<MTLSamplerState>)out->samp).gpuResourceID._impl;
+    if (out->kind == DK_CBV && out->buf) out->gaddr = ((__bridge id<MTLBuffer>)out->buf).gpuAddress + out->off;
+    else if (out->res && out->res->buf) out->gaddr = out->res->buf.gpuAddress + out->off;
+    mirror_put(out, 1);
+}
+static void srv_make(y0_ctx* c) {
     desc12* out = (desc12*)c->r9;
     r12* r = RS(c->rdx);
     const D3D12_SHADER_RESOURCE_VIEW_DESC* d = (const D3D12_SHADER_RESOURCE_VIEW_DESC*)c->r8;
@@ -2043,6 +2186,7 @@ M(dev_CreateShaderResourceView) {
         else if (d->Buffer.Flags & D3D12_BUFFER_SRV_FLAG_RAW) { pf = MTLPixelFormatR32Uint; bpp = 4; off = d->Buffer.FirstElement * 4; n = d->Buffer.NumElements; }
         else { pf = y0_mtl_format(d->Format, 0); bpp = y0_pixel_bytes(d->Format); if (d->Format >= 5 && d->Format <= 8) bpp = 12; off = d->Buffer.FirstElement * bpp; n = d->Buffer.NumElements; }
         out->tex = (__bridge void*)buffer_tex(r, off, pf, bpp, n, 0);
+        out->off = off;
         return;
     }
     MTLTextureType type = r->tex.textureType;
@@ -2067,7 +2211,12 @@ M(dev_CreateShaderResourceView) {
     if (type == MTLTextureType2DArray && r->tex.textureType == MTLTextureType2D) type = MTLTextureType2DArray;
     out->tex = (__bridge void*)tex_view(r, pf, type, mip0, nm, s0, ns, map);
 }
-M(dev_CreateUnorderedAccessView) {
+M(dev_CreateShaderResourceView) {
+    srv_make(c);
+    const D3D12_SHADER_RESOURCE_VIEW_DESC* d = (const D3D12_SHADER_RESOURCE_VIEW_DESC*)c->r8;
+    if (c->r9) desc_finish((desc12*)c->r9, d ? d->ViewDimension : 4);
+}
+static void uav_make(y0_ctx* c) {
     desc12* out = (desc12*)ARG(c, 4);
     r12* r = RS(c->rdx);
     const D3D12_UNORDERED_ACCESS_VIEW_DESC* d = (const D3D12_UNORDERED_ACCESS_VIEW_DESC*)c->r9;
@@ -2106,7 +2255,12 @@ M(dev_CreateUnorderedAccessView) {
     }
     out->tex = (__bridge void*)tex_view(r, pf, type, mip0, 1, s0, ns, 0x1688);
 }
-M(dev_CreateConstantBufferView) {
+M(dev_CreateUnorderedAccessView) {
+    uav_make(c);
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC* d = (const D3D12_UNORDERED_ACCESS_VIEW_DESC*)c->r9;
+    if (ARG(c, 4)) desc_finish((desc12*)ARG(c, 4), d ? d->ViewDimension : 4);
+}
+static void cbv_make(y0_ctx* c) {
     const D3D12_CONSTANT_BUFFER_VIEW_DESC* d = (const D3D12_CONSTANT_BUFFER_VIEW_DESC*)c->rdx;
     desc12* out = (desc12*)c->r8;
     if (!out) return;
@@ -2121,6 +2275,7 @@ M(dev_CreateConstantBufferView) {
     out->off = off;
     out->size = d->SizeInBytes;
 }
+M(dev_CreateConstantBufferView) { cbv_make(c); if (c->r8) desc_finish((desc12*)c->r8, 0); }
 static void rtv_like(desc12* out, r12* r, uint32_t kind, uint32_t fmt, uint32_t dim, const uint32_t* u, int is_dsv) {
     memset(out, 0, sizeof *out);
     out->kind = kind;
@@ -2172,6 +2327,7 @@ M(dev_CreateSampler) {
     memset(out, 0, sizeof *out);
     out->kind = DK_SAMP;
     out->samp = (__bridge void*)make_sampler(d->Filter, d->AddressU, d->AddressV, d->AddressW, d->MaxAnisotropy, d->ComparisonFunc, d->BorderColor, d->MinLOD, d->MaxLOD);
+    desc_finish(out, 0);
 }
 M(dev_CopyDescriptors) {
     uint32_t nd = (uint32_t)c->rdx, ns = (uint32_t)ARG(c, 4);
@@ -2184,14 +2340,16 @@ M(dev_CopyDescriptors) {
         uint32_t dn = dsz ? dsz[di] : 1, sn = ssz ? ssz[si] : 1;
         if (dk >= dn) { di++; dk = 0; continue; }
         if (sk >= sn) { si++; sk = 0; continue; }
-        memcpy((desc12*)ds[di] + dk, (const desc12*)ss[si] + sk, sizeof(desc12));
-        dk++;
-        sk++;
+        uint32_t run = dn - dk < sn - sk ? dn - dk : sn - sk;
+        memmove((desc12*)ds[di] + dk, (const desc12*)ss[si] + sk, run * sizeof(desc12));
+        mirror_put((desc12*)ds[di] + dk, run);
+        dk += run;
+        sk += run;
     }
 }
 M(dev_CopyDescriptorsSimple) {
     uint32_t n = (uint32_t)c->rdx;
-    if (n && c->r8 && c->r9) memmove((void*)c->r8, (const void*)c->r9, n * sizeof(desc12));
+    if (n && c->r8 && c->r9) { memmove((void*)c->r8, (const void*)c->r9, n * sizeof(desc12)); mirror_put((const desc12*)c->r8, n); }
 }
 M(dev_GetDescriptorHandleIncrementSize) { RET(c, sizeof(desc12)); }
 M(dev_CreateDescriptorHeap) {
@@ -2200,6 +2358,12 @@ M(dev_CreateDescriptorHeap) {
     dh12* h = calloc(1, sizeof *h);
     h->d = *d;
     h->mem = calloc(d->NumDescriptors ? d->NumDescriptors : 1, sizeof(desc12));
+    if ((d->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) && d->Type <= D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) {
+        NSUInteger len = (NSUInteger)(d->NumDescriptors ? d->NumDescriptors : 1) * 8;
+        h->ids = [dev newBufferWithLength:len options:MTLResourceStorageModeShared];
+        h->addrs = [dev newBufferWithLength:len options:MTLResourceStorageModeShared];
+    }
+    hmap_add(h);
     com_out(c->r9, com_new(&cls_dheap, h));
     RET(c, HR_OK);
 }
@@ -2213,6 +2377,8 @@ M(dev_CreateCommandQueue) {
     q12* q = calloc(1, sizeof *q);
     if (c->rdx) q->d = *(const D3D12_COMMAND_QUEUE_DESC*)c->rdx;
     q->q = [dev newCommandQueueWithMaxCommandBufferCount:256];
+    if (resid) [q->q addResidencySet:resid];
+    q->fence = [dev newFence];
     pthread_mutex_init(&q->lk, NULL);
     com_out(c->r9, com_new(&cls_queue, q));
     RET(c, HR_OK);
@@ -2420,7 +2586,7 @@ M(dev_CheckFeatureSupport) {
         D3D12_FEATURE_DATA_D3D12_OPTIONS* o = (D3D12_FEATURE_DATA_D3D12_OPTIONS*)d;
         if (size < sizeof *o) break;
         fill_bits(o, sizeof *o);
-        o->ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_2;
+        o->ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_3;
         o->TiledResourcesTier = D3D12_TILED_RESOURCES_TIER_NOT_SUPPORTED;
         o->ResourceHeapTier = D3D12_RESOURCE_HEAP_TIER_2;
         o->TypedUAVLoadAdditionalFormats = 1;
@@ -2490,7 +2656,7 @@ M(dev_CheckFeatureSupport) {
     }
     case D3D12_FEATURE_SHADER_MODEL: {
         D3D12_FEATURE_DATA_SHADER_MODEL* s = (D3D12_FEATURE_DATA_SHADER_MODEL*)d;
-        if (s->HighestShaderModel > D3D_SHADER_MODEL_6_0) s->HighestShaderModel = D3D_SHADER_MODEL_6_0;
+        if (s->HighestShaderModel > D3D_SHADER_MODEL_6_6) s->HighestShaderModel = D3D_SHADER_MODEL_6_6;
         RET(c, HR_OK);
         return;
     }
@@ -2809,7 +2975,15 @@ static void init12(void) {
     }
     id<MTLBuffer> db = [dev newBufferWithLength:256 options:MTLResourceStorageModePrivate];
     dummy_tex[1] = [db newTextureWithDescriptor:[MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:MTLPixelFormatR32Uint width:64 resourceOptions:MTLResourceStorageModePrivate usage:MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite] offset:0 bytesPerRow:256];
-    dummy_samp = [dev newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
+    MTLSamplerDescriptor* dsd = [MTLSamplerDescriptor new];
+    dsd.supportArgumentBuffers = YES;
+    dummy_samp = [dev newSamplerStateWithDescriptor:dsd];
+    MTLResidencySetDescriptor* rsd = [MTLResidencySetDescriptor new];
+    rsd.initialCapacity = 4096;
+    resid = [dev newResidencySetWithDescriptor:rsd error:nil];
+    for (int k = 0; k < 11; k++) resid_add(dummy_tex[k]);
+    resid_add(zero_buf);
+    resid_add(db);
     NSError* err = nil;
     util_lib = [dev newLibraryWithSource:util_src options:nil error:&err];
     if (!util_lib) fprintf(stderr, "[y0 d3d12] utility shaders failed: %s\n", err.localizedDescription.UTF8String);

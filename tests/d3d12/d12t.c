@@ -11,6 +11,9 @@ void* memset(void* d, int c, size_t n) { unsigned char* p = d; while (n--) *p++ 
 void* memcpy(void* d, const void* s, size_t n) { unsigned char* p = d; const unsigned char* q = s; while (n--) *p++ = *q++; return d; }
 int memcmp(const void* a, const void* b, size_t n) { const unsigned char *p = a, *q = b; for (; n; n--, p++, q++) if (*p != *q) return *p - *q; return 0; }
 
+__declspec(dllexport) const UINT D3D12SDKVersion = 614;
+__declspec(dllexport) const char* D3D12SDKPath = ".\\D3D12\\";
+
 static ID3D12Device* dev;
 static ID3D12CommandQueue* q;
 static ID3D12CommandAllocator* alloc;
@@ -1257,6 +1260,249 @@ static void t_serialize(void) {
     save("serialize", info, (DWORD)info_n);
 }
 
+static ID3D12DescriptorHeap* big_heap;
+static ID3D12DescriptorHeap* big_samp;
+static D3D12_CPU_DESCRIPTOR_HANDLE big_cpu(int i) { D3D12_CPU_DESCRIPTOR_HANDLE h = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(big_heap); h.ptr += (SIZE_T)i * srv_inc; return h; }
+static D3D12_GPU_DESCRIPTOR_HANDLE big_gpu(int i) { D3D12_GPU_DESCRIPTOR_HANDLE h = ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(big_heap); h.ptr += (UINT64)i * srv_inc; return h; }
+static ID3D12RootSignature* root11(const D3D12_ROOT_PARAMETER1* p, UINT n, const D3D12_STATIC_SAMPLER_DESC* ss, UINT nss, D3D12_ROOT_SIGNATURE_FLAGS flags) {
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC vd;
+    memset(&vd, 0, sizeof vd);
+    vd.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+    vd.Desc_1_1.NumParameters = n;
+    vd.Desc_1_1.pParameters = p;
+    vd.Desc_1_1.NumStaticSamplers = nss;
+    vd.Desc_1_1.pStaticSamplers = ss;
+    vd.Desc_1_1.Flags = flags;
+    ID3DBlob* blob = NULL;
+    ID3DBlob* err = NULL;
+    if (FAILED(D3D12SerializeVersionedRootSignature(&vd, &blob, &err))) { log_line("serialize 1.1 failed"); if (err) log_line((const char*)ID3D10Blob_GetBufferPointer(err)); return NULL; }
+    ID3D12RootSignature* rs = NULL;
+    ID3D12Device_CreateRootSignature(dev, 0, ID3D10Blob_GetBufferPointer(blob), ID3D10Blob_GetBufferSize(blob), &IID_ID3D12RootSignature, (void**)&rs);
+    ID3D10Blob_Release(blob);
+    return rs;
+}
+static void tex_srv(ID3D12Resource* t, UINT map, D3D12_CPU_DESCRIPTOR_HANDLE h) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC sv;
+    memset(&sv, 0, sizeof sv);
+    sv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sv.Shader4ComponentMapping = map;
+    sv.Texture2D.MipLevels = 1;
+    ID3D12Device_CreateShaderResourceView(dev, t, &sv, h);
+}
+static void t_bindless(void) {
+    D3D12_FEATURE_DATA_D3D12_OPTIONS o;
+    memset(&o, 0, sizeof o);
+    ID3D12Device_CheckFeatureSupport(dev, D3D12_FEATURE_D3D12_OPTIONS, &o, sizeof o);
+    D3D12_FEATURE_DATA_SHADER_MODEL sm = { D3D_SHADER_MODEL_6_6 };
+    HRESULT smr = ID3D12Device_CheckFeatureSupport(dev, D3D12_FEATURE_SHADER_MODEL, &sm, sizeof sm);
+    info_n = 0;
+    I("binding tier 3 %d", o.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3);
+    I("shader model 6.6 %d", SUCCEEDED(smr) && sm.HighestShaderModel >= D3D_SHADER_MODEL_6_6);
+    save("bindless_info", info, (DWORD)info_n);
+
+    D3D12_DESCRIPTOR_HEAP_DESC hd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+    ID3D12Device_CreateDescriptorHeap(dev, &hd, &IID_ID3D12DescriptorHeap, (void**)&big_heap);
+    D3D12_DESCRIPTOR_HEAP_DESC sd = { D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 8, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+    ID3D12Device_CreateDescriptorHeap(dev, &sd, &IID_ID3D12DescriptorHeap, (void**)&big_samp);
+    UINT sinc = ID3D12Device_GetDescriptorHandleIncrementSize(dev, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+    D3D12_SAMPLER_DESC smp;
+    memset(&smp, 0, sizeof smp);
+    smp.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+    smp.AddressU = smp.AddressV = smp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    smp.MaxLOD = 1000;
+    D3D12_CPU_DESCRIPTOR_HANDLE s3 = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(big_samp);
+    s3.ptr += 3 * sinc;
+    ID3D12Device_CreateSampler(dev, &smp, s3);
+    ID3D12DescriptorHeap* heaps[2] = { big_heap, big_samp };
+
+    barrier(gradient, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    barrier(checker, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    tex_srv(gradient, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, big_cpu(20));
+    tex_srv(checker, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, big_cpu(21));
+    D3D12_DESCRIPTOR_HEAP_DESC ch = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
+    ID3D12DescriptorHeap* stage = NULL;
+    ID3D12Device_CreateDescriptorHeap(dev, &ch, &IID_ID3D12DescriptorHeap, (void**)&stage);
+    tex_srv(gradient, D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(2, 1, 0, 3), ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(stage));
+    ID3D12Device_CopyDescriptorsSimple(dev, 1, big_cpu(22), ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(stage), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+
+    D3D12_DESCRIPTOR_RANGE1 ur = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, (UINT)-1, 0, 2, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0 };
+    D3D12_ROOT_PARAMETER1 up[2];
+    memset(up, 0, sizeof up);
+    up[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    up[0].Constants.RegisterSpace = 2;
+    up[0].Constants.Num32BitValues = 2;
+    up[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    up[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    up[1].DescriptorTable.NumDescriptorRanges = 1;
+    up[1].DescriptorTable.pDescriptorRanges = &ur;
+    up[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    D3D12_STATIC_SAMPLER_DESC ss;
+    memset(&ss, 0, sizeof ss);
+    ss.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+    ss.AddressU = ss.AddressV = ss.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    ss.MaxLOD = 1000;
+    ss.RegisterSpace = 2;
+    ss.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    ID3D12RootSignature* rs = root11(up, 2, &ss, 1, 0);
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d = gdesc(rs, vs_quad_cso, vs_quad_cso_len, ps_unb_cso, ps_unb_cso_len);
+    ID3D12PipelineState* ps = gpso(&d);
+    clear_black();
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(cl, 2, heaps);
+    begin_draw(rs, ps, NULL);
+    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstant(cl, 0, 2, 0);
+    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstant(cl, 0, 4, 1);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cl, 1, big_gpu(18));
+    ID3D12GraphicsCommandList_DrawInstanced(cl, 3, 1, 0, 0);
+    dump_tex("unbounded_ps", rt, D3D12_RESOURCE_STATE_RENDER_TARGET, 4);
+    ID3D12PipelineState_Release(ps);
+    ID3D12RootSignature_Release(rs);
+
+    UINT bdata[4][16];
+    ID3D12Resource* bufs[4];
+    for (int b = 0; b < 4; b++) {
+        for (int i = 0; i < 16; i++) bdata[b][i] = (UINT)(b * 100 + i);
+        ID3D12Resource* upb = upload(bdata[b], sizeof bdata[b]);
+        bufs[b] = buffer(D3D12_HEAP_TYPE_DEFAULT, sizeof bdata[b], 0, D3D12_RESOURCE_STATE_COPY_DEST);
+        ID3D12GraphicsCommandList_CopyBufferRegion(cl, bufs[b], 0, upb, 0, sizeof bdata[b]);
+        barrier(bufs[b], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        run();
+        ID3D12Resource_Release(upb);
+        D3D12_SHADER_RESOURCE_VIEW_DESC sv;
+        memset(&sv, 0, sizeof sv);
+        sv.Format = DXGI_FORMAT_R32_UINT;
+        sv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sv.Buffer.NumElements = 16;
+        ID3D12Device_CreateShaderResourceView(dev, bufs[b], &sv, big_cpu(30 + b));
+    }
+    ID3D12Resource* outs[2];
+    for (int k = 0; k < 2; k++) {
+        outs[k] = buffer(D3D12_HEAP_TYPE_DEFAULT, 64, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        D3D12_UNORDERED_ACCESS_VIEW_DESC uv;
+        memset(&uv, 0, sizeof uv);
+        uv.Format = DXGI_FORMAT_UNKNOWN;
+        uv.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        uv.Buffer.NumElements = 16;
+        uv.Buffer.StructureByteStride = 4;
+        ID3D12Device_CreateUnorderedAccessView(dev, outs[k], NULL, &uv, big_cpu(34 + k));
+    }
+    UINT cbd[128];
+    memset(cbd, 0, sizeof cbd);
+    cbd[0] = 7;
+    cbd[64] = 9;
+    cbd[65] = 0x55;
+    ID3D12Resource* cb = upload(cbd, sizeof cbd);
+    for (int k = 0; k < 2; k++) {
+        D3D12_CONSTANT_BUFFER_VIEW_DESC cv = { ID3D12Resource_GetGPUVirtualAddress(cb) + 256 * k, 256 };
+        ID3D12Device_CreateConstantBufferView(dev, &cv, big_cpu(36 + k));
+    }
+    D3D12_DESCRIPTOR_RANGE1 cr[3] = { { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, (UINT)-1, 0, 3, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0 },
+                                      { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, (UINT)-1, 0, 3, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0 },
+                                      { D3D12_DESCRIPTOR_RANGE_TYPE_CBV, (UINT)-1, 0, 3, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0 } };
+    D3D12_ROOT_PARAMETER1 cp[3];
+    memset(cp, 0, sizeof cp);
+    for (int k = 0; k < 3; k++) {
+        cp[k].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        cp[k].DescriptorTable.NumDescriptorRanges = 1;
+        cp[k].DescriptorTable.pDescriptorRanges = &cr[k];
+    }
+    rs = root11(cp, 3, NULL, 0, 0);
+    ID3D12PipelineState* pso = compute(rs, cs_unb_cso, cs_unb_cso_len);
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(cl, 2, heaps);
+    ID3D12GraphicsCommandList_SetComputeRootSignature(cl, rs);
+    ID3D12GraphicsCommandList_SetPipelineState(cl, pso);
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, 0, big_gpu(30));
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, 1, big_gpu(34));
+    ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, 2, big_gpu(36));
+    ID3D12GraphicsCommandList_Dispatch(cl, 1, 1, 1);
+    uav_barrier(NULL);
+    dump_buf("unbounded_cs0", outs[0], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 64);
+    dump_buf("unbounded_cs1", outs[1], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 64);
+    ID3D12PipelineState_Release(pso);
+    ID3D12RootSignature_Release(rs);
+
+    D3D12_ROOT_PARAMETER1 hp;
+    memset(&hp, 0, sizeof hp);
+    hp.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    hp.Constants.Num32BitValues = 5;
+    rs = root11(&hp, 1, NULL, 0, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED);
+    ID3D12Resource* hout = buffer(D3D12_HEAP_TYPE_DEFAULT, 64, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uv;
+    memset(&uv, 0, sizeof uv);
+    uv.Format = DXGI_FORMAT_UNKNOWN;
+    uv.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+    uv.Buffer.NumElements = 16;
+    uv.Buffer.StructureByteStride = 4;
+    ID3D12Device_CreateUnorderedAccessView(dev, hout, NULL, &uv, big_cpu(40));
+    D3D12_SHADER_RESOURCE_VIEW_DESC rv;
+    memset(&rv, 0, sizeof rv);
+    rv.Format = DXGI_FORMAT_R32_TYPELESS;
+    rv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    rv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    rv.Buffer.NumElements = 16;
+    rv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+    ID3D12Device_CreateShaderResourceView(dev, bufs[2], &rv, big_cpu(41));
+    UINT hk[5] = { 20, 3, 41, 40, 37 };
+    pso = compute(rs, cs_heap_cso, cs_heap_cso_len);
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(cl, 2, heaps);
+    ID3D12GraphicsCommandList_SetComputeRootSignature(cl, rs);
+    ID3D12GraphicsCommandList_SetPipelineState(cl, pso);
+    ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(cl, 0, 5, hk, 0);
+    ID3D12GraphicsCommandList_Dispatch(cl, 1, 1, 1);
+    uav_barrier(hout);
+    dump_buf("heap_cs", hout, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 64);
+    ID3D12PipelineState_Release(pso);
+    d = gdesc(rs, vs_quad_cso, vs_quad_cso_len, ps_heap_cso, ps_heap_cso_len);
+    ps = gpso(&d);
+    clear_black();
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(cl, 2, heaps);
+    begin_draw(rs, ps, NULL);
+    hk[0] = 21;
+    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cl, 0, 5, hk, 0);
+    ID3D12GraphicsCommandList_DrawInstanced(cl, 3, 1, 0, 0);
+    dump_tex("heap_ps", rt, D3D12_RESOURCE_STATE_RENDER_TARGET, 4);
+    ID3D12PipelineState_Release(ps);
+    ID3D12RootSignature_Release(rs);
+
+    rs = root_k(8, 0);
+    d = gdesc(rs, vs_depth_cso, vs_depth_cso_len, ps_col66_cso, ps_col66_cso_len);
+    ps = gpso(&d);
+    clear_black();
+    begin_draw(rs, ps, NULL);
+    quad(0.8f, 0.4f, 0.2f, 1, 0.5f);
+    dump_tex("sm66_ps", rt, D3D12_RESOURCE_STATE_RENDER_TARGET, 4);
+    ID3D12PipelineState_Release(ps);
+    ID3D12RootSignature_Release(rs);
+    D3D12_ROOT_PARAMETER p2[2];
+    memset(p2, 0, sizeof p2);
+    p2[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    p2[0].Constants.Num32BitValues = 2;
+    p2[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    D3D12_ROOT_SIGNATURE_DESC rd = { 2, p2, 0, NULL, 0 };
+    rs = root(&rd);
+    pso = compute(rs, cs_root66_cso, cs_root66_cso_len);
+    ID3D12Resource* o66 = buffer(D3D12_HEAP_TYPE_DEFAULT, 256, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    ID3D12GraphicsCommandList_SetComputeRootSignature(cl, rs);
+    ID3D12GraphicsCommandList_SetPipelineState(cl, pso);
+    ID3D12GraphicsCommandList_SetComputeRoot32BitConstant(cl, 0, 5, 0);
+    ID3D12GraphicsCommandList_SetComputeRoot32BitConstant(cl, 0, 11, 1);
+    ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(cl, 1, ID3D12Resource_GetGPUVirtualAddress(o66));
+    ID3D12GraphicsCommandList_Dispatch(cl, 1, 1, 1);
+    uav_barrier(o66);
+    dump_buf("sm66_cs", o66, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 256);
+    ID3D12PipelineState_Release(pso);
+    ID3D12RootSignature_Release(rs);
+    ID3D12Resource_Release(o66);
+    ID3D12Resource_Release(hout);
+    ID3D12Resource_Release(cb);
+    for (int k = 0; k < 2; k++) ID3D12Resource_Release(outs[k]);
+    for (int b = 0; b < 4; b++) ID3D12Resource_Release(bufs[b]);
+    ID3D12DescriptorHeap_Release(stage);
+    barrier(gradient, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    barrier(checker, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+}
+
 static LONG WINAPI veh(EXCEPTION_POINTERS* e) {
     char m[128];
     HMODULE mod = NULL;
@@ -1308,6 +1554,7 @@ void start(void) {
     t_stream();
     t_mips();
     t_bc1();
+    t_bindless();
     t_serialize();
     log_line("done");
     ExitProcess(0);

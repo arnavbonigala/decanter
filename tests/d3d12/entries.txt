@@ -13,3 +13,9 @@ ps_array:ps_6_0
 cs_atomic:cs_6_0
 cs_typed:cs_6_0
 cs_shared:cs_6_0
+ps_unb:ps_6_0
+cs_unb:cs_6_0
+cs_heap:cs_6_6
+ps_heap:ps_6_6
+ps_col66:ps_6_6
+cs_root66:cs_6_6

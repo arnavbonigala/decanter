@@ -107,7 +107,7 @@ tests/win32/run_mac.sh --build c32 m32  # just the C runtime and DLL tests
 
 `tests/win32/build_mingw.sh` builds every test except k32 on the Mac with mingw-w64 and clang (`brew install mingw-w64`); k32 uses `__try` and needs MSVC.
 
-The graphics layers are checked the same way, pixel for pixel. `tests/d3d11`, `tests/d3d12` and `tests/vulkan` render and compute into small targets, read the results back and compare them byte for byte with outputs recorded on a Windows GPU. The D3D12 shaders are compiled to DXIL with dxc on the Windows machine:
+The graphics layers are checked the same way, pixel for pixel. `tests/d3d11`, `tests/d3d12` and `tests/vulkan` render and compute into small targets, read the results back and compare them byte for byte with outputs recorded on a Windows GPU. The D3D12 shaders are compiled to DXIL with dxc on the Windows machine, and the references run on the D3D12 Agility SDK runtime (`ref.sh` downloads it from NuGet) so shader model 6.6 works on Windows 10. `Y0_WIN_DIR` picks the folder used on the Windows machine:
 
 ```
 tests/d3d12/ref.sh            # build with mingw-w64, compile shaders with dxc, record references

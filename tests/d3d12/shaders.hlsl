@@ -46,3 +46,37 @@ void cs_typed(uint3 id : SV_DispatchThreadID) { float4 v = typed[id.x]; typed_ou
 groupshared float gs_data[64];
 [numthreads(64, 1, 1)]
 void cs_shared(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) { gs_data[gi] = gi * 1.5; GroupMemoryBarrierWithGroupSync(); outb.Store(id.x * 4, asuint(gs_data[63 - gi] + gs_data[(gi + 1) & 63])); }
+
+Texture2D<float4> utex[] : register(t0, space2);
+SamplerState usmp : register(s0, space2);
+cbuffer UK : register(b0, space2) { uint ubase; uint umul; };
+float4 ps_unb(VO i) : SV_Target { uint k = ((uint)i.pos.x >> 4) + ((uint)i.pos.y >> 5) * 4; return utex[NonUniformResourceIndex(ubase + k % 3)].Sample(usmp, i.col.xy * 1.5) * (umul / 4.0); }
+
+struct UKS { uint4 v; };
+Buffer<uint> ubufs[] : register(t0, space3);
+RWStructuredBuffer<uint> uouts[] : register(u0, space3);
+ConstantBuffer<UKS> ucbs[] : register(b0, space3);
+[numthreads(16, 1, 1)]
+void cs_unb(uint3 id : SV_DispatchThreadID) { uint v = ubufs[NonUniformResourceIndex(id.x & 3)][id.x] + ucbs[NonUniformResourceIndex(id.x >> 3)].v.x * 1000; uouts[NonUniformResourceIndex(id.x & 1)][id.x >> 1] = v; }
+
+#if __SHADER_TARGET_MAJOR > 6 || __SHADER_TARGET_MINOR >= 6
+cbuffer HK : register(b0) { uint hk_tex; uint hk_samp; uint hk_buf; uint hk_out; uint hk_cb; };
+[numthreads(16, 1, 1)]
+void cs_heap(uint3 id : SV_DispatchThreadID) {
+    Texture2D<float4> t = ResourceDescriptorHeap[NonUniformResourceIndex(hk_tex + (id.x & 1))];
+    SamplerState s = SamplerDescriptorHeap[hk_samp];
+    ByteAddressBuffer bb = ResourceDescriptorHeap[hk_buf];
+    RWStructuredBuffer<uint> o = ResourceDescriptorHeap[hk_out];
+    ConstantBuffer<UKS> kk = ResourceDescriptorHeap[hk_cb];
+    float4 c = t.SampleLevel(s, float2((id.x * 4 + 2.5) / 64.0, 0.3), 0);
+    o[id.x] = (uint)(c.x * 255) + ((uint)(c.y * 255) << 8) + bb.Load(id.x * 4) * 65536 + kk.v.y;
+}
+float4 ps_heap(VO i) : SV_Target {
+    Texture2D<float4> t = ResourceDescriptorHeap[NonUniformResourceIndex(hk_tex + ((uint)i.pos.x >> 5))];
+    SamplerState s = SamplerDescriptorHeap[hk_samp];
+    return t.Sample(s, i.col.xy * 1.5);
+}
+float4 ps_col66(VD i) : SV_Target { return i.col * 0.5 + qcol * 0.25; }
+[numthreads(64, 1, 1)]
+void cs_root66(uint3 id : SV_DispatchThreadID) { outb.Store(id.x * 4, id.x * mulk + addk + 7); }
+#endif

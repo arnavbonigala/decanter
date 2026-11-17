@@ -199,6 +199,7 @@ static void copy_sig(const struct vkd3d_shader_signature* s, y0_sig12* out, int*
         o->mask = e->mask;
     }
 }
+static const enum vkd3d_shader_spirv_extension exts12[] = { VKD3D_SHADER_SPIRV_EXTENSION_EXT_DESCRIPTOR_INDEXING };
 int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
     memset(out, 0, sizeof *out);
     int dxil = has_chunk(code, len, "DXIL");
@@ -220,11 +221,10 @@ int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
     copy_sig(&sig.output, out->out, &out->nout);
     vkd3d_shader_free_scan_signature_info(&sig);
     struct vkd3d_shader_resource_binding* b = calloc(scan.descriptor_count + 1, sizeof *b);
-    unsigned nb = 0, nbuf = 0, ntex = 0, nsamp = 0;
+    unsigned nb = 0, nbuf = 0, ntex = 0, nsamp = 0, nset = 0;
     for (unsigned i = 0; i < scan.descriptor_count && out->nb < Y0_MAX_BIND12; i++) {
         const struct vkd3d_shader_descriptor_info* d = &scan.descriptors[i];
-        if (d->count == ~0u) { fprintf(stderr, "[y0 d3d12] unbounded descriptor array (space %u reg %u) not supported\n", d->register_space, d->register_index); continue; }
-        uint32_t cnt = d->count ? d->count : 1;
+        uint32_t cnt = d->count ? d->count : 1, unb = cnt == ~0u;
         y0_bind12* o = &out->b[out->nb++];
         o->type = (uint8_t)d->type;
         o->space = d->register_space;
@@ -233,12 +233,15 @@ int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
         o->is_buffer = d->resource_type == VKD3D_SHADER_RESOURCE_BUFFER;
         o->rtype = (uint8_t)d->resource_type;
         o->dtype = (uint8_t)d->resource_data_type;
-        o->slot = d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV ? nbuf : d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER ? nsamp : ntex;
         o->abuf = ~0u;
-        if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV) nbuf += cnt;
-        else if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER) nsamp += cnt;
-        else ntex += cnt;
-        if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_UAV && o->is_buffer) { o->abuf = nbuf; nbuf += cnt; }
+        if (unb) { o->slot = nbuf++; o->set = ++nset; }
+        else {
+            o->slot = d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV ? nbuf : d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER ? nsamp : ntex;
+            if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV) nbuf += cnt;
+            else if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER) nsamp += cnt;
+            else ntex += cnt;
+            if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_UAV && o->is_buffer) { o->abuf = nbuf; nbuf += cnt; }
+        }
         struct vkd3d_shader_resource_binding* rb = &b[nb++];
         rb->type = d->type;
         rb->register_space = d->register_space;
@@ -246,8 +249,8 @@ int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
         rb->shader_visibility = VKD3D_SHADER_VISIBILITY_ALL;
         rb->flags = o->is_buffer ? VKD3D_SHADER_BINDING_FLAG_BUFFER : VKD3D_SHADER_BINDING_FLAG_IMAGE;
         if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV || d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER) rb->flags = VKD3D_SHADER_BINDING_FLAG_BUFFER | VKD3D_SHADER_BINDING_FLAG_IMAGE;
-        rb->binding.set = 0;
-        rb->binding.binding = out->nb - 1;
+        rb->binding.set = o->set;
+        rb->binding.binding = unb ? 0 : out->nb - 1;
         rb->binding.count = cnt;
     }
     out->nbuf = nbuf;
@@ -256,6 +259,8 @@ int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
     struct vkd3d_shader_spirv_target_info ti = {
         .type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_TARGET_INFO,
         .environment = VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_0,
+        .extensions = exts12,
+        .extension_count = 1,
     };
     struct vkd3d_shader_interface_info ii = {
         .type = VKD3D_SHADER_STRUCTURE_TYPE_INTERFACE_INFO,
@@ -283,7 +288,12 @@ int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
     spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ENABLE_DECORATION_BINDING, SPVC_FALSE);
     spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_TEXTURE_BUFFER_NATIVE, SPVC_TRUE);
     spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ENABLE_POINT_SIZE_BUILTIN, SPVC_FALSE);
+    if (nset) {
+        spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ARGUMENT_BUFFERS, SPVC_TRUE);
+        spvc_compiler_options_set_uint(opts, SPVC_COMPILER_OPTION_MSL_ARGUMENT_BUFFERS_TIER, 1);
+    }
     spvc_compiler_install_compiler_options(comp, opts);
+    if (nset) spvc_compiler_msl_add_discrete_descriptor_set(comp, 0);
     SpvExecutionModel model = spvc_compiler_get_execution_model(comp);
     out->stage = model == SpvExecutionModelVertex ? 1 : model == SpvExecutionModelGLCompute ? 2 : 0;
     for (int i = 0; i < 3; i++) out->tg[i] = spvc_compiler_get_execution_mode_argument_by_index(comp, SpvExecutionModeLocalSize, i);
@@ -291,7 +301,20 @@ int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
         spvc_msl_resource_binding_2 rb;
         spvc_msl_resource_binding_init_2(&rb);
         rb.stage = model;
-        rb.desc_set = 0;
+        rb.desc_set = out->b[i].set;
+        if (out->b[i].set) {
+            spvc_compiler_msl_set_argument_buffer_device_address_space(comp, out->b[i].set, SPVC_TRUE);
+            rb.binding = SPVC_MSL_ARGUMENT_BUFFER_BINDING;
+            rb.msl_buffer = out->b[i].slot;
+            spvc_compiler_msl_add_resource_binding_2(comp, &rb);
+            spvc_msl_resource_binding_init_2(&rb);
+            rb.stage = model;
+            rb.desc_set = out->b[i].set;
+            rb.binding = 0;
+            rb.count = 0;
+            spvc_compiler_msl_add_resource_binding_2(comp, &rb);
+            continue;
+        }
         rb.binding = (unsigned)i;
         rb.count = out->b[i].count;
         rb.msl_buffer = rb.msl_texture = rb.msl_sampler = out->b[i].slot;
