@@ -176,3 +176,130 @@ int y0_translate_shader_ex(const void* dxbc, size_t len, y0_shader_out* out, int
     vkd3d_shader_free_shader_code(&spv);
     return rc;
 }
+
+#include "shader12.h"
+static int has_chunk(const uint8_t* b, size_t len, const char* tag) {
+    if (len < 32 || memcmp(b, "DXBC", 4)) return 0;
+    uint32_t n = *(const uint32_t*)(b + 28);
+    for (uint32_t k = 0; k < n && 32 + 4 * k + 4 <= len; k++) {
+        uint32_t off = *(const uint32_t*)(b + 32 + 4 * k);
+        if (off + 4 <= len && !memcmp(b + off, tag, 4)) return 1;
+    }
+    return 0;
+}
+static void copy_sig(const struct vkd3d_shader_signature* s, y0_sig12* out, int* n) {
+    *n = 0;
+    for (unsigned i = 0; i < s->element_count && *n < 32; i++) {
+        const struct vkd3d_shader_signature_element* e = &s->elements[i];
+        y0_sig12* o = &out[(*n)++];
+        snprintf(o->name, sizeof o->name, "%s", e->semantic_name);
+        o->index = e->semantic_index;
+        o->reg = e->register_index;
+        o->sysval = e->sysval_semantic;
+        o->mask = e->mask;
+    }
+}
+int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
+    memset(out, 0, sizeof *out);
+    int dxil = has_chunk(code, len, "DXIL");
+    struct vkd3d_shader_scan_signature_info sig = { .type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_SIGNATURE_INFO };
+    struct vkd3d_shader_scan_descriptor_info scan = { .type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_DESCRIPTOR_INFO, .next = &sig };
+    struct vkd3d_shader_compile_info ci = {
+        .type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO,
+        .next = &scan,
+        .source = { code, len },
+        .source_type = dxil ? VKD3D_SHADER_SOURCE_DXBC_DXIL : VKD3D_SHADER_SOURCE_DXBC_TPF,
+        .target_type = VKD3D_SHADER_TARGET_SPIRV_BINARY,
+        .log_level = VKD3D_SHADER_LOG_WARNING,
+    };
+    char* log = NULL;
+    if (vkd3d_shader_scan(&ci, &log) < 0) { fprintf(stderr, "[y0 d3d12] scan failed: %s\n", log ? log : ""); vkd3d_shader_free_messages(log); return -1; }
+    vkd3d_shader_free_messages(log);
+    log = NULL;
+    copy_sig(&sig.input, out->in, &out->nin);
+    copy_sig(&sig.output, out->out, &out->nout);
+    vkd3d_shader_free_scan_signature_info(&sig);
+    struct vkd3d_shader_resource_binding* b = calloc(scan.descriptor_count + 1, sizeof *b);
+    unsigned nb = 0, nbuf = 0, ntex = 0, nsamp = 0;
+    for (unsigned i = 0; i < scan.descriptor_count && out->nb < Y0_MAX_BIND12; i++) {
+        const struct vkd3d_shader_descriptor_info* d = &scan.descriptors[i];
+        if (d->count == ~0u) { fprintf(stderr, "[y0 d3d12] unbounded descriptor array (space %u reg %u) not supported\n", d->register_space, d->register_index); continue; }
+        uint32_t cnt = d->count ? d->count : 1;
+        y0_bind12* o = &out->b[out->nb++];
+        o->type = (uint8_t)d->type;
+        o->space = d->register_space;
+        o->reg = d->register_index;
+        o->count = cnt;
+        o->is_buffer = d->resource_type == VKD3D_SHADER_RESOURCE_BUFFER;
+        o->rtype = (uint8_t)d->resource_type;
+        o->dtype = (uint8_t)d->resource_data_type;
+        o->slot = d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV ? nbuf : d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER ? nsamp : ntex;
+        if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV) nbuf += cnt;
+        else if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER) nsamp += cnt;
+        else ntex += cnt;
+        struct vkd3d_shader_resource_binding* rb = &b[nb++];
+        rb->type = d->type;
+        rb->register_space = d->register_space;
+        rb->register_index = d->register_index;
+        rb->shader_visibility = VKD3D_SHADER_VISIBILITY_ALL;
+        rb->flags = o->is_buffer ? VKD3D_SHADER_BINDING_FLAG_BUFFER : VKD3D_SHADER_BINDING_FLAG_IMAGE;
+        if (d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV || d->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER) rb->flags = VKD3D_SHADER_BINDING_FLAG_BUFFER | VKD3D_SHADER_BINDING_FLAG_IMAGE;
+        rb->binding.set = 0;
+        rb->binding.binding = out->nb - 1;
+        rb->binding.count = cnt;
+    }
+    out->nbuf = nbuf;
+    vkd3d_shader_free_scan_descriptor_info(&scan);
+    if (nbuf > Y0_VB12_FIRST || ntex > 128 || nsamp > 16) fprintf(stderr, "[y0 d3d12] shader uses %u buffers, %u textures, %u samplers; over Metal limits\n", nbuf, ntex, nsamp);
+    struct vkd3d_shader_spirv_target_info ti = {
+        .type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_TARGET_INFO,
+        .environment = VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_0,
+    };
+    struct vkd3d_shader_interface_info ii = {
+        .type = VKD3D_SHADER_STRUCTURE_TYPE_INTERFACE_INFO,
+        .next = &ti,
+        .bindings = b,
+        .binding_count = nb,
+    };
+    ci.next = &ii;
+    struct vkd3d_shader_code spv = { 0 };
+    int rc = vkd3d_shader_compile(&ci, &spv, &log);
+    free(b);
+    if (rc < 0) { fprintf(stderr, "[y0 d3d12] compile failed: %s\n", log ? log : ""); vkd3d_shader_free_messages(log); return -2; }
+    vkd3d_shader_free_messages(log);
+    spvc_context ctx;
+    spvc_context_create(&ctx);
+    spvc_parsed_ir ir;
+    spvc_compiler comp;
+    spvc_compiler_options opts;
+    const char* src = NULL;
+    rc = -3;
+    if (spvc_context_parse_spirv(ctx, (const SpvId*)spv.code, spv.size / 4, &ir) != SPVC_SUCCESS) goto done;
+    if (spvc_context_create_compiler(ctx, SPVC_BACKEND_MSL, ir, SPVC_CAPTURE_MODE_TAKE_OWNERSHIP, &comp) != SPVC_SUCCESS) goto done;
+    spvc_compiler_create_compiler_options(comp, &opts);
+    spvc_compiler_options_set_uint(opts, SPVC_COMPILER_OPTION_MSL_VERSION, SPVC_MAKE_MSL_VERSION(2, 3, 0));
+    spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ENABLE_DECORATION_BINDING, SPVC_FALSE);
+    spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_TEXTURE_BUFFER_NATIVE, SPVC_TRUE);
+    spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ENABLE_POINT_SIZE_BUILTIN, SPVC_FALSE);
+    spvc_compiler_install_compiler_options(comp, opts);
+    SpvExecutionModel model = spvc_compiler_get_execution_model(comp);
+    out->stage = model == SpvExecutionModelVertex ? 1 : model == SpvExecutionModelGLCompute ? 2 : 0;
+    for (int i = 0; i < 3; i++) out->tg[i] = spvc_compiler_get_execution_mode_argument_by_index(comp, SpvExecutionModeLocalSize, i);
+    for (int i = 0; i < out->nb; i++) {
+        spvc_msl_resource_binding rb;
+        spvc_msl_resource_binding_init(&rb);
+        rb.stage = model;
+        rb.desc_set = 0;
+        rb.binding = (unsigned)i;
+        rb.msl_buffer = rb.msl_texture = rb.msl_sampler = out->b[i].slot;
+        spvc_compiler_msl_add_resource_binding(comp, &rb);
+    }
+    if (spvc_compiler_compile(comp, &src) != SPVC_SUCCESS) { fprintf(stderr, "[y0 d3d12] spirv-cross: %s\n", spvc_context_get_last_error_string(ctx)); goto done; }
+    out->msl = strdup(src);
+    snprintf(out->entry, sizeof out->entry, "%s", spvc_compiler_get_cleansed_entry_point_name(comp, "main", model));
+    rc = 0;
+done:
+    spvc_context_destroy(ctx);
+    vkd3d_shader_free_shader_code(&spv);
+    return rc;
+}
