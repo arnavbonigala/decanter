@@ -169,7 +169,8 @@ static MTLPixelFormat mtl_format(uint32_t f, int depth) {
     case 48: case 49: return MTLPixelFormatRG8Unorm;
     case 50: return MTLPixelFormatRG8Uint;
     case 51: return MTLPixelFormatRG8Snorm;
-    case 53: case 54: return MTLPixelFormatR16Float;
+    case 53: return depth ? MTLPixelFormatDepth16Unorm : MTLPixelFormatR16Float;
+    case 54: return MTLPixelFormatR16Float;
     case 55: return MTLPixelFormatDepth16Unorm;
     case 56: return depth ? MTLPixelFormatDepth16Unorm : MTLPixelFormatR16Unorm;
     case 57: return MTLPixelFormatR16Uint;
@@ -3316,11 +3317,12 @@ M(fac_EnumAdapterByLuid) { addref(the_adapter); com_out(c->r9, the_adapter); RET
 M(fac_EnumWarpAdapter) { com_out(c->r8, NULL); RET(c, DXGI_ERROR_NOT_FOUND_); }
 M(fac_CheckFeatureSupport) { if (c->r8) memset((void*)c->r8, 0, (uint32_t)c->r9); RET(c, HR_OK); }
 M(fac_GetCreationFlags) { RET(c, 0); }
+M(fac_IsWindowedStereoEnabled) { RET(c, 0); }
 static const com_method fac_methods[] = {
     { "CreateSwapChain", fac_CreateSwapChain }, { "CreateSwapChainForHwnd", fac_CreateSwapChainForHwnd }, { "EnumAdapters", fac_EnumAdapters }, { "EnumAdapters1", fac_EnumAdapters },
     { "MakeWindowAssociation", fac_MakeWindowAssociation }, { "IsCurrent", fac_IsCurrent }, { "EnumAdapterByGpuPreference", fac_EnumAdapterByGpuPreference },
     { "EnumAdapterByLuid", fac_EnumAdapterByLuid }, { "EnumWarpAdapter", fac_EnumWarpAdapter }, { "CheckFeatureSupport", fac_CheckFeatureSupport },
-    { "GetCreationFlags", fac_GetCreationFlags },
+    { "GetCreationFlags", fac_GetCreationFlags }, { "IsWindowedStereoEnabled", fac_IsWindowedStereoEnabled },
     { NULL, NULL } };
 static const com_class cls_factory = { "Factory", "IDXGIFactory6", fac_methods, NULL };
 
