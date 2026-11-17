@@ -87,7 +87,7 @@ uint64_t k32_open_named(int type, const char* name, int wide);
 hobj* k32_obj_new(int type);
 void k32_queue_apc(k32_thread* t, uint64_t fn, uint64_t a, uint64_t b, uint64_t c);
 void* k32_alloc(uint64_t heap, uint64_t n, int zero);
-void k32_free(void* p);
+int k32_free(void* p);
 uint64_t k32_size(void* p);
 void k32_file_init(const char* game_root, const char* user_root);
 uint64_t k32_start_host_thread(void (*fn)(void*), void* arg);

@@ -1392,11 +1392,32 @@ static void h_GetClipCursor(y0_ctx* c) {
 }
 static void h_LoadCursorW(y0_ctx* c) { RET(c, 0x30001); }
 static void h_LoadIconW(y0_ctx* c) { RET(c, 0x30002); }
+static uint8_t rid_tab[32][16];
+static uint32_t rid_n;
+static void rid_set(const uint8_t* d) {
+    uint32_t k = 0;
+    while (k < rid_n && memcmp(rid_tab[k], d, 4)) k++;
+    if (*(const uint32_t*)(d + 4) & 1) {
+        if (k < rid_n) { memmove(rid_tab[k], rid_tab[k + 1], 16 * (rid_n - k - 1)); rid_n--; }
+        return;
+    }
+    if (k == rid_n) { if (rid_n == 32) return; rid_n++; }
+    memcpy(rid_tab[k], d, 16);
+}
+static void h_GetRegisteredRawInputDevices(y0_ctx* c) {
+    uint32_t* n = (uint32_t*)c->rdx;
+    if (!n || (uint32_t)c->r8 != 16) { SETERR(87); RET(c, (uint32_t)-1); return; }
+    if (!c->rcx) { *n = rid_n; RET(c, 0); return; }
+    if (*n < rid_n) { *n = rid_n; SETERR(122); RET(c, (uint32_t)-1); return; }
+    memcpy((void*)c->rcx, rid_tab, 16 * rid_n);
+    RET(c, rid_n);
+}
 static void h_RegisterRawInputDevices(y0_ctx* c) {
     const uint8_t* d = (const uint8_t*)c->rcx;
     for (uint32_t i = 0; d && i < (uint32_t)c->rdx; i++, d += 16) {
         uint16_t page = *(const uint16_t*)d, usage = *(const uint16_t*)(d + 2);
         uint32_t flags = *(const uint32_t*)(d + 4);
+        rid_set(d);
         int on = !(flags & 1);
         if (page == 1 && usage == 2) raw_mouse = on;
         if (page == 1 && usage == 6) raw_kbd = on;
@@ -2179,7 +2200,7 @@ const y0_export y0_user32_exports[] = {
     U(SetWindowWord) U(SetWindowTextW) U(SetWindowTextA) U(GetWindowTextW) U(GetWindowTextA) U(GetWindowTextLengthW) U(GetWindowTextLengthA)
     U(InternalGetWindowText) U(SetPropW) U(SetPropA) U(GetPropW) U(GetPropA) U(RemovePropW) U(RemovePropA) U(RegisterWindowMessageW)
     U(RegisterWindowMessageA) U(EnumDisplayMonitors) U(GetMonitorInfoW) U(GetAsyncKeyState) U(GetKeyboardLayout) U(GetCursorPos)
-    U(SetCursorPos) U(GetCursorInfo) U(ShowCursor) U(ClipCursor) U(GetClipCursor) U(LoadCursorW) U(LoadIconW) U(RegisterRawInputDevices)
+    U(SetCursorPos) U(GetCursorInfo) U(ShowCursor) U(ClipCursor) U(GetClipCursor) U(LoadCursorW) U(LoadIconW) U(RegisterRawInputDevices) U(GetRegisteredRawInputDevices)
     U(GetRawInputData) U(GetActiveWindow) U(GetForegroundWindow) U(GetFocus) U(SetFocus) U(SetForegroundWindow) U(GetDesktopWindow)
     U(GetMenu) U(GetSystemMenu) U(EnableMenuItem) U(LockWindowUpdate) U(InvalidateRect) U(ShowScrollBar)
     U(GetDlgItem) U(GetDlgCtrlID) U(EndDialog) U(DialogBoxParamW) U(MessageBoxA) U(GetClientRect) U(GetWindowRect)

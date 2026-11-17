@@ -351,13 +351,18 @@ static hhdr* hdr_of(void* p) {
     return h->magic == HMAGIC ? h : NULL;
 }
 uint64_t k32_size(void* p) { hhdr* h = hdr_of(p); return h ? h->size : (p ? malloc_size(p) : 0); }
-void k32_free(void* p) {
-    if (!p) return;
+int k32_free(void* p) {
+    if (!p) return 1;
     hhdr* h = hdr_of(p);
-    if (!h) { free(p); return; }
+    if (!h) {
+        if (!malloc_zone_from_ptr(p)) { y0_log("HeapFree: %p is not a heap block", p); return 0; }
+        free(p);
+        return 1;
+    }
     h->magic = 0;
     malloc_zone_t* z = malloc_zone_from_ptr(h);
     if (z) malloc_zone_free(z, h); else free(h);
+    return 1;
 }
 void* k32_realloc(void* p, uint64_t n, int zero, int in_place) {
     hhdr* h = hdr_of(p);
@@ -404,7 +409,7 @@ static void h_HeapAlloc(y0_ctx* c) {
     if (!p) SETERR(8);
     RET(c, p);
 }
-static void h_HeapFree(y0_ctx* c) { k32_free((void*)c->r8); RET(c, 1); }
+static void h_HeapFree(y0_ctx* c) { int ok = k32_free((void*)c->r8); if (!ok) SETERR(87); RET(c, ok); }
 static void h_HeapReAlloc(y0_ctx* c) {
     uint32_t f = (uint32_t)c->rdx;
     if (!c->r8) { SETERR(87); RET(c, 0); return; }
