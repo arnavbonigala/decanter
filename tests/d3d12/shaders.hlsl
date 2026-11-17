@@ -59,6 +59,24 @@ ConstantBuffer<UKS> ucbs[] : register(b0, space3);
 [numthreads(16, 1, 1)]
 void cs_unb(uint3 id : SV_DispatchThreadID) { uint v = ubufs[NonUniformResourceIndex(id.x & 3)][id.x] + ucbs[NonUniformResourceIndex(id.x >> 3)].v.x * 1000; uouts[NonUniformResourceIndex(id.x & 1)][id.x >> 1] = v; }
 
+[maxvertexcount(4)]
+void gs_quad(point VO p[1], uint pid : SV_PrimitiveID, inout TriangleStream<VO> s) {
+    VO o;
+    o.col = p[0].col * (pid == 1 ? 0.5 : 1.0);
+    float2 c = p[0].pos.xy;
+    o.pos = float4(c + float2(-0.2, -0.2), 0, 1); s.Append(o);
+    o.pos = float4(c + float2(-0.2, 0.2), 0, 1); s.Append(o);
+    o.pos = float4(c + float2(0.2, -0.2), 0, 1); s.Append(o);
+    o.pos = float4(c + float2(0.2, 0.2), 0, 1); s.Append(o);
+}
+[maxvertexcount(6)]
+void gs_dup(triangle VO t[3], inout TriangleStream<VO> s) {
+    for (int k = 0; k < 2; k++) {
+        for (int i = 0; i < 3; i++) { VO o; o.pos = t[i].pos + float4(k * 0.9 - 0.45, 0, 0, 0); o.col = k ? t[i].col.bgra : t[i].col; s.Append(o); }
+        s.RestartStrip();
+    }
+}
+
 #if __SHADER_TARGET_MAJOR > 6 || __SHADER_TARGET_MINOR >= 6
 cbuffer HK : register(b0) { uint hk_tex; uint hk_samp; uint hk_buf; uint hk_out; uint hk_cb; };
 [numthreads(16, 1, 1)]

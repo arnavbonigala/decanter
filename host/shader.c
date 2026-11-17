@@ -200,7 +200,8 @@ static void copy_sig(const struct vkd3d_shader_signature* s, y0_sig12* out, int*
     }
 }
 static const enum vkd3d_shader_spirv_extension exts12[] = { VKD3D_SHADER_SPIRV_EXTENSION_EXT_DESCRIPTOR_INDEXING };
-int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
+static const uint32_t xbind12_vs[][2] = { { Y0_SPVX_VS_OUT, 13 }, { Y0_SPVX_VS_PARAMS, 12 } };
+int y0_translate_shader12_ex(const void* code, size_t len, y0_shader12* out, int mode) {
     memset(out, 0, sizeof *out);
     int dxil = has_chunk(code, len, "DXIL");
     struct vkd3d_shader_scan_signature_info sig = { .type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_SIGNATURE_INFO };
@@ -274,6 +275,16 @@ int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
     free(b);
     if (rc < 0) { fprintf(stderr, "[y0 d3d12] compile failed: %s\n", log ? log : ""); vkd3d_shader_free_messages(log); return -2; }
     vkd3d_shader_free_messages(log);
+    if (mode == 2 || mode == 3) {
+        y0_spvx_info xi;
+        size_t on = 0;
+        uint32_t* x = mode == 2 ? y0_spvx_vs_capture(spv.code, spv.size / 4, &on, &xi) : y0_spvx_gs_compute(spv.code, spv.size / 4, &on, &xi);
+        vkd3d_shader_free_shader_code(&spv);
+        if (!x) return -4;
+        spv.code = x;
+        spv.size = on * 4;
+        memcpy(&out->xi, &xi, sizeof xi);
+    }
     spvc_context ctx;
     spvc_context_create(&ctx);
     spvc_parsed_ir ir;
@@ -321,12 +332,26 @@ int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) {
         if (out->b[i].abuf != ~0u) rb.msl_buffer = out->b[i].abuf;
         spvc_compiler_msl_add_resource_binding_2(comp, &rb);
     }
+    if (mode == 2 || mode == 3) {
+        const uint32_t (*xb)[2] = mode == 2 ? xbind12_vs : xbind_gs;
+        int nx = mode == 2 ? 2 : 5;
+        for (int k = 0; k < nx; k++) {
+            spvc_msl_resource_binding_2 rb;
+            spvc_msl_resource_binding_init_2(&rb);
+            rb.stage = model;
+            rb.binding = xb[k][0];
+            rb.msl_buffer = xb[k][1];
+            spvc_compiler_msl_add_resource_binding_2(comp, &rb);
+        }
+    }
     if (spvc_compiler_compile(comp, &src) != SPVC_SUCCESS) { fprintf(stderr, "[y0 d3d12] spirv-cross: %s\n", spvc_context_get_last_error_string(ctx)); goto done; }
     out->msl = strdup(src);
     snprintf(out->entry, sizeof out->entry, "%s", spvc_compiler_get_cleansed_entry_point_name(comp, "main", model));
     rc = 0;
 done:
     spvc_context_destroy(ctx);
-    vkd3d_shader_free_shader_code(&spv);
+    if (mode == 2 || mode == 3) free((void*)spv.code);
+    else vkd3d_shader_free_shader_code(&spv);
     return rc;
 }
+int y0_translate_shader12(const void* code, size_t len, y0_shader12* out) { return y0_translate_shader12_ex(code, len, out, 0); }

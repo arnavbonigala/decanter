@@ -1526,6 +1526,54 @@ static void t_bindless(void) {
     barrier(checker, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
+static void t_gs(void) {
+    D3D12_ROOT_SIGNATURE_DESC rd = { 0, NULL, 0, NULL, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT };
+    ID3D12RootSignature* rs = root(&rd);
+    D3D12_INPUT_ELEMENT_DESC il[2] = { { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+                                       { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 8, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 } };
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d = gdesc(rs, vs_tri_cso, vs_tri_cso_len, ps_tri_cso, ps_tri_cso_len);
+    d.InputLayout.pInputElementDescs = il;
+    d.InputLayout.NumElements = 2;
+    d.GS.pShaderBytecode = gs_quad_cso;
+    d.GS.BytecodeLength = gs_quad_cso_len;
+    d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT;
+    ID3D12PipelineState* pq = gpso(&d);
+    d.GS.pShaderBytecode = gs_dup_cso;
+    d.GS.BytecodeLength = gs_dup_cso_len;
+    d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    ID3D12PipelineState* pd = gpso(&d);
+    float v[36] = { -0.5f, -0.5f, 1, 0, 0, 1, 0.0f, 0.5f, 0, 1, 0, 1, 0.5f, -0.4f, 0, 0, 1, 1,
+                    -0.3f, 0.6f, 1, 1, 0, 1, 0.3f, 0.6f, 0, 1, 1, 1, 0.0f, 0.9f, 1, 0, 1, 1 };
+    ID3D12Resource* vb = upload(v, sizeof v);
+    D3D12_VERTEX_BUFFER_VIEW vbv = { ID3D12Resource_GetGPUVirtualAddress(vb), sizeof v, 24 };
+    clear_black();
+    begin_draw(rs, pq, NULL);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_POINTLIST);
+    ID3D12GraphicsCommandList_IASetVertexBuffers(cl, 0, 1, &vbv);
+    ID3D12GraphicsCommandList_DrawInstanced(cl, 3, 1, 0, 0);
+    dump_tex("gs_points", rt, D3D12_RESOURCE_STATE_RENDER_TARGET, 4);
+    unsigned short idx[6] = { 0, 1, 2, 3, 5, 4 };
+    ID3D12Resource* ix = upload(idx, sizeof idx);
+    D3D12_INDEX_BUFFER_VIEW iv = { ID3D12Resource_GetGPUVirtualAddress(ix), sizeof idx, DXGI_FORMAT_R16_UINT };
+    clear_black();
+    begin_draw(rs, pd, NULL);
+    ID3D12GraphicsCommandList_IASetVertexBuffers(cl, 0, 1, &vbv);
+    ID3D12GraphicsCommandList_IASetIndexBuffer(cl, &iv);
+    ID3D12GraphicsCommandList_DrawIndexedInstanced(cl, 6, 1, 0, 0, 0);
+    dump_tex("gs_indexed", rt, D3D12_RESOURCE_STATE_RENDER_TARGET, 4);
+    clear_black();
+    begin_draw(rs, pd, NULL);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    ID3D12GraphicsCommandList_IASetVertexBuffers(cl, 0, 1, &vbv);
+    ID3D12GraphicsCommandList_DrawInstanced(cl, 4, 1, 1, 0);
+    dump_tex("gs_strip", rt, D3D12_RESOURCE_STATE_RENDER_TARGET, 4);
+    ID3D12Resource_Release(ix);
+    ID3D12Resource_Release(vb);
+    ID3D12PipelineState_Release(pq);
+    ID3D12PipelineState_Release(pd);
+    ID3D12RootSignature_Release(rs);
+}
+
 static LONG WINAPI veh(EXCEPTION_POINTERS* e) {
     char m[128];
     HMODULE mod = NULL;
@@ -1578,6 +1626,7 @@ void start(void) {
     t_mips();
     t_bc1();
     t_bindless();
+    t_gs();
     t_serialize();
     log_line("done");
     ExitProcess(0);
