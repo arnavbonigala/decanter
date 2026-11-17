@@ -1,0 +1,12 @@
+instance ext: win32_surface 1 surface 1 debug_utils 1 metal_surface 0 portability_enumeration 1
+incomplete enumeration 5 count 1
+gipa: bogus 0 win32 1 create_instance 1
+debug callback sev 100 type 1 id 42 user 5678 msg hello from the guest
+debug callbacks 1
+api major 1
+device ext: swapchain 1 portability_subset 0
+gdpa: draw 1 bogus 0 instance_fn 0
+win32 presentation support 1
+surface support 1 extent 64x64 usage transfer 1
+surface bgra8 1
+present 0
