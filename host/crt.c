@@ -2419,6 +2419,22 @@ static void h_mktime(y0_ctx* c) { h__mktime64(c); }
 static void h_ctime(y0_ctx* c) { h__ctime64(c); }
 static void h__ftime(y0_ctx* c) { h__ftime64(c); }
 static char* initenv_v;
+static void h___dllonexit(y0_ctx* c) {
+    uint64_t fn = c->rcx;
+    uint64_t** pbegin = (uint64_t**)c->rdx;
+    uint64_t** pend = (uint64_t**)c->r8;
+    if (!pbegin || !pend) { RET(c, 0); return; }
+    size_t n = *pbegin && *pend ? (size_t)(*pend - *pbegin) : 0;
+    uint64_t* t = realloc(*pbegin, (n + 1) * 8);
+    if (!t) { RET(c, 0); return; }
+    t[n] = fn;
+    *pbegin = t;
+    *pend = t + n + 1;
+    RET(c, fn);
+}
+static void h__XcptFilter(y0_ctx* c) { RET(c, 0); }
+static void h___p___initenv(y0_ctx* c) { pthread_mutex_lock(&envlk); build_env(); pthread_mutex_unlock(&envlk); RET(c, &environ_v); }
+static void h___p___winitenv(y0_ctx* c) { pthread_mutex_lock(&envlk); build_env(); pthread_mutex_unlock(&envlk); RET(c, &wenviron_v); }
 uint64_t y0_crt_data(const char* dll, const char* name) {
     char d[16];
     size_t i = 0;
@@ -2527,6 +2543,7 @@ const y0_export y0_crt_exports[] = {
     E(fprintf) E(fwprintf) E(printf) E(wprintf) E(vfprintf) E(vfwprintf) E(vprintf) E(sprintf) E(swprintf) E(_snprintf)
     E(_snwprintf) E(vsprintf) E(_vsnprintf) E(_vsnwprintf) E(_vscprintf) E(_scprintf) E(sscanf) E(swscanf) E(fscanf)
     E(__getmainargs) E(__wgetmainargs) E(__set_app_type) E(_amsg_exit) E(_lock) E(_unlock) E(_stat) E(_wstat) E(_fstat)
+    E(__dllonexit) E(_XcptFilter) E(__p___initenv) E(__p___winitenv)
     E(difftime) E(time) E(gmtime) E(localtime) E(mktime) E(ctime) E(_ftime)
     E(_set_SSE2_enable) E(feclearexcept) E(fetestexcept) E(fegetround) E(fesetround) E(fegetenv) E(fesetenv)
 };
