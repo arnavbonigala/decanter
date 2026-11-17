@@ -227,6 +227,12 @@ int main(int argc, char** argv) {
     sigaltstack(&ss, NULL);
     int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP };
     for (int i = 0; i < 6; i++) sigaction(sigs[i], &sa, NULL);
+    if (getenv("Y0_LIST_EXPORTS")) {
+        size_t n;
+        const y0_export* ex = y0_exports(&n);
+        for (size_t i = 0; i < n; i++) printf("%s!%s\n", ex[i].dll, ex[i].name);
+        return 0;
+    }
     const char* root = argc > 1 ? argv[1] : getenv("Y0_GAME_DIR");
     if (!root) { fprintf(stderr, "usage: %s <game dir>\n", argv[0]); return 2; }
     y0_discord_start();
