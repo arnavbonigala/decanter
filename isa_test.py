@@ -138,7 +138,9 @@ def snippets(target_va):
           "lddqu xmm0, xmmword ptr [rcx+1]", "movlps xmm0, qword ptr [rcx+8]", "movhps xmm0, qword ptr [rcx+8]",
           "movlps qword ptr [rcx+8], xmm1", "movhps qword ptr [rcx+8], xmm1", "movnti dword ptr [rcx], esi",
           "blendvps xmm1, xmm2, xmm0", "lahf", "sahf", "pushfq\npop rax", "lock xadd dword ptr [rcx], esi",
-          "lock cmpxchg qword ptr [rcx], rsi", "xadd eax, esi", "cmpxchg esi, edi"]
+          "lock cmpxchg qword ptr [rcx], rsi", "xadd eax, esi", "cmpxchg esi, edi",
+          "lock cmpxchg16b xmmword ptr [rcx+16]", "mov rax, qword ptr [rcx+16]\nmov rdx, qword ptr [rcx+24]\nlock cmpxchg16b xmmword ptr [rcx+16]",
+          "lock cmpxchg8b qword ptr [rcx+8]", "mov eax, dword ptr [rcx+8]\nmov edx, dword ptr [rcx+12]\nlock cmpxchg8b qword ptr [rcx+8]"]
     for sz in (1, 2, 4, 8):
         a, b = SZ_REGS[sz][0], SZ_REGS[sz][1]
         P = PTR[sz]

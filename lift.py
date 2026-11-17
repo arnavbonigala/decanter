@@ -313,7 +313,7 @@ class Lifter:
             return [f"{{uint64_t _la={a};{t} _nv=({t})({self.rd_reg(rop.reg)});{t} _ov;"
                     f"if(_la&{sz - 1}){{_ov=Y0_LD({t},_la);Y0_ST({t},_la,_nv);}}"
                     f"else _ov=__atomic_exchange_n(({t}*)_la,_nv,__ATOMIC_SEQ_CST);{self.wr_reg(rop.reg, '(uint64_t)_ov')}}}"]
-        if not (locked and memops) or m in ("xadd", "cmpxchg") or bitstr:
+        if not (locked and memops) or m in ("xadd", "cmpxchg", "cmpxchg16b", "cmpxchg8b") or bitstr:
             return self._lift_insn(insn, local_labels)
         mop = memops[0]
         sz = mop.size
@@ -634,6 +634,18 @@ class Lifter:
             return ["c->rax=(c->rax&~0xff00ULL)|((uint64_t)((c->rflags&0xd5)|2)<<8);"]
         if m == "sahf":
             return ["c->rflags=(c->rflags&~0xd5ULL)|((c->rax>>8)&0xd5);c->fundef&=~(Y0_CF|Y0_PF|Y0_AF|Y0_ZF|Y0_SF);"]
+        if m in ("cmpxchg16b", "cmpxchg8b"):
+            a = self.addr(ops[0], insn)
+            if m == "cmpxchg16b":
+                emit(f"{{unsigned __int128 xe_=((unsigned __int128)c->rdx<<64)|c->rax;unsigned __int128 xn_=((unsigned __int128)c->rcx<<64)|c->rbx;"
+                     f"int xok_=__atomic_compare_exchange_n((unsigned __int128*){a},&xe_,xn_,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);"
+                     f"if(!xok_){{c->rax=(uint64_t)xe_;c->rdx=(uint64_t)(xe_>>64);}}")
+            else:
+                emit(f"{{uint64_t xe_=((uint64_t)(uint32_t)c->rdx<<32)|(uint32_t)c->rax;uint64_t xn_=((uint64_t)(uint32_t)c->rcx<<32)|(uint32_t)c->rbx;"
+                     f"int xok_=__atomic_compare_exchange_n((uint64_t*){a},&xe_,xn_,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);"
+                     f"if(!xok_){{c->rax=(uint32_t)xe_;c->rdx=(uint32_t)(xe_>>32);}}")
+            emit("c->rflags=(c->rflags&~Y0_ZF)|(xok_?Y0_ZF:0);c->fundef&=~Y0_ZF;}")
+            return out
         if m in ("xadd", "cmpxchg"):
             sz = self.opsz(ops[0])
             ut = UT[sz]
