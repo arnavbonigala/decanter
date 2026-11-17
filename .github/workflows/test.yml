@@ -1,0 +1,31 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  win32:
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain and dependencies
+        run: |
+          tools/setup.sh
+          brew install mingw-w64
+      - name: Vector semantics
+        run: |
+          mkdir -p out
+          clang -std=gnu11 -O2 -mcpu=apple-m1 -w -Iinclude tools/vecsem_test.c -o out/vecsem_test
+          out/vecsem_test
+      - name: Build Win32 test programs
+        run: tests/win32/build_mingw.sh
+      - name: Run Win32 conformance tests
+        run: tests/win32/run_mac.sh --build u32 n32 m32 c32 c32m x32 e32
+      - name: Upload Mac logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: win32-mac-logs
+          path: tests/win32/mac/
