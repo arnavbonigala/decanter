@@ -1,0 +1,7 @@
+== callee faults
+write in callee caught 1 code c0000005 locals 1234
+null read 7 frames down caught 1
+inner filter declined outer caught 1
+finally ran 1 caught 3
+after unprotect 5
+== done

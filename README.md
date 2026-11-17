@@ -98,6 +98,8 @@ tests/win32/run_mac.sh --build c32 m32  # just the C runtime and DLL tests
 | c32 | the Universal C Runtime |
 | x32 | C++ exceptions, the standard library and threads through the libgcc SEH personality |
 | e32 | MSVC C++ exceptions (`__CxxFrameHandler3`): catch matching, destructors, rethrow, nested throws |
+| s32 | structured exceptions raised by hardware faults inside callees of `__try` blocks, filters and `__finally` |
+| c32m | the C runtime test linked against msvcrt.dll instead of the UCRT |
 
 `tests/win32/build_mingw.sh` builds every test except k32 on the Mac with mingw-w64 and clang (`brew install mingw-w64`); k32 uses `__try` and needs MSVC.
 
