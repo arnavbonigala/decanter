@@ -112,6 +112,19 @@ static void h_SetEnvironmentVariableW(y0_ctx* c) {
 }
 void k32_expand_env(const char* in, char* out, size_t cap);
 int k32_getenv(const char* name, char* out, size_t cap) { return env_get(name, out, cap); }
+void k32_setenv(const char* name, const char* val) { env_set(name, val); }
+char* k32_env_strings(void) {
+    pthread_mutex_lock(&env_m);
+    size_t total = 1;
+    for (int i = 0; i < envn; i++) total += strlen(envv[i]) + 1;
+    char* b = malloc(total);
+    size_t o = 0;
+    for (int i = 0; i < envn; i++) { size_t l = strlen(envv[i]) + 1; memcpy(b + o, envv[i], l); o += l; }
+    b[o] = 0;
+    pthread_mutex_unlock(&env_m);
+    return b;
+}
+const char* k32_cmdline(void) { return cmdline_a; }
 void k32_expand_env(const char* in, char* out, size_t cap) {
     size_t o = 0;
     for (const char* p = in; *p && o + 1 < cap;) {

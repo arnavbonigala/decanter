@@ -15,6 +15,7 @@
 
 static char game_root[1024], user_root[1024];
 static char cwd_win[1024];
+const char* k32_cwd(void) { return cwd_win; }
 static pthread_mutex_t file_m = PTHREAD_MUTEX_INITIALIZER;
 static hobj* open_files;
 

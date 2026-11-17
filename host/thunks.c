@@ -25,7 +25,7 @@ static y0_hostfn find_impl(const char* dll, const char* name) {
         dll_base(ex[i].dll, have, sizeof have);
         if (!strcmp(want, have) && !strcmp(ex[i].name, name)) return ex[i].fn;
     }
-    if (strncmp(want, "api-ms-win-", 11) && strncmp(want, "ext-ms-win-", 11) && strcmp(want, "kernelbase")) return NULL;
+    if (strncmp(want, "api-ms-win-", 11) && strncmp(want, "ext-ms-win-", 11) && strcmp(want, "kernelbase") && strncmp(want, "vcruntime", 9) && strcmp(want, "ucrtbase")) return NULL;
     for (size_t i = 0; i < n; i++)
         if (!strcmp(ex[i].name, name)) return ex[i].fn;
     return NULL;
