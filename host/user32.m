@@ -2,7 +2,7 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
-#include "host.h"
+#include "k32.h"
 #include <pthread.h>
 
 enum { WM_CREATE = 1, WM_DESTROY = 2, WM_MOVE = 3, WM_SIZE = 5, WM_ACTIVATE = 6, WM_SETFOCUS = 7, WM_KILLFOCUS = 8, WM_CLOSE = 0x10,
@@ -14,6 +14,15 @@ enum { WM_CREATE = 1, WM_DESTROY = 2, WM_MOVE = 3, WM_SIZE = 5, WM_ACTIVATE = 6,
 
 typedef struct { uint64_t hwnd; uint32_t msg; uint32_t pad; uint64_t wparam, lparam; uint32_t time; int32_t x, y; uint32_t priv; } MSG;
 
+typedef struct wclass {
+    uint16_t name[256];
+    uint64_t wndproc, hinst, icon, cursor, bg, menu, iconsm;
+    uint32_t style;
+    int32_t cls_extra, wnd_extra;
+    int ansi, alive, nwin;
+    uint8_t* extra;
+} wclass;
+
 typedef struct wnd {
     uint64_t id;
     NSWindow* ns;
@@ -24,19 +33,25 @@ typedef struct wnd {
     int32_t x, y, w, h;
     int alive, visible;
     uint16_t title[256];
+    wclass* cls;
+    uint8_t* extra;
+    uint64_t parent, owner, menu_id, hinst;
+    uint32_t tid;
+    int ansi;
+    struct wprop { uint16_t name[64]; uint64_t atom, val; } props[16];
+    int nprops;
 } wnd;
 
-#define WMAX 64
+#define WMAX 256
 static wnd* wins[WMAX];
-typedef struct { uint16_t name[128]; uint64_t wndproc; } wclass;
-static wclass classes[32];
-static int nclasses;
+#define CMAX 256
+static wclass classes[CMAX];
 
-#define QMAX 1024
+#define QMAX 4096
 static MSG queue[QMAX];
-static int qhead, qtail;
+static int qn;
 static pthread_mutex_t qlk = PTHREAD_MUTEX_INITIALIZER;
-static uint8_t keystate[256];
+static uint8_t keystate[256], keytoggle[256];
 static int raw_mouse, raw_kbd;
 typedef struct { uint16_t flags, data; int32_t dx, dy; } raw_ev;
 static raw_ev raw_q[256];
@@ -49,30 +64,55 @@ static void raw_post(uint64_t h, uint16_t flags, uint16_t data, int32_t dx, int3
     post(h, 0xff, 0, 0x7000000ull + i);
 }
 static int quit_posted;
+static uint64_t quit_code;
 static y0_ctx* pump_ctx;
 
+static uint32_t now_ms(void) { return (uint32_t)(CACurrentMediaTime() * 1000); }
 static void post(uint64_t hwnd, uint32_t msg, uint64_t wp, uint64_t lp) {
     pthread_mutex_lock(&qlk);
-    int next = (qtail + 1) % QMAX;
-    if (next != qhead) {
-        MSG* m = &queue[qtail];
+    if (qn < QMAX) {
+        MSG* m = &queue[qn++];
         memset(m, 0, sizeof *m);
         m->hwnd = hwnd; m->msg = msg; m->wparam = wp; m->lparam = lp;
-        m->time = (uint32_t)(CACurrentMediaTime() * 1000);
-        qtail = next;
+        m->time = now_ms();
     }
     pthread_mutex_unlock(&qlk);
 }
 
 static wnd* wget(uint64_t h) {
     if (h < 0x10000 || h >= 0x10000 + WMAX) return NULL;
-    return wins[h - 0x10000];
+    wnd* w = wins[h - 0x10000];
+    return w && w->alive ? w : NULL;
 }
 
 static uint64_t wsend(y0_ctx* c, wnd* w, uint32_t msg, uint64_t wp, uint64_t lp) {
     if (!w || !w->wndproc) return 0;
     uint64_t a[4] = { w->id, msg, wp, lp };
     return y0_guest_call(c, w->wndproc, 4, a);
+}
+
+static void frame_insets(uint32_t style, uint32_t ex, int menu, int32_t* l, int32_t* t, int32_t* r, int32_t* b) {
+    int32_t a = 0;
+    if ((ex & 0x20000) && !(ex & 1)) a = 1;
+    else if ((ex & 1) || (style & 0x440000)) a = 2;
+    if (style & 0x40000) a += 5;
+    if ((style & 0xc00000) || (ex & 1)) a++;
+    *l = *t = *r = *b = a;
+    if ((style & 0xc00000) == 0xc00000) *t += (ex & 0x80) ? 16 : 23;
+    if (menu) *t += 20;
+    if (ex & 0x200) { *l += 2; *t += 2; *r += 2; *b += 2; }
+}
+static void winsets(wnd* w, int32_t* l, int32_t* t, int32_t* r, int32_t* b) {
+    if (w->style & 0x40000000) { *l = *t = *r = *b = 0; return; }
+    frame_insets((uint32_t)w->style, (uint32_t)w->exstyle, 0, l, t, r, b);
+}
+static void client_origin(wnd* w, int32_t* x, int32_t* y) {
+    int32_t l, t, r, b;
+    winsets(w, &l, &t, &r, &b);
+    *x = w->x + l;
+    *y = w->y + t;
+    wnd* p = (w->style & 0x40000000) ? wget(w->parent) : NULL;
+    if (p) { int32_t px, py; client_origin(p, &px, &py); *x += px; *y += py; }
 }
 
 static uint8_t vk_from_mac(unsigned short k) {
@@ -165,7 +205,9 @@ static void activate(y0_ctx* c, wnd* w) {
 
 static void send_pos(y0_ctx* c, wnd* w, uint32_t msg, uint32_t flags) {
     uint64_t wp[5] = { w->id, 0, 0, 0, 0 };
-    int32_t g[4] = { w->x, w->y, w->w, w->h };
+    int32_t l, t, r, b;
+    winsets(w, &l, &t, &r, &b);
+    int32_t g[4] = { w->x, w->y, w->w + l + r, w->h + t + b };
     memcpy((uint8_t*)wp + 16, g, 16);
     memcpy((uint8_t*)wp + 32, &flags, 4);
     smsg(c, w, msg, 0, (uint64_t)wp);
@@ -238,6 +280,7 @@ static void app_init(void) {
 }
 
 static wnd* front_window(void) {
+    for (int i = 0; i < WMAX; i++) if (wins[i] && wins[i]->alive && wins[i]->ns && wins[i]->visible) return wins[i];
     for (int i = 0; i < WMAX; i++) if (wins[i] && wins[i]->alive && wins[i]->ns) return wins[i];
     return NULL;
 }
@@ -258,8 +301,7 @@ static void update_cmap(wnd* w) {
     cmap.img = image_rect_screen(w);
     cmap.cw = w->w;
     cmap.ch = w->h;
-    cmap.wx = w->x;
-    cmap.wy = w->y;
+    client_origin(w, &cmap.wx, &cmap.wy);
     cmap.fs = (w->ns.styleMask & NSWindowStyleMaskFullScreen) != 0;
     cmap.valid = 1;
 }
@@ -309,6 +351,7 @@ static void translate(NSEvent* e) {
         int down = [e type] == NSEventTypeKeyDown;
         uint16_t sc = vk_scan(vk);
         uint64_t lp = key_lparam(sc) | (down ? ([e isARepeat] ? 1ull << 30 : 0) : 3ull << 30);
+        if (down && ![e isARepeat]) keytoggle[vk] ^= 1;
         keystate[vk] = (uint8_t)down;
         y0_di_key(dik_of(sc), down);
         post(h, down ? WM_KEYDOWN : WM_KEYUP, vk, lp);
@@ -464,82 +507,409 @@ static void pump(void) {
     }
 }
 
+static void put_rect(uint64_t p, int32_t l, int32_t t, int32_t r, int32_t b) { int32_t v[4] = { l, t, r, b }; memcpy((void*)p, v, 16); }
+static NSRect main_screen(void) { app_init(); return [[NSScreen mainScreen] frame]; }
 static size_t w16len(const uint16_t* s) { size_t n = 0; while (s && s[n]) n++; return n; }
+static uint16_t wup(uint16_t c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
+static int w16icmp(const uint16_t* a, const uint16_t* b) {
+    for (;; a++, b++) {
+        uint16_t x = wup(*a), y = wup(*b);
+        if (x != y || !x) return (int)x - (int)y;
+    }
+}
+static void a2w_buf(const char* s, uint16_t* out, int cap) {
+    out[0] = 0;
+    if (!s) return;
+    int n = k32_a2w(s, -1, out, cap);
+    if (n <= 0) out[0] = 0;
+    out[cap - 1] = 0;
+}
+static int w2a_len(const uint16_t* s, int n) {
+    if (n <= 0) return 0;
+    int k = k32_w2a(s, n, NULL, 0);
+    return k > 0 ? k : 0;
+}
+static int is_atom(uint64_t p) { return p && (p >> 16) == 0; }
 
-static void h_RegisterClassW(y0_ctx* c) {
-    uint8_t* wc = (uint8_t*)c->rcx;
-    if (nclasses >= 32) { RET(c, 0); return; }
-    wclass* k = &classes[nclasses];
-    k->wndproc = *(uint64_t*)(wc + 8);
-    const uint16_t* name = *(const uint16_t**)(wc + 64);
-    size_t n = w16len(name);
-    if (n > 127) n = 127;
-    memcpy(k->name, name, n * 2);
-    k->name[n] = 0;
-    RET(c, 0xc000 + nclasses++);
+static uint64_t defproc_thunk(void) {
+    static uint64_t t;
+    if (!t) t = y0_thunk_for("user32", "DefWindowProcW");
+    return t;
+}
+static wclass* class_slot(void) {
+    for (int i = 0; i < CMAX; i++) if (!classes[i].alive) return &classes[i];
+    return NULL;
+}
+static uint16_t class_atom(wclass* k) { return (uint16_t)(0xc000 + (k - classes)); }
+static wclass* class_find(uint64_t name, int ansi) {
+    if (!name) return NULL;
+    if (is_atom(name)) {
+        uint32_t i = (uint32_t)name - 0xc000u;
+        return i < CMAX && classes[i].alive ? &classes[i] : NULL;
+    }
+    uint16_t w[256];
+    const uint16_t* n = (const uint16_t*)name;
+    if (ansi) { a2w_buf((const char*)name, w, 256); n = w; }
+    for (int i = 0; i < CMAX; i++) if (classes[i].alive && !w16icmp(classes[i].name, n)) return &classes[i];
+    static const char* const sys[] = { "BUTTON", "STATIC", "EDIT", "LISTBOX", "COMBOBOX", "SCROLLBAR", "#32770", "MDICLIENT", "ComboLBox", "Message" };
+    for (size_t i = 0; i < sizeof sys / sizeof *sys; i++) {
+        uint16_t sw[32];
+        size_t j = 0;
+        for (; sys[i][j]; j++) sw[j] = (uint8_t)sys[i][j];
+        sw[j] = 0;
+        if (w16icmp(sw, n)) continue;
+        wclass* k = class_slot();
+        if (!k) return NULL;
+        memset(k, 0, sizeof *k);
+        memcpy(k->name, sw, (j + 1) * 2);
+        k->wndproc = defproc_thunk();
+        k->wnd_extra = 32;
+        k->alive = 1;
+        return k;
+    }
+    return NULL;
 }
 
-static void h_CreateWindowExW(y0_ctx* c) {
-    app_init();
-    const uint16_t* cls = (const uint16_t*)c->rdx;
-    const uint16_t* title = (const uint16_t*)c->r8;
-    uint32_t style = (uint32_t)c->r9;
-    int32_t x = (int32_t)ARG(c, 4), y = (int32_t)ARG(c, 5), w = (int32_t)ARG(c, 6), h = (int32_t)ARG(c, 7);
-    uint64_t lpparam = ARG(c, 11);
-    uint64_t proc = 0;
-    for (int i = 0; i < nclasses; i++) {
-        if (((uint64_t)cls >> 16) == 0 ? (uint64_t)cls == 0xc000u + (uint64_t)i : !memcmp(classes[i].name, cls, (w16len(cls) + 1) * 2)) {
-            proc = classes[i].wndproc;
-            break;
-        }
+static uint64_t register_class(const uint8_t* wc, int ex, int ansi) {
+    if (!wc || (ex && *(const uint32_t*)wc != 80)) { SETERR(87); return 0; }
+    uint64_t name = *(const uint64_t*)(wc + 64);
+    if (!name) { SETERR(87); return 0; }
+    uint16_t nw[256];
+    if (is_atom(name)) { SETERR(87); return 0; }
+    if (ansi) a2w_buf((const char*)name, nw, 256);
+    else { size_t n = w16len((const uint16_t*)name); if (n > 255) n = 255; memcpy(nw, (const void*)name, n * 2); nw[n] = 0; }
+    for (int i = 0; i < CMAX; i++) if (classes[i].alive && !w16icmp(classes[i].name, nw)) { SETERR(1410); return 0; }
+    wclass* k = class_slot();
+    if (!k) { SETERR(8); return 0; }
+    memset(k, 0, sizeof *k);
+    memcpy(k->name, nw, sizeof nw);
+    k->style = *(const uint32_t*)(wc + (ex ? 4 : 0));
+    k->wndproc = *(const uint64_t*)(wc + 8);
+    k->cls_extra = *(const int32_t*)(wc + 16);
+    k->wnd_extra = *(const int32_t*)(wc + 20);
+    if (k->cls_extra < 0) k->cls_extra = 0;
+    if (k->wnd_extra < 0) k->wnd_extra = 0;
+    k->hinst = *(const uint64_t*)(wc + 24);
+    k->icon = *(const uint64_t*)(wc + 32);
+    k->cursor = *(const uint64_t*)(wc + 40);
+    k->bg = *(const uint64_t*)(wc + 48);
+    k->menu = *(const uint64_t*)(wc + 56);
+    k->iconsm = ex ? *(const uint64_t*)(wc + 72) : 0;
+    k->extra = calloc(1, (size_t)k->cls_extra + 8);
+    k->ansi = ansi;
+    k->alive = 1;
+    return class_atom(k);
+}
+static void h_RegisterClassW(y0_ctx* c) { RET(c, register_class((const uint8_t*)c->rcx, 0, 0)); }
+static void h_RegisterClassA(y0_ctx* c) { RET(c, register_class((const uint8_t*)c->rcx, 0, 1)); }
+static void h_RegisterClassExW(y0_ctx* c) { RET(c, register_class((const uint8_t*)c->rcx, 1, 0)); }
+static void h_RegisterClassExA(y0_ctx* c) { RET(c, register_class((const uint8_t*)c->rcx, 1, 1)); }
+static void unregister_class(y0_ctx* c, int ansi) {
+    wclass* k = class_find(c->rcx, ansi);
+    if (!k) { SETERR(1411); RET(c, 0); return; }
+    if (k->nwin > 0) { SETERR(1412); RET(c, 0); return; }
+    k->alive = 0;
+    free(k->extra);
+    k->extra = NULL;
+    RET(c, 1);
+}
+static void h_UnregisterClassW(y0_ctx* c) { unregister_class(c, 0); }
+static void h_UnregisterClassA(y0_ctx* c) { unregister_class(c, 1); }
+static void class_info(y0_ctx* c, int ex, int ansi) {
+    wclass* k = class_find(c->rdx, ansi);
+    uint8_t* o = (uint8_t*)c->r8;
+    if (!k) { SETERR(1411); RET(c, 0); return; }
+    if (!o) { SETERR(998); RET(c, 0); return; }
+    *(uint32_t*)(o + (ex ? 4 : 0)) = k->style;
+    *(uint64_t*)(o + 8) = k->wndproc;
+    *(int32_t*)(o + 16) = k->cls_extra;
+    *(int32_t*)(o + 20) = k->wnd_extra;
+    *(uint64_t*)(o + 24) = c->rcx ? c->rcx : k->hinst;
+    *(uint64_t*)(o + 32) = k->icon;
+    *(uint64_t*)(o + 40) = k->cursor;
+    *(uint64_t*)(o + 48) = k->bg;
+    *(uint64_t*)(o + 56) = k->menu;
+    *(uint64_t*)(o + 64) = c->rdx;
+    if (ex) *(uint64_t*)(o + 72) = k->iconsm;
+    RET(c, ex ? class_atom(k) : 1);
+}
+static void h_GetClassInfoW(y0_ctx* c) { class_info(c, 0, 0); }
+static void h_GetClassInfoA(y0_ctx* c) { class_info(c, 0, 1); }
+static void h_GetClassInfoExW(y0_ctx* c) { class_info(c, 1, 0); }
+static void h_GetClassInfoExA(y0_ctx* c) { class_info(c, 1, 1); }
+
+static int put_str(const uint16_t* s, void* out, int cap, int ansi) {
+    if (!out || cap <= 0) return 0;
+    int n = (int)w16len(s);
+    if (ansi) {
+        char* a = malloc((size_t)n * 2 + 2);
+        int k = k32_w2a(s, n + 1, a, n * 2 + 2);
+        int l = k > 0 ? k - 1 : 0;
+        if (l > cap - 1) l = cap - 1;
+        memcpy(out, a, (size_t)l);
+        ((char*)out)[l] = 0;
+        free(a);
+        return l;
     }
+    if (n > cap - 1) n = cap - 1;
+    memcpy(out, s, (size_t)n * 2);
+    ((uint16_t*)out)[n] = 0;
+    return n;
+}
+static void class_name(y0_ctx* c, int ansi) {
+    wnd* w = wget(c->rcx);
+    if (!w) { SETERR(1400); RET(c, 0); return; }
+    static const uint16_t none[1] = { 0 };
+    RET(c, put_str(w->cls ? w->cls->name : none, (void*)c->rdx, (int)c->r8, ansi));
+}
+static void h_GetClassNameW(y0_ctx* c) { class_name(c, 0); }
+static void h_GetClassNameA(y0_ctx* c) { class_name(c, 1); }
+static uint64_t class_long(wclass* k, int32_t i, uint64_t set, int do_set, int sz) {
+    uint64_t* f = NULL;
+    uint64_t v = 0;
+    switch (i) {
+    case -24: f = &k->wndproc; break;
+    case -12: f = &k->cursor; break;
+    case -14: f = &k->icon; break;
+    case -34: f = &k->iconsm; break;
+    case -10: f = &k->bg; break;
+    case -16: f = &k->hinst; break;
+    case -8: f = &k->menu; break;
+    case -26: v = k->style; if (do_set) k->style = (uint32_t)set; return v;
+    case -32: return class_atom(k);
+    case -18: return (uint64_t)k->wnd_extra;
+    case -20: return (uint64_t)k->cls_extra;
+    default:
+        if (i < 0 || i + sz > k->cls_extra) { SETERR(1413); return 0; }
+        memcpy(&v, k->extra + i, (size_t)sz);
+        if (do_set) memcpy(k->extra + i, &set, (size_t)sz);
+        return v;
+    }
+    v = *f;
+    if (do_set) *f = set;
+    return v;
+}
+static void h_GetClassLongPtrW(y0_ctx* c) { wnd* w = wget(c->rcx); if (!w || !w->cls) { SETERR(1400); RET(c, 0); return; } RET(c, class_long(w->cls, (int32_t)c->rdx, 0, 0, 8)); }
+static void h_GetClassLongPtrA(y0_ctx* c) { h_GetClassLongPtrW(c); }
+static void h_GetClassLongW(y0_ctx* c) { wnd* w = wget(c->rcx); if (!w || !w->cls) { SETERR(1400); RET(c, 0); return; } RET(c, (uint32_t)class_long(w->cls, (int32_t)c->rdx, 0, 0, 4)); }
+static void h_GetClassLongA(y0_ctx* c) { h_GetClassLongW(c); }
+static void h_SetClassLongPtrW(y0_ctx* c) { wnd* w = wget(c->rcx); if (!w || !w->cls) { SETERR(1400); RET(c, 0); return; } RET(c, class_long(w->cls, (int32_t)c->rdx, c->r8, 1, 8)); }
+static void h_SetClassLongPtrA(y0_ctx* c) { h_SetClassLongPtrW(c); }
+static void h_SetClassLongW(y0_ctx* c) { wnd* w = wget(c->rcx); if (!w || !w->cls) { SETERR(1400); RET(c, 0); return; } RET(c, (uint32_t)class_long(w->cls, (int32_t)c->rdx, (uint32_t)c->r8, 1, 4)); }
+static void h_SetClassLongA(y0_ctx* c) { h_SetClassLongW(c); }
+
+static void title_set(wnd* w, const void* s, int ansi) {
+    if (!s) { w->title[0] = 0; }
+    else if (ansi) a2w_buf((const char*)s, w->title, 256);
+    else { size_t n = w16len((const uint16_t*)s); if (n > 255) n = 255; memcpy(w->title, s, n * 2); w->title[n] = 0; }
+    if (!w->ns) return;
+    NSWindow* ns = w->ns;
+    NSString* t = [NSString stringWithCharacters:w->title length:w16len(w->title)];
+    if (pthread_main_np()) [ns setTitle:t]; else dispatch_async(dispatch_get_main_queue(), ^{ [ns setTitle:t]; });
+}
+static int title_len(wnd* w, int ansi) {
+    int n = (int)w16len(w->title);
+    return ansi ? w2a_len(w->title, n) : n;
+}
+
+static uint64_t send_conv(y0_ctx* c, wnd* w, uint32_t msg, uint64_t wp, uint64_t lp, int ansi) {
+    if (!w || !w->wndproc) return 0;
+    if (w->ansi == ansi) return wsend(c, w, msg, wp, lp);
+    if (msg == 0xc && lp) {
+        if (ansi) {
+            uint16_t* t = malloc(strlen((const char*)lp) * 2 + 2);
+            k32_a2w((const char*)lp, -1, t, (int)strlen((const char*)lp) + 1);
+            uint64_t r = wsend(c, w, msg, wp, (uint64_t)t);
+            free(t);
+            return r;
+        }
+        int n = (int)w16len((const uint16_t*)lp);
+        char* t = malloc((size_t)n * 2 + 2);
+        if (k32_w2a((const uint16_t*)lp, n + 1, t, n * 2 + 2) <= 0) t[0] = 0;
+        uint64_t r = wsend(c, w, msg, wp, (uint64_t)t);
+        free(t);
+        return r;
+    }
+    if (msg == 0xd && lp && wp) {
+        int cap = (int)wp;
+        if (ansi) {
+            uint16_t* t = calloc((size_t)cap + 1, 2);
+            wsend(c, w, msg, (uint64_t)cap + 1, (uint64_t)t);
+            int r = put_str(t, (void*)lp, cap, 1);
+            free(t);
+            return (uint64_t)r;
+        }
+        char* t = calloc((size_t)cap * 2 + 2, 1);
+        wsend(c, w, msg, (uint64_t)cap * 2 + 1, (uint64_t)t);
+        uint16_t* u = calloc((size_t)cap * 2 + 2, 2);
+        a2w_buf(t, u, cap * 2 + 2);
+        int r = put_str(u, (void*)lp, cap, 0);
+        free(t);
+        free(u);
+        return (uint64_t)r;
+    }
+    return wsend(c, w, msg, wp, lp);
+}
+
+typedef struct { uint64_t hwnd, id, proc; double period, due; int alive; } utimer;
+static utimer timers[128];
+static uint64_t next_timer_id = 0x7fe0;
+static pthread_mutex_t tlk = PTHREAD_MUTEX_INITIALIZER;
+
+static void drop_window_msgs(uint64_t h) {
+    pthread_mutex_lock(&qlk);
+    int o = 0;
+    for (int i = 0; i < qn; i++) if (queue[i].hwnd != h) queue[o++] = queue[i];
+    qn = o;
+    pthread_mutex_unlock(&qlk);
+}
+static void drop_timers(uint64_t h) {
+    pthread_mutex_lock(&tlk);
+    for (int i = 0; i < 128; i++) if (timers[i].alive && timers[i].hwnd == h) timers[i].alive = 0;
+    pthread_mutex_unlock(&tlk);
+}
+
+static void destroy_rec(y0_ctx* c, wnd* w) {
+    if (w->visible) { w->visible = 0; deactivate(c, w); if (w->ns) [w->ns orderOut:nil]; }
+    if (active_hwnd == w->id) active_hwnd = 0;
+    wsend(c, w, WM_DESTROY, 0, 0);
+    for (int i = 0; i < WMAX; i++) {
+        wnd* k = wins[i];
+        if (k && k->alive && k != w && (k->parent == w->id || k->owner == w->id)) destroy_rec(c, k);
+    }
+    wsend(c, w, 0x82, 0, 0);
+    drop_timers(w->id);
+    drop_window_msgs(w->id);
+    if (w->ns) [w->ns close];
+    w->alive = 0;
+    if (w->cls) w->cls->nwin--;
+}
+static int destroy_window(y0_ctx* c, uint64_t h) {
+    wnd* w = wget(h);
+    if (!w) { SETERR(1400); return 0; }
+    destroy_rec(c, w);
+    return 1;
+}
+static void h_DestroyWindow(y0_ctx* c) { RET(c, destroy_window(c, c->rcx)); }
+
+static void create_window(y0_ctx* c, int ansi) {
+    app_init();
+    uint32_t ex = (uint32_t)c->rcx, style = (uint32_t)c->r9;
+    uint64_t cls = c->rdx, title = c->r8;
+    int32_t x = (int32_t)ARG(c, 4), y = (int32_t)ARG(c, 5), w = (int32_t)ARG(c, 6), h = (int32_t)ARG(c, 7);
+    uint64_t parent = ARG(c, 8), menu = ARG(c, 9), hinst = ARG(c, 10), lpparam = ARG(c, 11);
+    wclass* k = class_find(cls, ansi);
+    if (!k) { SETERR(1407); RET(c, 0); return; }
+    int child = (style & 0x40000000) != 0;
+    if (child && !wget(parent)) { SETERR(1406); RET(c, 0); return; }
+    if ((style & 0xc0000000) != 0x40000000) {
+        style |= 0x04000000;
+        if (!(style & 0x80000000)) style |= 0xc00000;
+    }
+    if ((ex & 1) || (style & 0x40000) || (style & 0x400000)) ex |= 0x100;
+    else ex &= ~0x100u;
     int slot = -1;
     for (int i = 0; i < WMAX; i++) if (!wins[i]) { slot = i; break; }
-    if (slot < 0) { RET(c, 0); return; }
+    if (slot < 0) for (int i = 0; i < WMAX; i++) if (!wins[i]->alive) { slot = i; break; }
+    if (slot < 0) { SETERR(1400); RET(c, 0); return; }
     wnd* o = calloc(1, sizeof *o);
     o->id = 0x10000 + (uint64_t)slot;
-    o->wndproc = proc;
+    o->cls = k;
+    o->wndproc = k->wndproc;
+    o->ansi = k->ansi;
+    o->extra = calloc(1, (size_t)k->wnd_extra + 8);
     o->style = (int32_t)style;
-    o->exstyle = (int32_t)c->rcx;
-    if (w <= 0 || w == (int32_t)0x80000000) w = 1280;
-    if (h <= 0 || h == (int32_t)0x80000000) h = 720;
-    o->x = x; o->y = y; o->w = w; o->h = h;
+    o->exstyle = (int32_t)ex;
+    o->hinst = hinst;
+    o->parent = child ? parent : 0;
+    o->owner = !child && parent != (uint64_t)-3 ? parent : 0;
+    o->menu_id = menu;
+    k32_thread* self = k32_self();
+    o->tid = self ? self->tid : 0;
+    if (x == (int32_t)0x80000000) { x = 100; y = 100; }
+    int32_t l, t, r, b;
+    frame_insets(style, ex, 0, &l, &t, &r, &b);
+    if (child) l = t = r = b = 0;
+    if (w == (int32_t)0x80000000) { w = 1280 + l + r; h = 720 + t + b; }
+    o->x = x; o->y = y;
+    o->w = w - l - r; o->h = h - t - b;
+    if (o->w < 0) o->w = 0;
+    if (o->h < 0) o->h = 0;
     o->alive = 1;
-    if (title) { size_t n = w16len(title); if (n > 255) n = 255; memcpy(o->title, title, n * 2); }
+    k->nwin++;
     wins[slot] = o;
-    NSRect vis = [[NSScreen mainScreen] visibleFrame];
-    CGFloat fit = fmin(1.0, fmin((vis.size.width) / w, (vis.size.height - 28) / h));
-    NSRect r = NSMakeRect(vis.origin.x, vis.origin.y, floor(w * fit), floor(h * fit));
-    o->ns = [[NSWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
-                                         backing:NSBackingStoreBuffered defer:NO];
-    o->ns.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
-    o->ns.backgroundColor = [NSColor blackColor];
-    o->view = [[Y0View alloc] initWithFrame:r];
-    o->view.wantsLayer = YES;
-    [o->ns setContentView:o->view];
-    o->ns.acceptsMouseMovedEvents = YES;
-    Y0WinDelegate* d = [Y0WinDelegate new];
-    d.hwnd = o->id;
-    o->ns.delegate = d;
-    o->ns.releasedWhenClosed = NO;
-    [o->ns setTitle:[NSString stringWithCharacters:o->title length:w16len(o->title)]];
-    fprintf(stderr, "[y0 win] CreateWindowExW -> %llx %dx%d style %x ex %x\n", (unsigned long long)o->id, w, h, (unsigned)style, (unsigned)o->exstyle);
+    if (!child && parent != (uint64_t)-3) {
+        int32_t cw = o->w > 0 ? o->w : 1, ch = o->h > 0 ? o->h : 1;
+        NSRect vis = [[NSScreen mainScreen] visibleFrame];
+        CGFloat fit = fmin(1.0, fmin((vis.size.width) / cw, (vis.size.height - 28) / ch));
+        NSRect rr = NSMakeRect(vis.origin.x, vis.origin.y, floor(cw * fit), floor(ch * fit));
+        o->ns = [[NSWindow alloc] initWithContentRect:rr styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+                                              backing:NSBackingStoreBuffered defer:NO];
+        o->ns.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        o->ns.backgroundColor = [NSColor blackColor];
+        o->view = [[Y0View alloc] initWithFrame:rr];
+        o->view.wantsLayer = YES;
+        [o->ns setContentView:o->view];
+        o->ns.acceptsMouseMovedEvents = YES;
+        Y0WinDelegate* d = [Y0WinDelegate new];
+        d.hwnd = o->id;
+        o->ns.delegate = d;
+        o->ns.releasedWhenClosed = NO;
+    }
+    fprintf(stderr, "[y0 win] CreateWindowEx%c -> %llx %dx%d style %x ex %x\n", ansi ? 'A' : 'W', (unsigned long long)o->id, w, h, (unsigned)style, (unsigned)ex);
+    uint16_t tw[256], cw16[256];
+    char ta[512], ca[512];
+    uint64_t tname = title, cname = cls;
+    if (ansi != o->ansi) {
+        if (ansi) {
+            if (title) { a2w_buf((const char*)title, tw, 256); tname = (uint64_t)tw; }
+            if (!is_atom(cls)) { a2w_buf((const char*)cls, cw16, 256); cname = (uint64_t)cw16; }
+        } else {
+            if (title) { put_str((const uint16_t*)title, ta, sizeof ta, 1); tname = (uint64_t)ta; }
+            if (!is_atom(cls)) { put_str((const uint16_t*)cls, ca, sizeof ca, 1); cname = (uint64_t)ca; }
+        }
+    }
     uint8_t cs[80] = { 0 };
     memcpy(cs, &lpparam, 8);
+    memcpy(cs + 8, &hinst, 8);
+    memcpy(cs + 16, &menu, 8);
+    memcpy(cs + 24, &parent, 8);
     int32_t geo[4] = { h, w, y, x };
     memcpy(cs + 32, geo, 16);
     memcpy(cs + 48, &style, 4);
-    memcpy(cs + 56, &title, 8);
-    memcpy(cs + 64, &cls, 8);
-    wsend(c, o, WM_NCCREATE, 0, (uint64_t)cs);
-    wsend(c, o, WM_CREATE, 0, (uint64_t)cs);
+    memcpy(cs + 56, &tname, 8);
+    memcpy(cs + 64, &cname, 8);
+    memcpy(cs + 72, &ex, 4);
+    if (!child) {
+        int32_t mm[10] = { 0, 0, 0, 0, 0, 0, 136, 39, 0x7fff, 0x7fff };
+        NSRect s = [[NSScreen mainScreen] frame];
+        mm[2] = (int32_t)s.size.width + 16; mm[3] = (int32_t)s.size.height + 16; mm[4] = -8; mm[5] = -8;
+        wsend(c, o, 0x24, 0, (uint64_t)mm);
+    }
+    if (!wsend(c, o, WM_NCCREATE, 0, (uint64_t)cs)) {
+        destroy_rec(c, o);
+        RET(c, 0);
+        return;
+    }
+    int32_t ncr[4] = { x, y, x + w, y + h };
+    wsend(c, o, 0x83, 0, (uint64_t)ncr);
+    if ((int64_t)wsend(c, o, WM_CREATE, 0, (uint64_t)cs) == -1) {
+        destroy_rec(c, o);
+        RET(c, 0);
+        return;
+    }
+    if (!o->alive) { RET(c, 0); return; }
     send_pos(c, o, WM_WINDOWPOSCHANGING, 0x14);
     send_pos(c, o, WM_WINDOWPOSCHANGED, 0x14);
-    smsg(c, o, WM_SIZE, 0, (uint64_t)(uint16_t)w | (uint64_t)(uint16_t)h << 16);
-    smsg(c, o, WM_MOVE, 0, (uint64_t)(uint16_t)x | (uint64_t)(uint16_t)y << 16);
+    int32_t ox, oy;
+    client_origin(o, &ox, &oy);
+    smsg(c, o, WM_SIZE, 0, (uint64_t)(uint16_t)o->w | (uint64_t)(uint16_t)o->h << 16);
+    smsg(c, o, WM_MOVE, 0, (uint64_t)(uint16_t)ox | (uint64_t)(uint16_t)oy << 16);
     if (style & 0x10000000) show_window(c, o, 5);
     RET(c, o->id);
 }
+static void h_CreateWindowExW(y0_ctx* c) { create_window(c, 0); }
+static void h_CreateWindowExA(y0_ctx* c) { create_window(c, 1); }
 
 static void h_ShowWindow(y0_ctx* c) {
     wnd* w = wget(c->rcx);
@@ -548,136 +918,374 @@ static void h_ShowWindow(y0_ctx* c) {
     RET(c, was);
 }
 static void h_ShowWindowAsync(y0_ctx* c) { h_ShowWindow(c); }
-static void h_UpdateWindow(y0_ctx* c) { RET(c, 1); }
-static void h_DestroyWindow(y0_ctx* c) {
-    wnd* w = wget(c->rcx);
-    if (w) { w->visible = 0; deactivate(c, w); wsend(c, w, WM_DESTROY, 0, 0); [w->ns close]; w->alive = 0; }
-    RET(c, 1);
-}
-static void h_IsWindow(y0_ctx* c) { wnd* w = wget(c->rcx); RET(c, w && w->alive); }
+static void h_UpdateWindow(y0_ctx* c) { RET(c, wget(c->rcx) != NULL); }
+static void h_IsWindow(y0_ctx* c) { RET(c, wget(c->rcx) != NULL); }
 static void h_IsWindowVisible(y0_ctx* c) { wnd* w = wget(c->rcx); RET(c, w && w->visible); }
+static void h_IsWindowUnicode(y0_ctx* c) { wnd* w = wget(c->rcx); RET(c, w && !w->ansi); }
+static void h_IsWindowEnabled(y0_ctx* c) { wnd* w = wget(c->rcx); RET(c, w && !(w->style & 0x08000000)); }
+static void h_EnableWindow(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    if (!w) { RET(c, 0); return; }
+    int was = (w->style & 0x08000000) != 0;
+    if (c->rdx) w->style &= ~0x08000000; else w->style |= 0x08000000;
+    RET(c, was);
+}
+static void h_IsIconic(y0_ctx* c) { wnd* w = wget(c->rcx); RET(c, w && (w->style & 0x20000000)); }
+static void h_IsZoomed(y0_ctx* c) { wnd* w = wget(c->rcx); RET(c, w && (w->style & 0x01000000)); }
+static int is_descendant(uint64_t h, uint64_t of) {
+    for (wnd* w = wget(h); w; w = wget(w->parent)) if (w->parent == of) return 1;
+    return 0;
+}
+static void h_IsChild(y0_ctx* c) { RET(c, is_descendant(c->rdx, c->rcx)); }
 
+static int msg_match(const MSG* m, uint64_t hwnd, uint32_t lo, uint32_t hi) {
+    if (hwnd == (uint64_t)-1 || hwnd == 0xffffffffull) { if (m->hwnd) return 0; }
+    else if (hwnd && m->hwnd != hwnd && !is_descendant(m->hwnd, hwnd)) return 0;
+    if ((lo || hi) && (m->msg < lo || m->msg > hi)) return 0;
+    return 1;
+}
+static int timer_msg(MSG* out, uint64_t hwnd, uint32_t lo, uint32_t hi, int remove) {
+    if ((lo || hi) && (0x113 < lo || 0x113 > hi)) return 0;
+    double now = CACurrentMediaTime();
+    pthread_mutex_lock(&tlk);
+    for (int i = 0; i < 128; i++) {
+        utimer* t = &timers[i];
+        if (!t->alive || t->due > now) continue;
+        MSG m = { t->hwnd, 0x113, 0, t->id, t->proc, now_ms(), 0, 0, 0 };
+        if (!msg_match(&m, hwnd, lo, hi)) continue;
+        *out = m;
+        if (remove) t->due = now + t->period;
+        pthread_mutex_unlock(&tlk);
+        return 1;
+    }
+    pthread_mutex_unlock(&tlk);
+    return 0;
+}
+static double next_timer_due(void) {
+    double d = 1e30;
+    pthread_mutex_lock(&tlk);
+    for (int i = 0; i < 128; i++) if (timers[i].alive && timers[i].due < d) d = timers[i].due;
+    pthread_mutex_unlock(&tlk);
+    return d;
+}
+static int take(MSG* out, uint64_t hwnd, uint32_t lo, uint32_t hi, int remove) {
+    pthread_mutex_lock(&qlk);
+    for (int i = 0; i < qn; i++) {
+        if (!msg_match(&queue[i], hwnd, lo, hi)) continue;
+        *out = queue[i];
+        if (remove) { memmove(&queue[i], &queue[i + 1], (size_t)(qn - i - 1) * sizeof *queue); qn--; }
+        pthread_mutex_unlock(&qlk);
+        return 1;
+    }
+    pthread_mutex_unlock(&qlk);
+    if (timer_msg(out, hwnd, lo, hi, remove)) return 1;
+    if (quit_posted && (!hwnd) && (!(lo || hi) || (lo <= WM_QUIT && WM_QUIT <= hi))) {
+        memset(out, 0, sizeof *out);
+        out->msg = WM_QUIT;
+        out->wparam = quit_code;
+        out->time = now_ms();
+        if (remove) quit_posted = 0;
+        return 1;
+    }
+    return 0;
+}
 static void h_PeekMessageW(y0_ctx* c) {
     pump_ctx = c;
     pump();
     MSG* out = (MSG*)c->rcx;
-    uint32_t flags = (uint32_t)ARG(c, 4);
+    MSG m;
+    if (!take(&m, c->rdx, (uint32_t)c->r8, (uint32_t)c->r9, (uint32_t)ARG(c, 4) & 1)) { RET(c, 0); return; }
+    *out = m;
+    RET(c, 1);
+}
+static void h_PeekMessageA(y0_ctx* c) { h_PeekMessageW(c); }
+static void wait_for_input(double max_s) {
+    double due = next_timer_due() - CACurrentMediaTime();
+    if (due < max_s) max_s = due;
+    if (max_s < 0.0005) return;
+    if (pthread_main_np()) {
+        @autoreleasepool {
+            NSEvent* e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:max_s] inMode:NSDefaultRunLoopMode dequeue:YES];
+            if (e) {
+                translate(e);
+                int key = [e type] == NSEventTypeKeyDown || [e type] == NSEventTypeKeyUp;
+                if (!key) [NSApp sendEvent:e];
+            }
+        }
+    } else usleep((useconds_t)(max_s * 1e6 < 2000 ? max_s * 1e6 : 2000));
+}
+static void get_message(y0_ctx* c) {
+    uint64_t hwnd = c->rdx;
+    if (hwnd && hwnd != (uint64_t)-1 && !wget(hwnd)) { SETERR(1400); RET(c, (uint64_t)-1); return; }
+    MSG* out = (MSG*)c->rcx;
+    MSG m;
+    for (;;) {
+        pump_ctx = c;
+        pump();
+        if (take(&m, hwnd, (uint32_t)c->r8, (uint32_t)c->r9, 1)) break;
+        wait_for_input(0.01);
+    }
+    *out = m;
+    RET(c, m.msg != WM_QUIT);
+}
+static void h_GetMessageW(y0_ctx* c) { get_message(c); }
+static void h_GetMessageA(y0_ctx* c) { get_message(c); }
+static void h_WaitMessage(y0_ctx* c) {
+    MSG m;
+    for (;;) {
+        pump_ctx = c;
+        pump();
+        if (take(&m, 0, 0, 0, 0)) break;
+        wait_for_input(0.01);
+    }
+    RET(c, 1);
+}
+static void h_GetQueueStatus(y0_ctx* c) {
     pthread_mutex_lock(&qlk);
-    if (qhead == qtail) {
-        pthread_mutex_unlock(&qlk);
-        if (quit_posted) { memset(out, 0, sizeof *out); out->msg = WM_QUIT; if (flags & 1) quit_posted = 0; RET(c, 1); return; }
+    int n = qn;
+    pthread_mutex_unlock(&qlk);
+    uint32_t f = n ? 8 : 0;
+    MSG m;
+    if (timer_msg(&m, 0, 0, 0, 0)) f |= 0x10;
+    RET(c, (f << 16 | f) & ((uint32_t)c->rcx << 16 | 0xffff));
+}
+static void h_GetInputState(y0_ctx* c) { RET(c, 0); }
+static void msg_wait(y0_ctx* c, uint32_t n, const uint64_t* hs, int all, uint32_t ms, int alertable) {
+    double end = ms == 0xffffffffu ? 1e30 : CACurrentMediaTime() + ms / 1000.0;
+    for (;;) {
+        pump_ctx = c;
+        pump();
+        MSG m;
+        if (take(&m, 0, 0, 0, 0)) { RET(c, n); return; }
+        if (n) {
+            uint32_t r = k32_wait((int)n, hs, all, 0, alertable);
+            if (r != 0x102) { RET(c, r); return; }
+        }
+        double left = end - CACurrentMediaTime();
+        if (left <= 0) { RET(c, 0x102); return; }
+        if (n) {
+            uint32_t slice = left < 0.005 ? (uint32_t)(left * 1000) + 1 : 5;
+            uint32_t r = k32_wait((int)n, hs, all, slice, alertable);
+            if (r != 0x102) { RET(c, r); return; }
+        } else wait_for_input(left < 0.005 ? left : 0.005);
+    }
+}
+static void h_MsgWaitForMultipleObjects(y0_ctx* c) { msg_wait(c, (uint32_t)c->rcx, (const uint64_t*)c->rdx, (int)(uint32_t)c->r8, (uint32_t)c->r9, 0); }
+static void h_MsgWaitForMultipleObjectsEx(y0_ctx* c) { uint32_t fl = (uint32_t)ARG(c, 4); msg_wait(c, (uint32_t)c->rcx, (const uint64_t*)c->rdx, (fl & 1) != 0, (uint32_t)c->r8, (fl & 2) != 0); }
+static void h_TranslateMessage(y0_ctx* c) { RET(c, 0); }
+static void dispatch_msg(y0_ctx* c, int ansi) {
+    MSG* m = (MSG*)c->rcx;
+    if (m->msg == 0x113 && m->lparam) {
+        uint64_t a[4] = { m->hwnd, 0x113, m->wparam, now_ms() };
+        y0_guest_call(c, m->lparam, 4, a);
         RET(c, 0);
         return;
     }
-    *out = queue[qhead];
-    if (flags & 1) qhead = (qhead + 1) % QMAX;
-    pthread_mutex_unlock(&qlk);
+    RET(c, send_conv(c, wget(m->hwnd), m->msg, m->wparam, m->lparam, ansi));
+}
+static void h_DispatchMessageW(y0_ctx* c) { dispatch_msg(c, 0); }
+static void h_DispatchMessageA(y0_ctx* c) { dispatch_msg(c, 1); }
+static void post_msg(y0_ctx* c) {
+    uint64_t h = c->rcx;
+    if (h && h != 0xffff && !wget(h)) { SETERR(1400); RET(c, 0); return; }
+    if (h == 0xffff) { for (int i = 0; i < WMAX; i++) if (wins[i] && wins[i]->alive && !wins[i]->parent) post(wins[i]->id, (uint32_t)c->rdx, c->r8, c->r9); RET(c, 1); return; }
+    post(h, (uint32_t)c->rdx, c->r8, c->r9);
     RET(c, 1);
 }
-static void h_TranslateMessage(y0_ctx* c) { RET(c, 0); }
-static void h_DispatchMessageW(y0_ctx* c) {
-    MSG* m = (MSG*)c->rcx;
-    RET(c, wsend(c, wget(m->hwnd), m->msg, m->wparam, m->lparam));
+static void h_PostMessageW(y0_ctx* c) { post_msg(c); }
+static void h_PostMessageA(y0_ctx* c) { post_msg(c); }
+static void h_PostThreadMessageW(y0_ctx* c) { post(0, (uint32_t)c->rdx, c->r8, c->r9); RET(c, 1); }
+static void h_PostThreadMessageA(y0_ctx* c) { h_PostThreadMessageW(c); }
+static void h_SendMessageW(y0_ctx* c) { RET(c, send_conv(c, wget(c->rcx), (uint32_t)c->rdx, c->r8, c->r9, 0)); }
+static void h_SendMessageA(y0_ctx* c) { RET(c, send_conv(c, wget(c->rcx), (uint32_t)c->rdx, c->r8, c->r9, 1)); }
+static void send_timeout(y0_ctx* c, int ansi) {
+    wnd* w = wget(c->rcx);
+    if (!w) { SETERR(1400); RET(c, 0); return; }
+    uint64_t r = send_conv(c, w, (uint32_t)c->rdx, c->r8, c->r9, ansi);
+    if (ARG(c, 6)) *(uint64_t*)ARG(c, 6) = r;
+    RET(c, 1);
 }
-static void h_PostMessageW(y0_ctx* c) { post(c->rcx, (uint32_t)c->rdx, c->r8, c->r9); RET(c, 1); }
-static void h_SendMessageW(y0_ctx* c) { RET(c, wsend(c, wget(c->rcx), (uint32_t)c->rdx, c->r8, c->r9)); }
-static void h_PostQuitMessage(y0_ctx* c) { quit_posted = 1; }
-static void h_DefWindowProcW(y0_ctx* c) {
-    uint32_t msg = (uint32_t)c->rdx;
-    if (msg == WM_CLOSE) { uint64_t h = c->rcx; c->rcx = h; h_DestroyWindow(c); RET(c, 0); return; }
-    RET(c, msg == WM_NCCREATE ? 1 : 0);
+static void h_SendMessageTimeoutW(y0_ctx* c) { send_timeout(c, 0); }
+static void h_SendMessageTimeoutA(y0_ctx* c) { send_timeout(c, 1); }
+static void h_SendNotifyMessageW(y0_ctx* c) { send_conv(c, wget(c->rcx), (uint32_t)c->rdx, c->r8, c->r9, 0); RET(c, 1); }
+static void h_SendNotifyMessageA(y0_ctx* c) { send_conv(c, wget(c->rcx), (uint32_t)c->rdx, c->r8, c->r9, 1); RET(c, 1); }
+static void h_PostQuitMessage(y0_ctx* c) { quit_posted = 1; quit_code = (uint32_t)c->rcx; }
+static void h_GetMessageTime(y0_ctx* c) { RET(c, now_ms()); }
+static void h_GetMessagePos(y0_ctx* c) { RET(c, 0); }
+static void h_GetMessageExtraInfo(y0_ctx* c) { RET(c, 0); }
+static void h_InSendMessage(y0_ctx* c) { RET(c, 0); }
+static void h_ReplyMessage(y0_ctx* c) { RET(c, 0); }
+static void call_proc(y0_ctx* c) {
+    if (!c->rcx) { RET(c, 0); return; }
+    uint64_t a[4] = { c->rdx, c->r8, c->r9, ARG(c, 4) };
+    RET(c, y0_guest_call(c, c->rcx, 4, a));
+}
+static void h_CallWindowProcW(y0_ctx* c) { call_proc(c); }
+static void h_CallWindowProcA(y0_ctx* c) { call_proc(c); }
+
+static void h_SetTimer(y0_ctx* c) {
+    uint64_t h = c->rcx, id = c->rdx, proc = c->r9;
+    uint32_t ms = (uint32_t)c->r8;
+    if (h && !wget(h)) { SETERR(1400); RET(c, 0); return; }
+    if (ms < 10) ms = 10;
+    if (ms > 0x7fffffff) ms = 0x7fffffff;
+    pthread_mutex_lock(&tlk);
+    utimer* t = NULL;
+    for (int i = 0; i < 128; i++) if (timers[i].alive && timers[i].hwnd == h && timers[i].id == id && (h || id)) { t = &timers[i]; break; }
+    if (!t) for (int i = 0; i < 128; i++) if (!timers[i].alive) { t = &timers[i]; t->hwnd = h; t->id = h ? id : ++next_timer_id; break; }
+    if (!t) { pthread_mutex_unlock(&tlk); SETERR(8); RET(c, 0); return; }
+    t->proc = proc;
+    t->period = ms / 1000.0;
+    t->due = CACurrentMediaTime() + t->period;
+    t->alive = 1;
+    uint64_t r = h ? (t->id ? t->id : 1) : t->id;
+    pthread_mutex_unlock(&tlk);
+    RET(c, r);
+}
+static void h_KillTimer(y0_ctx* c) {
+    int ok = 0;
+    pthread_mutex_lock(&tlk);
+    for (int i = 0; i < 128; i++) if (timers[i].alive && timers[i].hwnd == c->rcx && timers[i].id == c->rdx) { timers[i].alive = 0; ok = 1; }
+    pthread_mutex_unlock(&tlk);
+    if (!ok) SETERR(1402);
+    RET(c, ok);
 }
 
-static void h_GetWindowLongPtrW(y0_ctx* c) {
-    wnd* w = wget(c->rcx);
-    int32_t idx = (int32_t)c->rdx;
-    if (!w) { RET(c, 0); return; }
-    RET(c, idx == -21 ? w->userdata : idx == -4 ? w->wndproc : idx == -16 ? (uint64_t)(uint32_t)w->style : idx == -20 ? (uint64_t)(uint32_t)w->exstyle : 0);
+static uint64_t defproc(y0_ctx* c, uint64_t h, uint32_t msg, uint64_t wp, uint64_t lp, int ansi) {
+    wnd* w = wget(h);
+    switch (msg) {
+    case WM_NCCREATE:
+        if (w && lp) { uint64_t n = *(const uint64_t*)(lp + 56); if (n && !is_atom(n)) title_set(w, (const void*)n, ansi); }
+        return 1;
+    case 0xc: if (w) title_set(w, (const void*)lp, ansi); return 1;
+    case 0xd: return w ? (uint64_t)put_str(w->title, (void*)lp, (int)wp, ansi) : 0;
+    case 0xe: return w ? (uint64_t)title_len(w, ansi) : 0;
+    case WM_CLOSE: destroy_window(c, h); return 0;
+    case 0x112: if ((wp & 0xfff0) == 0xf060 && w) send_conv(c, w, WM_CLOSE, 0, 0, ansi); return 0;
+    case WM_SYSKEYDOWN: if (wp == 0x73 && (lp & (1u << 29)) && w) send_conv(c, w, 0x112, 0xf060, 0, ansi); return 0;
+    case 0x84: return 1;
+    case 0x14: return 1;
+    case 0x86: return 1;
+    case 0x21: return 1;
+    case 0x11: case 0x13: return 1;
+    }
+    return 0;
 }
-static void h_SetWindowLongPtrW(y0_ctx* c) {
+static void h_DefWindowProcW(y0_ctx* c) { RET(c, defproc(c, c->rcx, (uint32_t)c->rdx, c->r8, c->r9, 0)); }
+static void h_DefWindowProcA(y0_ctx* c) { RET(c, defproc(c, c->rcx, (uint32_t)c->rdx, c->r8, c->r9, 1)); }
+static void h_DefDlgProcW(y0_ctx* c) { h_DefWindowProcW(c); }
+static void h_DefDlgProcA(y0_ctx* c) { h_DefWindowProcA(c); }
+
+static uint64_t wlong(y0_ctx* c, int sz, int set, int ansi) {
     wnd* w = wget(c->rcx);
     int32_t idx = (int32_t)c->rdx;
+    uint64_t v = set ? (sz == 4 ? (uint64_t)(int64_t)(int32_t)c->r8 : c->r8) : 0;
+    if (!w) { SETERR(1400); return 0; }
     uint64_t old = 0;
-    if (w) {
-        if (idx == -21) { old = w->userdata; w->userdata = c->r8; }
-        else if (idx == -4) { old = w->wndproc; w->wndproc = c->r8; }
-        else if (idx == -16) { old = (uint32_t)w->style; w->style = (int32_t)c->r8; }
-        else if (idx == -20) { old = (uint32_t)w->exstyle; w->exstyle = (int32_t)c->r8; }
+    if (idx >= 0) {
+        if (idx + sz > (w->cls ? w->cls->wnd_extra : 0)) { SETERR(1413); return 0; }
+        memcpy(&old, w->extra + idx, (size_t)sz);
+        if (sz == 4) old = (uint64_t)(int64_t)(int32_t)old;
+        if (set) memcpy(w->extra + idx, &v, (size_t)sz);
+        return old;
     }
-    RET(c, old);
-}
-static void h_GetWindowLongW(y0_ctx* c) { h_GetWindowLongPtrW(c); c->rax = (uint32_t)c->rax; }
-static void h_SetWindowLongW(y0_ctx* c) { c->r8 = (uint64_t)(int64_t)(int32_t)c->r8; h_SetWindowLongPtrW(c); c->rax = (uint32_t)c->rax; }
-
-static void put_rect(uint64_t p, int32_t l, int32_t t, int32_t r, int32_t b) { int32_t v[4] = { l, t, r, b }; memcpy((void*)p, v, 16); }
-static void h_GetClientRect(y0_ctx* c) {
-    wnd* w = wget(c->rcx);
-    if (!w) { RET(c, 0); return; }
-    put_rect(c->rdx, 0, 0, w->w, w->h);
-    RET(c, 1);
-}
-static void h_GetWindowRect(y0_ctx* c) {
-    wnd* w = wget(c->rcx);
-    if (!w) { RET(c, 0); return; }
-    put_rect(c->rdx, w->x, w->y, w->x + w->w, w->y + w->h);
-    RET(c, 1);
-}
-static void resize(wnd* w, int32_t x, int32_t y, int32_t cw, int32_t ch) {
-    w->x = x; w->y = y;
-    if (cw > 0 && ch > 0) {
-        w->w = cw; w->h = ch;
-        if (w->ns.styleMask & NSWindowStyleMaskFullScreen) return;
-        NSRect vis = [[NSScreen mainScreen] visibleFrame];
-        CGFloat fit = fmin(1.0, fmin(vis.size.width / cw, (vis.size.height - 28) / ch));
-        [w->ns setContentSize:NSMakeSize(floor(cw * fit), floor(ch * fit))];
+    switch (idx) {
+    case -21: old = w->userdata; if (set) w->userdata = v; break;
+    case -4: old = w->wndproc; if (set) { w->wndproc = v; w->ansi = ansi; } break;
+    case -16: old = (uint32_t)w->style; if (set) w->style = (int32_t)v; break;
+    case -20: old = (uint32_t)w->exstyle; if (set) w->exstyle = (int32_t)v; break;
+    case -6: old = w->hinst; if (set) w->hinst = v; break;
+    case -8: old = (w->style & 0x40000000) ? w->parent : w->owner; if (set) { if (w->style & 0x40000000) w->parent = v; else w->owner = v; } break;
+    case -12: old = w->menu_id; if (set) w->menu_id = v; break;
+    default: SETERR(1413); return 0;
     }
+    return old;
 }
-static void h_SetWindowPos(y0_ctx* c) {
-    wnd* w = wget(c->rcx);
-    uint32_t flags = (uint32_t)ARG(c, 6);
-    if (w && !(flags & 1)) resize(w, (int32_t)c->r8, (int32_t)c->r9, (int32_t)ARG(c, 4), (int32_t)ARG(c, 5));
-    if (w && (flags & 0x40)) show_window(c, w, 5);
-    if (w && (flags & 0x80)) show_window(c, w, 0);
-    RET(c, 1);
-}
-static void h_MoveWindow(y0_ctx* c) {
-    wnd* w = wget(c->rcx);
-    if (w) resize(w, (int32_t)c->rdx, (int32_t)c->r8, (int32_t)c->r9, (int32_t)ARG(c, 4));
-    RET(c, 1);
-}
-static void h_AdjustWindowRectEx(y0_ctx* c) { RET(c, 1); }
-static void h_OffsetRect(y0_ctx* c) {
-    int32_t* r = (int32_t*)c->rcx;
-    r[0] += (int32_t)c->rdx; r[2] += (int32_t)c->rdx; r[1] += (int32_t)c->r8; r[3] += (int32_t)c->r8;
-    RET(c, 1);
-}
-static void h_InflateRect(y0_ctx* c) {
-    int32_t* r = (int32_t*)c->rcx;
-    r[0] -= (int32_t)c->rdx; r[2] += (int32_t)c->rdx; r[1] -= (int32_t)c->r8; r[3] += (int32_t)c->r8;
-    RET(c, 1);
-}
-static void h_PtInRect(y0_ctx* c) {
-    int32_t* r = (int32_t*)c->rcx;
-    int32_t x = (int32_t)c->rdx, y = (int32_t)(c->rdx >> 32);
-    RET(c, x >= r[0] && x < r[2] && y >= r[1] && y < r[3]);
-}
-static void h_ScreenToClient(y0_ctx* c) {
-    wnd* w = wget(c->rcx);
-    if (w) { int32_t* p = (int32_t*)c->rdx; p[0] -= w->x; p[1] -= w->y; }
-    RET(c, 1);
-}
-static void h_ClientToScreen(y0_ctx* c) {
-    wnd* w = wget(c->rcx);
-    if (w) { int32_t* p = (int32_t*)c->rdx; p[0] += w->x; p[1] += w->y; }
-    RET(c, 1);
-}
+static void h_GetWindowLongPtrW(y0_ctx* c) { RET(c, wlong(c, 8, 0, 0)); }
+static void h_GetWindowLongPtrA(y0_ctx* c) { RET(c, wlong(c, 8, 0, 1)); }
+static void h_SetWindowLongPtrW(y0_ctx* c) { RET(c, wlong(c, 8, 1, 0)); }
+static void h_SetWindowLongPtrA(y0_ctx* c) { RET(c, wlong(c, 8, 1, 1)); }
+static void h_GetWindowLongW(y0_ctx* c) { RET(c, (uint32_t)wlong(c, 4, 0, 0)); }
+static void h_GetWindowLongA(y0_ctx* c) { RET(c, (uint32_t)wlong(c, 4, 0, 1)); }
+static void h_SetWindowLongW(y0_ctx* c) { RET(c, (uint32_t)wlong(c, 4, 1, 0)); }
+static void h_SetWindowLongA(y0_ctx* c) { RET(c, (uint32_t)wlong(c, 4, 1, 1)); }
+static void h_GetWindowWord(y0_ctx* c) { RET(c, (uint16_t)wlong(c, 2, 0, 0)); }
+static void h_SetWindowWord(y0_ctx* c) { RET(c, (uint16_t)wlong(c, 2, 1, 0)); }
 
-static NSRect main_screen(void) { app_init(); return [[NSScreen mainScreen] frame]; }
-static void h_GetSystemMetrics(y0_ctx* c) {
-    NSRect s = main_screen();
-    int32_t i = (int32_t)c->rcx;
-    RET(c, i == 0 || i == 78 ? (int64_t)s.size.width : i == 1 || i == 79 ? (int64_t)s.size.height : i == 80 ? 1 : i == 43 ? 3 : 0);
+static void set_text(y0_ctx* c, int ansi) {
+    wnd* w = wget(c->rcx);
+    if (!w) { SETERR(1400); RET(c, 0); return; }
+    RET(c, send_conv(c, w, 0xc, 0, c->rdx, ansi) != 0);
 }
+static void h_SetWindowTextW(y0_ctx* c) { set_text(c, 0); }
+static void h_SetWindowTextA(y0_ctx* c) { set_text(c, 1); }
+static void get_text(y0_ctx* c, int ansi) {
+    wnd* w = wget(c->rcx);
+    if (!w) { SETERR(1400); RET(c, 0); return; }
+    if ((int32_t)c->r8 <= 0 || !c->rdx) { RET(c, 0); return; }
+    if (ansi) *(char*)c->rdx = 0; else *(uint16_t*)c->rdx = 0;
+    RET(c, (uint32_t)send_conv(c, w, 0xd, (uint32_t)c->r8, c->rdx, ansi));
+}
+static void h_GetWindowTextW(y0_ctx* c) { get_text(c, 0); }
+static void h_GetWindowTextA(y0_ctx* c) { get_text(c, 1); }
+static void h_GetWindowTextLengthW(y0_ctx* c) { wnd* w = wget(c->rcx); if (!w) { SETERR(1400); RET(c, 0); return; } RET(c, (uint32_t)send_conv(c, w, 0xe, 0, 0, 0)); }
+static void h_GetWindowTextLengthA(y0_ctx* c) { wnd* w = wget(c->rcx); if (!w) { SETERR(1400); RET(c, 0); return; } RET(c, (uint32_t)send_conv(c, w, 0xe, 0, 0, 1)); }
+static void h_InternalGetWindowText(y0_ctx* c) { wnd* w = wget(c->rcx); RET(c, w ? put_str(w->title, (void*)c->rdx, (int)c->r8, 0) : 0); }
+
+static int prop_find(wnd* w, uint64_t name, int ansi) {
+    uint16_t nw[64];
+    if (!is_atom(name)) {
+        if (ansi) a2w_buf((const char*)name, nw, 64);
+        else { size_t n = w16len((const uint16_t*)name); if (n > 63) n = 63; memcpy(nw, (const void*)name, n * 2); nw[n] = 0; }
+    }
+    for (int i = 0; i < w->nprops; i++) {
+        if (is_atom(name) ? w->props[i].atom == name : (!w->props[i].atom && !w16icmp(w->props[i].name, nw))) return i;
+    }
+    return -1;
+}
+static void set_prop(y0_ctx* c, int ansi) {
+    wnd* w = wget(c->rcx);
+    if (!w || !c->rdx) { SETERR(1400); RET(c, 0); return; }
+    int i = prop_find(w, c->rdx, ansi);
+    if (i < 0) {
+        if (w->nprops == 16) { SETERR(8); RET(c, 0); return; }
+        i = w->nprops++;
+        memset(&w->props[i], 0, sizeof w->props[i]);
+        if (is_atom(c->rdx)) w->props[i].atom = c->rdx;
+        else if (ansi) a2w_buf((const char*)c->rdx, w->props[i].name, 64);
+        else { size_t n = w16len((const uint16_t*)c->rdx); if (n > 63) n = 63; memcpy(w->props[i].name, (const void*)c->rdx, n * 2); }
+    }
+    w->props[i].val = c->r8;
+    RET(c, 1);
+}
+static void get_prop(y0_ctx* c, int ansi, int remove) {
+    wnd* w = wget(c->rcx);
+    if (!w || !c->rdx) { RET(c, 0); return; }
+    int i = prop_find(w, c->rdx, ansi);
+    if (i < 0) { RET(c, 0); return; }
+    uint64_t v = w->props[i].val;
+    if (remove) { w->props[i] = w->props[--w->nprops]; }
+    RET(c, v);
+}
+static void h_SetPropW(y0_ctx* c) { set_prop(c, 0); }
+static void h_SetPropA(y0_ctx* c) { set_prop(c, 1); }
+static void h_GetPropW(y0_ctx* c) { get_prop(c, 0, 0); }
+static void h_GetPropA(y0_ctx* c) { get_prop(c, 1, 0); }
+static void h_RemovePropW(y0_ctx* c) { get_prop(c, 0, 1); }
+static void h_RemovePropA(y0_ctx* c) { get_prop(c, 1, 1); }
+
+static uint16_t wmsg_names[256][64];
+static void reg_wmsg(y0_ctx* c, int ansi) {
+    uint16_t n[64];
+    if (!c->rcx) { SETERR(87); RET(c, 0); return; }
+    if (ansi) a2w_buf((const char*)c->rcx, n, 64);
+    else { size_t l = w16len((const uint16_t*)c->rcx); if (l > 63) l = 63; memcpy(n, (const void*)c->rcx, l * 2); n[l] = 0; }
+    for (int i = 0; i < 256; i++) if (wmsg_names[i][0] && !w16icmp(wmsg_names[i], n)) { RET(c, 0xc100 + i); return; }
+    for (int i = 0; i < 256; i++) if (!wmsg_names[i][0]) { memcpy(wmsg_names[i], n, sizeof n); RET(c, 0xc100 + i); return; }
+    RET(c, 0);
+}
+static void h_RegisterWindowMessageW(y0_ctx* c) { reg_wmsg(c, 0); }
+static void h_RegisterWindowMessageA(y0_ctx* c) { reg_wmsg(c, 1); }
 int y0_display_modes(int32_t (*out)[2], int cap) {
     __block NSRect s;
     if (pthread_main_np()) s = main_screen();
@@ -691,34 +1299,6 @@ int y0_display_modes(int32_t (*out)[2], int cap) {
     out[n][0] = W;
     out[n][1] = H;
     return n + 1;
-}
-static void h_EnumDisplaySettingsW(y0_ctx* c) {
-    uint8_t* dm = (uint8_t*)c->r8;
-    uint32_t mode = (uint32_t)c->rdx;
-    int32_t modes[16][2];
-    int n = y0_display_modes(modes, 16);
-    int32_t w, h;
-    if (mode == 0xffffffffu || mode == 0xfffffffeu) { w = modes[n - 1][0]; h = modes[n - 1][1]; }
-    else if (mode < (uint32_t)n) { w = modes[mode][0]; h = modes[mode][1]; }
-    else { RET(c, 0); return; }
-    uint32_t bpp = 32, hz = 60, fields = 0x5c0000;
-    memcpy(dm + 0x48, &fields, 4);
-    memcpy(dm + 0xa8, &bpp, 4);
-    memcpy(dm + 0xac, &w, 4);
-    memcpy(dm + 0xb0, &h, 4);
-    memcpy(dm + 0xb8, &hz, 4);
-    RET(c, 1);
-}
-static void h_EnumDisplayDevicesW(y0_ctx* c) {
-    if ((uint32_t)c->rdx > 0) { RET(c, 0); return; }
-    uint8_t* dd = (uint8_t*)c->r8;
-    const char* n = "\\\\.\\DISPLAY1";
-    for (int i = 0; n[i]; i++) ((uint16_t*)(dd + 4))[i] = (uint16_t)n[i];
-    const char* d = "Apple GPU";
-    for (int i = 0; d[i]; i++) ((uint16_t*)(dd + 68))[i] = (uint16_t)d[i];
-    uint32_t fl = 5;
-    memcpy(dd + 324, &fl, 4);
-    RET(c, 1);
 }
 static void h_EnumDisplayMonitors(y0_ctx* c) {
     NSRect s = main_screen();
@@ -855,8 +1435,6 @@ static void h_GetFocus(y0_ctx* c) { RET(c, active_hwnd); }
 static void h_SetFocus(y0_ctx* c) { uint64_t old = active_hwnd; wnd* w = wget(c->rcx); if (w && w->visible && !user_away()) show_window(c, w, 5); RET(c, old); }
 static void h_SetForegroundWindow(y0_ctx* c) { wnd* w = wget(c->rcx); if (!w || user_away()) { RET(c, 0); return; } if (w->visible) show_window(c, w, 5); RET(c, 1); }
 static void h_GetDesktopWindow(y0_ctx* c) { RET(c, 0x1fffe); }
-static void h_GetParent(y0_ctx* c) { RET(c, 0); }
-static void h_EnumWindows(y0_ctx* c) { RET(c, 1); }
 static void h_GetMenu(y0_ctx* c) { RET(c, 0); }
 static void h_GetSystemMenu(y0_ctx* c) { RET(c, 0); }
 static void h_EnableMenuItem(y0_ctx* c) { RET(c, 0); }
@@ -870,24 +1448,6 @@ static void h_EndPaint(y0_ctx* c) { RET(c, 1); }
 static void h_DrawTextA(y0_ctx* c) { RET(c, 16); }
 static void h_SelectObject(y0_ctx* c) { RET(c, 0x50001); }
 static void h_GetStockObject(y0_ctx* c) { RET(c, 0x50002); }
-static void h_SetWindowTextW(y0_ctx* c) {
-    wnd* w = wget(c->rcx);
-    if (w && c->rdx) [w->ns setTitle:[NSString stringWithCharacters:(const unichar*)c->rdx length:w16len((const uint16_t*)c->rdx)]];
-    RET(c, 1);
-}
-static void h_SetWindowTextA(y0_ctx* c) {
-    wnd* w = wget(c->rcx);
-    if (w && c->rdx) [w->ns setTitle:[NSString stringWithUTF8String:(const char*)c->rdx]];
-    RET(c, 1);
-}
-static void h_GetWindowTextA(y0_ctx* c) {
-    wnd* w = wget(c->rcx);
-    char* out = (char*)c->rdx;
-    int32_t cap = (int32_t)c->r8;
-    int32_t n = 0;
-    if (w && cap > 0) { for (; w->title[n] && n < cap - 1; n++) out[n] = (char)w->title[n]; out[n] = 0; }
-    RET(c, n);
-}
 static void h_GetDlgItem(y0_ctx* c) { RET(c, 0); }
 static void h_GetDlgCtrlID(y0_ctx* c) { RET(c, 0); }
 static void h_EndDialog(y0_ctx* c) { RET(c, 1); }
@@ -896,6 +1456,703 @@ static void h_MessageBoxA(y0_ctx* c) {
     fprintf(stderr, "[MessageBox] %s: %s\n", c->r8 ? (const char*)c->r8 : "", c->rdx ? (const char*)c->rdx : "");
     RET(c, 1);
 }
+
+
+
+static void h_GetClientRect(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    if (!w) { SETERR(1400); RET(c, 0); return; }
+    put_rect(c->rdx, 0, 0, w->w, w->h);
+    RET(c, 1);
+}
+static void window_rect(wnd* w, int32_t* r) {
+    int32_t l, t, rr, b, x = w->x, y = w->y;
+    winsets(w, &l, &t, &rr, &b);
+    wnd* p = (w->style & 0x40000000) ? wget(w->parent) : NULL;
+    if (p) { int32_t px, py; client_origin(p, &px, &py); x += px; y += py; }
+    r[0] = x; r[1] = y; r[2] = x + l + w->w + rr; r[3] = y + t + w->h + b;
+}
+static void h_GetWindowRect(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    if (!w) { SETERR(1400); RET(c, 0); return; }
+    window_rect(w, (int32_t*)c->rdx);
+    RET(c, 1);
+}
+static void set_client(wnd* w, int32_t cw, int32_t ch) {
+    if (cw < 0) cw = 0;
+    if (ch < 0) ch = 0;
+    w->w = cw; w->h = ch;
+    if (!w->ns || cw <= 0 || ch <= 0) return;
+    if (w->ns.styleMask & NSWindowStyleMaskFullScreen) return;
+    NSRect vis = [[NSScreen mainScreen] visibleFrame];
+    CGFloat fit = fmin(1.0, fmin(vis.size.width / cw, (vis.size.height - 28) / ch));
+    [w->ns setContentSize:NSMakeSize(floor(cw * fit), floor(ch * fit))];
+}
+static int set_pos(y0_ctx* c, uint64_t h, int32_t x, int32_t y, int32_t cx, int32_t cy, uint32_t flags) {
+    wnd* w = wget(h);
+    if (!w) { SETERR(1400); return 0; }
+    int32_t l, t, r, b;
+    int32_t ow = w->w, oh = w->h, ox, oy;
+    client_origin(w, &ox, &oy);
+    if (!(flags & 2)) { w->x = x; w->y = y; }
+    if (!(flags & 1)) { winsets(w, &l, &t, &r, &b); set_client(w, cx - l - r, cy - t - b); }
+    int32_t nx, ny;
+    client_origin(w, &nx, &ny);
+    int sized = w->w != ow || w->h != oh, moved = nx != ox || ny != oy;
+    if (sized || moved) {
+        send_pos(c, w, WM_WINDOWPOSCHANGING, flags);
+        send_pos(c, w, WM_WINDOWPOSCHANGED, flags);
+        if (sized) smsg(c, w, WM_SIZE, 0, (uint64_t)(uint16_t)w->w | (uint64_t)(uint16_t)w->h << 16);
+        if (moved) smsg(c, w, WM_MOVE, 0, (uint64_t)(uint16_t)nx | (uint64_t)(uint16_t)ny << 16);
+    }
+    if (flags & 0x40) show_window(c, w, (flags & 0x10) ? 8 : 5);
+    if (flags & 0x80) show_window(c, w, 0);
+    return 1;
+}
+static void h_SetWindowPos(y0_ctx* c) { RET(c, set_pos(c, c->rcx, (int32_t)c->r8, (int32_t)c->r9, (int32_t)ARG(c, 4), (int32_t)ARG(c, 5), (uint32_t)ARG(c, 6))); }
+static void h_MoveWindow(y0_ctx* c) { RET(c, set_pos(c, c->rcx, (int32_t)c->rdx, (int32_t)c->r8, (int32_t)c->r9, (int32_t)ARG(c, 4), 0x14)); }
+static void h_BringWindowToTop(y0_ctx* c) { RET(c, wget(c->rcx) != NULL); }
+static void adjust(int32_t* r, uint32_t style, int menu, uint32_t ex) {
+    int32_t l, t, rr, b;
+    frame_insets(style, ex, menu, &l, &t, &rr, &b);
+    r[0] -= l; r[1] -= t; r[2] += rr; r[3] += b;
+}
+static void h_AdjustWindowRect(y0_ctx* c) { if (!c->rcx) { RET(c, 0); return; } adjust((int32_t*)c->rcx, (uint32_t)c->rdx, (int)(uint32_t)c->r8, 0); RET(c, 1); }
+static void h_AdjustWindowRectEx(y0_ctx* c) { if (!c->rcx) { RET(c, 0); return; } adjust((int32_t*)c->rcx, (uint32_t)c->rdx, (int)(uint32_t)c->r8, (uint32_t)c->r9); RET(c, 1); }
+static void h_AdjustWindowRectExForDpi(y0_ctx* c) { h_AdjustWindowRectEx(c); }
+static void h_ClientToScreen(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    if (!w) { RET(c, 0); return; }
+    int32_t x, y, *p = (int32_t*)c->rdx;
+    client_origin(w, &x, &y);
+    p[0] += x; p[1] += y;
+    RET(c, 1);
+}
+static void h_ScreenToClient(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    if (!w) { RET(c, 0); return; }
+    int32_t x, y, *p = (int32_t*)c->rdx;
+    client_origin(w, &x, &y);
+    p[0] -= x; p[1] -= y;
+    RET(c, 1);
+}
+static void h_MapWindowPoints(y0_ctx* c) {
+    int32_t fx = 0, fy = 0, tx = 0, ty = 0;
+    wnd* f = wget(c->rcx), *t = wget(c->rdx);
+    if ((c->rcx && !f) || (c->rdx && !t)) { SETERR(1400); RET(c, 0); return; }
+    if (f) client_origin(f, &fx, &fy);
+    if (t) client_origin(t, &tx, &ty);
+    int32_t dx = fx - tx, dy = fy - ty, *p = (int32_t*)c->r8;
+    for (uint32_t i = 0; i < (uint32_t)c->r9; i++) { p[2 * i] += dx; p[2 * i + 1] += dy; }
+    RET(c, (uint32_t)(uint16_t)dx | (uint32_t)(uint16_t)dy << 16);
+}
+
+static int rect_empty(const int32_t* r) { return r[2] <= r[0] || r[3] <= r[1]; }
+static void h_SetRect(y0_ctx* c) { if (!c->rcx) { RET(c, 0); return; } put_rect(c->rcx, (int32_t)c->rdx, (int32_t)c->r8, (int32_t)c->r9, (int32_t)ARG(c, 4)); RET(c, 1); }
+static void h_SetRectEmpty(y0_ctx* c) { if (!c->rcx) { RET(c, 0); return; } put_rect(c->rcx, 0, 0, 0, 0); RET(c, 1); }
+static void h_CopyRect(y0_ctx* c) { if (!c->rcx || !c->rdx) { RET(c, 0); return; } memmove((void*)c->rcx, (void*)c->rdx, 16); RET(c, 1); }
+static void h_IsRectEmpty(y0_ctx* c) { RET(c, !c->rcx || rect_empty((const int32_t*)c->rcx)); }
+static void h_EqualRect(y0_ctx* c) { RET(c, c->rcx && c->rdx && !memcmp((void*)c->rcx, (void*)c->rdx, 16)); }
+static void h_IntersectRect(y0_ctx* c) {
+    const int32_t *a = (const int32_t*)c->rdx, *b = (const int32_t*)c->r8;
+    int32_t r[4] = { 0, 0, 0, 0 };
+    int ok = 0;
+    if (a && b && !rect_empty(a) && !rect_empty(b)) {
+        int32_t t[4] = { a[0] > b[0] ? a[0] : b[0], a[1] > b[1] ? a[1] : b[1], a[2] < b[2] ? a[2] : b[2], a[3] < b[3] ? a[3] : b[3] };
+        if (!rect_empty(t)) { memcpy(r, t, 16); ok = 1; }
+    }
+    if (c->rcx) memcpy((void*)c->rcx, r, 16);
+    RET(c, ok);
+}
+static void h_UnionRect(y0_ctx* c) {
+    const int32_t *a = (const int32_t*)c->rdx, *b = (const int32_t*)c->r8;
+    int32_t r[4] = { 0, 0, 0, 0 };
+    int ea = !a || rect_empty(a), eb = !b || rect_empty(b);
+    if (!ea && !eb) { r[0] = a[0] < b[0] ? a[0] : b[0]; r[1] = a[1] < b[1] ? a[1] : b[1]; r[2] = a[2] > b[2] ? a[2] : b[2]; r[3] = a[3] > b[3] ? a[3] : b[3]; }
+    else if (!ea) memcpy(r, a, 16);
+    else if (!eb) memcpy(r, b, 16);
+    if (c->rcx) memcpy((void*)c->rcx, r, 16);
+    RET(c, !rect_empty(r));
+}
+static void h_SubtractRect(y0_ctx* c) {
+    const int32_t *a = (const int32_t*)c->rdx, *b = (const int32_t*)c->r8;
+    if (!c->rcx || !a || !b) { RET(c, 0); return; }
+    int32_t r[4];
+    memcpy(r, a, 16);
+    int32_t i[4] = { a[0] > b[0] ? a[0] : b[0], a[1] > b[1] ? a[1] : b[1], a[2] < b[2] ? a[2] : b[2], a[3] < b[3] ? a[3] : b[3] };
+    if (!rect_empty(a) && !rect_empty(b) && !rect_empty(i)) {
+        if (b[0] <= a[0] && b[2] >= a[2]) {
+            if (b[1] <= a[1] && b[3] >= a[3]) memset(r, 0, 16);
+            else if (b[1] <= a[1]) r[1] = b[3];
+            else if (b[3] >= a[3]) r[3] = b[1];
+        } else if (b[1] <= a[1] && b[3] >= a[3]) {
+            if (b[0] <= a[0]) r[0] = b[2];
+            else if (b[2] >= a[2]) r[2] = b[0];
+        }
+    }
+    memcpy((void*)c->rcx, r, 16);
+    RET(c, !rect_empty(r));
+}
+static void h_OffsetRect(y0_ctx* c) {
+    int32_t* r = (int32_t*)c->rcx;
+    if (!r) { RET(c, 0); return; }
+    r[0] += (int32_t)c->rdx; r[2] += (int32_t)c->rdx; r[1] += (int32_t)c->r8; r[3] += (int32_t)c->r8;
+    RET(c, 1);
+}
+static void h_InflateRect(y0_ctx* c) {
+    int32_t* r = (int32_t*)c->rcx;
+    if (!r) { RET(c, 0); return; }
+    r[0] -= (int32_t)c->rdx; r[2] += (int32_t)c->rdx; r[1] -= (int32_t)c->r8; r[3] += (int32_t)c->r8;
+    RET(c, 1);
+}
+static void h_PtInRect(y0_ctx* c) {
+    int32_t* r = (int32_t*)c->rcx;
+    int32_t x = (int32_t)c->rdx, y = (int32_t)(c->rdx >> 32);
+    RET(c, r && x >= r[0] && x < r[2] && y >= r[1] && y < r[3]);
+}
+
+static int32_t metric(int32_t i) {
+    NSRect s = main_screen();
+    int32_t W = (int32_t)s.size.width, H = (int32_t)s.size.height;
+    switch (i) {
+    case 0: case 16: case 78: return W;
+    case 1: case 79: return H;
+    case 17: return H - 23 - 40;
+    case 2: case 3: case 9: case 10: case 20: case 21: return 17;
+    case 4: return 23;
+    case 5: case 6: case 83: case 84: return 1;
+    case 7: case 8: return 3;
+    case 11: case 12: case 13: case 14: return 32;
+    case 15: return 20;
+    case 19: case 75: case 91: case 81: return 1;
+    case 28: case 34: return 136;
+    case 29: case 35: return 39;
+    case 30: return 36;
+    case 31: return 22;
+    case 32: case 33: return 4;
+    case 36: case 37: case 68: case 69: return 4;
+    case 38: case 39: return 75;
+    case 43: return 3;
+    case 45: case 46: return 2;
+    case 49: case 50: return 16;
+    case 51: return 23;
+    case 52: case 53: return 22;
+    case 54: case 55: return 19;
+    case 56: return 8;
+    case 57: return 160;
+    case 58: return 28;
+    case 59: return W + 12;
+    case 60: return H + 12;
+    case 61: return W + 16;
+    case 62: return H - 40 + 16;
+    case 63: return 3;
+    case 71: case 72: return 15;
+    case 80: return 1;
+    case 92: return 4;
+    default: return 0;
+    }
+}
+static void h_GetSystemMetrics(y0_ctx* c) { RET(c, (int64_t)metric((int32_t)c->rcx)); }
+static void h_GetSystemMetricsForDpi(y0_ctx* c) { RET(c, (int64_t)metric((int32_t)c->rcx)); }
+static void h_GetDoubleClickTime(y0_ctx* c) { RET(c, 500); }
+static void h_SetDoubleClickTime(y0_ctx* c) { RET(c, 1); }
+static void h_GetCaretBlinkTime(y0_ctx* c) { RET(c, 530); }
+
+static void spi(y0_ctx* c, int ansi) {
+    uint32_t a = (uint32_t)c->rcx, u = (uint32_t)c->rdx;
+    uint8_t* p = (uint8_t*)c->r8;
+    NSRect s = main_screen();
+    switch (a) {
+    case 0x30: if (p) put_rect((uint64_t)p, 0, 0, (int32_t)s.size.width, (int32_t)s.size.height - 40); break;
+    case 0x70: if (p) *(int32_t*)p = 10; break;
+    case 0x03: if (p) { int32_t m[3] = { 6, 10, 1 }; memcpy(p, m, 12); } break;
+    case 0x68: case 0x6c: if (p) *(uint32_t*)p = 3; break;
+    case 0x16: if (p) *(int32_t*)p = 1; break;
+    case 0x0a: if (p) *(uint32_t*)p = 31; break;
+    case 0x10: case 0x1a: case 0x20a: case 0x1002: case 0x1012: case 0x1016: if (p) *(uint32_t*)p = 0; break;
+    case 0x26: if (p) *(uint32_t*)p = 1; break;
+    case 0x3a: if (p && *(uint32_t*)p >= 8) *(uint32_t*)(p + 4) = 0x7e; break;
+    case 0x34: if (p && *(uint32_t*)p >= 8) *(uint32_t*)(p + 4) = 0x7e; break;
+    case 0x32: if (p && *(uint32_t*)p >= 24) memset(p + 4, 0, 20), *(uint32_t*)(p + 4) = 0x7e; break;
+    case 0x3b: case 0x35: case 0x33: case 0x11: case 0x71: case 0x1003: case 0x2001: break;
+    case 0x29: {
+        uint32_t cb = p ? *(uint32_t*)p : 0;
+        if (!p || cb < 340) { SETERR(87); RET(c, 0); return; }
+        memset(p + 4, 0, cb - 4);
+        int32_t m[] = { 1, 17, 17, 22, 22 };
+        memcpy(p + 4, m, sizeof m);
+        int32_t m2[2] = { 22, 22 }, m3[2] = { 19, 19 };
+        memcpy(p + 4 + 20 + (ansi ? 60 : 92), m2, 8);
+        memcpy(p + 4 + 20 + (ansi ? 60 : 92) + 8 + (ansi ? 60 : 92), m3, 8);
+        if (cb >= 344) *(int32_t*)(p + cb - 4) = 4;
+        break;
+    }
+    default: SETERR(1439); RET(c, 0); return;
+    }
+    (void)u;
+    RET(c, 1);
+}
+static void h_SystemParametersInfoW(y0_ctx* c) { spi(c, 0); }
+static void h_SystemParametersInfoA(y0_ctx* c) { spi(c, 1); }
+static void h_SystemParametersInfoForDpi(y0_ctx* c) { spi(c, 0); }
+
+static uint16_t vk_scan(uint8_t vk);
+static uint8_t scan_vk(uint16_t sc, int ext) {
+    for (int v = 1; v < 256; v++) {
+        uint16_t s = vk_scan((uint8_t)v);
+        if (s && (s & 0xff) == sc && ((s & 0x100) != 0) == ext && !(v >= 0xa0 && v <= 0xa5)) return (uint8_t)v;
+    }
+    if (!ext) for (int v = 1; v < 256; v++) { uint16_t s = vk_scan((uint8_t)v); if (s && (s & 0xff) == sc && !(v >= 0xa0 && v <= 0xa5)) return (uint8_t)v; }
+    return 0;
+}
+static uint32_t vk_char(uint8_t vk, int shift) {
+    if (vk >= 'A' && vk <= 'Z') return shift ? vk : vk + 32;
+    static const char num[] = ")!@#$%^&*(";
+    if (vk >= '0' && vk <= '9') return shift ? (uint8_t)num[vk - '0'] : vk;
+    if (vk >= 0x60 && vk <= 0x69) return '0' + vk - 0x60;
+    switch (vk) {
+    case 0x20: return ' ';
+    case 0x0d: return '\r';
+    case 0x09: return '\t';
+    case 0x08: return 8;
+    case 0x1b: return 0x1b;
+    case 0x6a: return '*';
+    case 0x6b: return '+';
+    case 0x6d: return '-';
+    case 0x6e: return '.';
+    case 0x6f: return '/';
+    case 0xba: return shift ? ':' : ';';
+    case 0xbb: return shift ? '+' : '=';
+    case 0xbc: return shift ? '<' : ',';
+    case 0xbd: return shift ? '_' : '-';
+    case 0xbe: return shift ? '>' : '.';
+    case 0xbf: return shift ? '?' : '/';
+    case 0xc0: return shift ? '~' : '`';
+    case 0xdb: return shift ? '{' : '[';
+    case 0xdc: return shift ? '|' : '\\';
+    case 0xdd: return shift ? '}' : ']';
+    case 0xde: return shift ? '"' : '\'';
+    }
+    return 0;
+}
+static uint32_t map_vk(uint32_t code, uint32_t type) {
+    switch (type) {
+    case 0: {
+        uint8_t v = (uint8_t)code;
+        if (v == 0xa0 || v == 0x10) return 0x2a;
+        if (v == 0xa1) return 0x36;
+        if (v == 0xa2 || v == 0xa3) return 0x1d;
+        if (v == 0xa4 || v == 0xa5) return 0x38;
+        return vk_scan(v) & 0xff;
+    }
+    case 4: {
+        uint8_t v = (uint8_t)code;
+        if (v == 0xa1) return 0x36;
+        if (v == 0xa3) return 0xe01d;
+        if (v == 0xa5) return 0xe038;
+        if (v == 0xa0 || v == 0x10) return 0x2a;
+        if (v == 0xa2 || v == 0x11) return 0x1d;
+        if (v == 0xa4 || v == 0x12) return 0x38;
+        uint16_t s = vk_scan(v);
+        return s & 0x100 ? 0xe000u | (s & 0xff) : s;
+    }
+    case 1: case 3: {
+        int ext = (code & 0xff00) == 0xe000 || (code & 0xff00) == 0xe100;
+        uint16_t sc = code & 0xff;
+        if (type == 3) {
+            if (sc == 0x2a) return 0xa0;
+            if (sc == 0x36) return 0xa1;
+            if (sc == 0x1d) return ext ? 0xa3 : 0xa2;
+            if (sc == 0x38) return ext ? 0xa5 : 0xa4;
+        } else {
+            if (sc == 0x36) return 0x10;
+            if (ext && type == 1) ext = 0;
+        }
+        return scan_vk(sc, ext);
+    }
+    case 2: {
+        uint32_t ch = vk_char((uint8_t)code, 0);
+        return ch >= 'a' && ch <= 'z' ? ch - 32 : ch;
+    }
+    }
+    return 0;
+}
+static void h_MapVirtualKeyW(y0_ctx* c) { RET(c, map_vk((uint32_t)c->rcx, (uint32_t)c->rdx)); }
+static void h_MapVirtualKeyA(y0_ctx* c) { h_MapVirtualKeyW(c); }
+static void h_MapVirtualKeyExW(y0_ctx* c) { h_MapVirtualKeyW(c); }
+static void h_MapVirtualKeyExA(y0_ctx* c) { h_MapVirtualKeyW(c); }
+static void h_VkKeyScanW(y0_ctx* c) {
+    uint32_t ch = (uint16_t)c->rcx;
+    for (int s = 0; s < 2; s++)
+        for (int v = 1; v < 256; v++) {
+            if (v >= 0x60 && v <= 0x6f) continue;
+            if (vk_char((uint8_t)v, s) == ch) { RET(c, (uint16_t)(s << 8 | v)); return; }
+        }
+    RET(c, 0xffff);
+}
+static void h_VkKeyScanA(y0_ctx* c) { c->rcx = (uint8_t)c->rcx; h_VkKeyScanW(c); }
+static void h_VkKeyScanExW(y0_ctx* c) { h_VkKeyScanW(c); }
+static void h_VkKeyScanExA(y0_ctx* c) { h_VkKeyScanA(c); }
+static void key_name(y0_ctx* c, int ansi) {
+    uint32_t lp = (uint32_t)c->rcx;
+    uint16_t sc = (lp >> 16) & 0xff;
+    int ext = (lp >> 24) & 1;
+    char buf[32] = "";
+    static const struct { uint16_t sc; const char *n, *e; } names[] = {
+        { 0x01, "Esc", NULL }, { 0x0e, "Backspace", NULL }, { 0x0f, "Tab", NULL }, { 0x1c, "Enter", "Num Enter" }, { 0x1d, "Ctrl", "Right Ctrl" },
+        { 0x2a, "Shift", NULL }, { 0x36, "Right Shift", NULL }, { 0x38, "Alt", "Right Alt" }, { 0x39, "Space", NULL }, { 0x3a, "Caps Lock", NULL },
+        { 0x45, "Pause", "Num Lock" }, { 0x46, "Scroll Lock", "Break" }, { 0x47, "Num 7", "Home" }, { 0x48, "Num 8", "Up" }, { 0x49, "Num 9", "Page Up" },
+        { 0x4a, "Num -", NULL }, { 0x4b, "Num 4", "Left" }, { 0x4c, "Num 5", NULL }, { 0x4d, "Num 6", "Right" }, { 0x4e, "Num +", NULL },
+        { 0x4f, "Num 1", "End" }, { 0x50, "Num 2", "Down" }, { 0x51, "Num 3", "Page Down" }, { 0x52, "Num 0", "Insert" }, { 0x53, "Num Del", "Delete" },
+        { 0x37, "Num *", "Prnt Scrn" }, { 0x35, "/", "Num /" }, { 0x5b, NULL, "Left Windows" }, { 0x5c, NULL, "Right Windows" }, { 0x5d, NULL, "Application" },
+        { 0x57, "F11", NULL }, { 0x58, "F12", NULL } };
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (names[i].sc == sc) { const char* n = ext && names[i].e ? names[i].e : names[i].n; if (n) snprintf(buf, sizeof buf, "%s", n); break; }
+    if (!buf[0] && sc >= 0x3b && sc <= 0x44) snprintf(buf, sizeof buf, "F%d", sc - 0x3a);
+    if (!buf[0]) {
+        uint8_t v = scan_vk(sc, 0);
+        uint32_t ch = v ? vk_char(v, 0) : 0;
+        if (ch > ' ' && ch < 127) { buf[0] = (char)(ch >= 'a' && ch <= 'z' ? ch - 32 : ch); buf[1] = 0; }
+    }
+    int cap = (int)c->r8, n = (int)strlen(buf);
+    if (cap <= 0 || !c->rdx) { RET(c, 0); return; }
+    if (n > cap - 1) n = cap - 1;
+    if (ansi) { memcpy((void*)c->rdx, buf, (size_t)n); ((char*)c->rdx)[n] = 0; }
+    else { for (int i = 0; i < n; i++) ((uint16_t*)c->rdx)[i] = (uint8_t)buf[i]; ((uint16_t*)c->rdx)[n] = 0; }
+    RET(c, n);
+}
+static void h_GetKeyNameTextW(y0_ctx* c) { key_name(c, 0); }
+static void h_GetKeyNameTextA(y0_ctx* c) { key_name(c, 1); }
+static int vk_down(uint32_t k) {
+    if (k == 0x10) return keystate[0x10] || keystate[0xa0] || keystate[0xa1];
+    if (k == 0x11) return keystate[0x11] || keystate[0xa2] || keystate[0xa3];
+    if (k == 0x12) return keystate[0x12] || keystate[0xa4] || keystate[0xa5];
+    if (k == 0xa0 || k == 0xa1) return keystate[k] || keystate[0x10];
+    if (k == 0xa2 || k == 0xa3) return keystate[k] || keystate[0x11];
+    if (k == 0xa4 || k == 0xa5) return keystate[k] || keystate[0x12];
+    return keystate[k & 0xff];
+}
+static void h_GetKeyState(y0_ctx* c) { uint32_t k = (uint32_t)c->rcx & 0xff; RET(c, (uint16_t)((vk_down(k) ? 0xff80 : 0) | keytoggle[k])); }
+static void h_GetKeyboardState(y0_ctx* c) {
+    uint8_t* o = (uint8_t*)c->rcx;
+    if (!o) { RET(c, 0); return; }
+    for (int i = 0; i < 256; i++) o[i] = (uint8_t)((vk_down((uint32_t)i) ? 0x80 : 0) | keytoggle[i]);
+    RET(c, 1);
+}
+static void h_SetKeyboardState(y0_ctx* c) { RET(c, 1); }
+static void to_unicode(y0_ctx* c, int ansi) {
+    uint8_t vk = (uint8_t)c->rcx;
+    const uint8_t* ks = (const uint8_t*)c->r8;
+    int shift = ks && ((ks[0x10] | ks[0xa0] | ks[0xa1]) & 0x80);
+    int caps = ks && (ks[0x14] & 1);
+    if (vk >= 'A' && vk <= 'Z' && caps) shift = !shift;
+    if (ks && ((ks[0x11] | ks[0xa2] | ks[0xa3]) & 0x80) && !((ks[0x12] | ks[0xa4] | ks[0xa5]) & 0x80)) {
+        if (vk >= 'A' && vk <= 'Z' && c->r9) { *(uint16_t*)c->r9 = (uint16_t)(vk - 'A' + 1); RET(c, 1); return; }
+        RET(c, 0);
+        return;
+    }
+    uint32_t ch = vk_char(vk, shift);
+    if (!ch || !c->r9) { RET(c, 0); return; }
+    if (ansi) *(uint16_t*)c->r9 = (uint16_t)(uint8_t)ch;
+    else if ((int32_t)ARG(c, 4) > 0) ((uint16_t*)c->r9)[0] = (uint16_t)ch;
+    RET(c, 1);
+}
+static void h_ToUnicode(y0_ctx* c) { to_unicode(c, 0); }
+static void h_ToUnicodeEx(y0_ctx* c) { to_unicode(c, 0); }
+static void h_ToAscii(y0_ctx* c) { to_unicode(c, 1); }
+static void h_ToAsciiEx(y0_ctx* c) { to_unicode(c, 1); }
+static void h_GetKeyboardLayoutList(y0_ctx* c) { if ((int32_t)c->rcx >= 1 && c->rdx) *(uint64_t*)c->rdx = 0x04090409; RET(c, 1); }
+static void h_GetKeyboardLayoutNameW(y0_ctx* c) { const char* s = "00000409"; for (int i = 0; i < 9; i++) ((uint16_t*)c->rcx)[i] = (uint8_t)s[i]; RET(c, 1); }
+static void h_GetKeyboardLayoutNameA(y0_ctx* c) { memcpy((void*)c->rcx, "00000409", 9); RET(c, 1); }
+static void h_ActivateKeyboardLayout(y0_ctx* c) { RET(c, 0x04090409); }
+static void h_LoadKeyboardLayoutW(y0_ctx* c) { RET(c, 0x04090409); }
+static void h_LoadKeyboardLayoutA(y0_ctx* c) { RET(c, 0x04090409); }
+static void h_GetKeyboardType(y0_ctx* c) { int t = (int)c->rcx; RET(c, t == 0 ? 4 : t == 2 ? 12 : 0); }
+static void h_GetLastInputInfo(y0_ctx* c) { if (c->rcx) ((uint32_t*)c->rcx)[1] = now_ms(); RET(c, 1); }
+
+static void h_GetParent(y0_ctx* c) { wnd* w = wget(c->rcx); RET(c, !w ? 0 : (w->style & 0x40000000) ? w->parent : w->owner); }
+static void h_GetAncestor(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    if (!w) { RET(c, 0); return; }
+    uint32_t f = (uint32_t)c->rdx;
+    if (f == 1) { RET(c, (w->style & 0x40000000) ? w->parent : 0x1fffe); return; }
+    while ((w->style & 0x40000000) && wget(w->parent)) w = wget(w->parent);
+    if (f == 3) while (wget(w->owner)) w = wget(w->owner);
+    RET(c, w->id);
+}
+static void h_GetWindow(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    if (!w) { SETERR(1400); RET(c, 0); return; }
+    uint32_t cmd = (uint32_t)c->rdx;
+    if (cmd == 4) { RET(c, w->owner); return; }
+    if (cmd == 5) { for (int i = 0; i < WMAX; i++) if (wins[i] && wins[i]->alive && wins[i]->parent == w->id && (wins[i]->style & 0x40000000)) { RET(c, wins[i]->id); return; } }
+    RET(c, 0);
+}
+static void enum_windows(y0_ctx* c, uint64_t proc, uint64_t lp, uint64_t parent, uint32_t tid) {
+    uint64_t ids[WMAX];
+    int n = 0;
+    for (int i = 0; i < WMAX; i++) {
+        wnd* w = wins[i];
+        if (!w || !w->alive) continue;
+        if (parent ? !is_descendant(w->id, parent) : (w->style & 0x40000000) != 0) continue;
+        if (tid && w->tid != tid) continue;
+        ids[n++] = w->id;
+    }
+    for (int i = 0; i < n; i++) {
+        uint64_t a[2] = { ids[i], lp };
+        if (!(uint32_t)y0_guest_call(c, proc, 2, a)) break;
+    }
+}
+static void h_EnumWindows(y0_ctx* c) { enum_windows(c, c->rcx, c->rdx, 0, 0); RET(c, 1); }
+static void h_EnumChildWindows(y0_ctx* c) { if (c->rcx) enum_windows(c, c->rdx, c->r8, c->rcx, 0); else enum_windows(c, c->rdx, c->r8, 0, 0); RET(c, 1); }
+static void h_EnumThreadWindows(y0_ctx* c) { enum_windows(c, c->rdx, c->r8, 0, (uint32_t)c->rcx); RET(c, 1); }
+static void find_window(y0_ctx* c, int ansi) {
+    uint16_t cn[256], tn[256];
+    uint64_t cls = c->rcx, title = c->rdx;
+    if (cls && !is_atom(cls)) { if (ansi) a2w_buf((const char*)cls, cn, 256); else { size_t l = w16len((const uint16_t*)cls); if (l > 255) l = 255; memcpy(cn, (void*)cls, l * 2); cn[l] = 0; } }
+    if (title) { if (ansi) a2w_buf((const char*)title, tn, 256); else { size_t l = w16len((const uint16_t*)title); if (l > 255) l = 255; memcpy(tn, (void*)title, l * 2); tn[l] = 0; } }
+    for (int i = 0; i < WMAX; i++) {
+        wnd* w = wins[i];
+        if (!w || !w->alive || (w->style & 0x40000000)) continue;
+        if (cls && (!w->cls || (is_atom(cls) ? class_atom(w->cls) != cls : w16icmp(w->cls->name, cn) != 0))) continue;
+        if (title && w16icmp(w->title, tn)) continue;
+        RET(c, w->id);
+        return;
+    }
+    SETERR(2);
+    RET(c, 0);
+}
+static void h_FindWindowW(y0_ctx* c) { find_window(c, 0); }
+static void h_FindWindowA(y0_ctx* c) { find_window(c, 1); }
+static void h_GetWindowThreadProcessId(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    if (!w) { SETERR(1400); RET(c, 0); return; }
+    if (c->rdx) *(uint32_t*)c->rdx = (uint32_t)getpid();
+    RET(c, w->tid);
+}
+static void h_GetWindowPlacement(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    uint8_t* p = (uint8_t*)c->rdx;
+    if (!w || !p) { SETERR(1400); RET(c, 0); return; }
+    memset(p + 4, 0, 40);
+    *(uint32_t*)(p + 8) = w->visible ? 1 : 0;
+    int32_t r[4];
+    window_rect(w, r);
+    memcpy(p + 28, r, 16);
+    RET(c, 1);
+}
+static void h_SetWindowPlacement(y0_ctx* c) {
+    const uint8_t* p = (const uint8_t*)c->rdx;
+    if (!p || !wget(c->rcx)) { RET(c, 0); return; }
+    const int32_t* r = (const int32_t*)(p + 28);
+    set_pos(c, c->rcx, r[0], r[1], r[2] - r[0], r[3] - r[1], 0x14);
+    RET(c, 1);
+}
+static void h_GetWindowInfo(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    uint8_t* p = (uint8_t*)c->rdx;
+    if (!w || !p) { SETERR(1400); RET(c, 0); return; }
+    int32_t r[4], cr[4], ox, oy, l, t, rr, b;
+    window_rect(w, r);
+    client_origin(w, &ox, &oy);
+    cr[0] = ox; cr[1] = oy; cr[2] = ox + w->w; cr[3] = oy + w->h;
+    winsets(w, &l, &t, &rr, &b);
+    memcpy(p + 4, r, 16);
+    memcpy(p + 20, cr, 16);
+    *(uint32_t*)(p + 36) = (uint32_t)w->style;
+    *(uint32_t*)(p + 40) = (uint32_t)w->exstyle;
+    *(uint32_t*)(p + 44) = active_hwnd == w->id;
+    *(uint32_t*)(p + 48) = (uint32_t)l;
+    *(uint32_t*)(p + 52) = (uint32_t)b;
+    *(uint16_t*)(p + 56) = w->cls ? class_atom(w->cls) : 0;
+    *(uint16_t*)(p + 58) = 0x0500;
+    RET(c, 1);
+}
+static void h_WindowFromPoint(y0_ctx* c) { wnd* w = front_window(); RET(c, w ? w->id : 0); }
+static void h_ChildWindowFromPoint(y0_ctx* c) { RET(c, wget(c->rcx) ? c->rcx : 0); }
+static void h_GetTopWindow(y0_ctx* c) { if (c->rcx) { c->rdx = 5; h_GetWindow(c); return; } wnd* w = front_window(); RET(c, w ? w->id : 0); }
+static void h_GetShellWindow(y0_ctx* c) { RET(c, 0x1fffd); }
+static uint64_t capture_hwnd;
+static void h_SetCapture(y0_ctx* c) { uint64_t o = capture_hwnd; capture_hwnd = c->rcx; RET(c, o); }
+static void h_ReleaseCapture(y0_ctx* c) { capture_hwnd = 0; RET(c, 1); }
+static void h_GetCapture(y0_ctx* c) { RET(c, capture_hwnd); }
+static void h_TrackMouseEvent(y0_ctx* c) { RET(c, 1); }
+static void h_SetActiveWindow(y0_ctx* c) { uint64_t o = active_hwnd; wnd* w = wget(c->rcx); if (w && w->visible && !user_away()) show_window(c, w, 5); RET(c, o); }
+static void h_SetParent(y0_ctx* c) { wnd* w = wget(c->rcx); if (!w) { RET(c, 0); return; } uint64_t o = w->parent; w->parent = c->rdx; RET(c, o); }
+static void h_GetLastActivePopup(y0_ctx* c) { RET(c, c->rcx); }
+static void h_AllowSetForegroundWindow(y0_ctx* c) { RET(c, 1); }
+static void h_LockSetForegroundWindow(y0_ctx* c) { RET(c, 1); }
+static void h_AttachThreadInput(y0_ctx* c) { RET(c, 1); }
+static void h_FlashWindow(y0_ctx* c) { RET(c, 0); }
+static void h_FlashWindowEx(y0_ctx* c) { RET(c, 0); }
+static void h_SetLayeredWindowAttributes(y0_ctx* c) { RET(c, 1); }
+static void h_UpdateLayeredWindow(y0_ctx* c) { RET(c, 1); }
+static void h_SetWindowRgn(y0_ctx* c) { RET(c, 1); }
+static void h_ValidateRect(y0_ctx* c) { RET(c, 1); }
+static void h_RedrawWindow(y0_ctx* c) { RET(c, 1); }
+static void h_GetUpdateRect(y0_ctx* c) { if (c->rdx) put_rect(c->rdx, 0, 0, 0, 0); RET(c, 0); }
+static void h_FillRect(y0_ctx* c) { RET(c, 1); }
+static void h_FrameRect(y0_ctx* c) { RET(c, 1); }
+static void h_GetSysColor(y0_ctx* c) { static const uint32_t col[31] = { 0xc8c8c8, 0, 0xd1b499, 0xdbcdbf, 0xf0f0f0, 0xffffff, 0x646464, 0, 0, 0, 0xb4b4b4, 0xfcf7f4, 0xababab, 0xd77800, 0xffffff, 0xf0f0f0, 0xa0a0a0, 0x6d6d6d, 0, 0, 0xffffff, 0x696969, 0xe3e3e3, 0, 0xe1ffff, 0, 0xcc6600, 0xead1b9, 0xf2e4d7, 0xd77800, 0xf0f0f0 }; uint32_t i = (uint32_t)c->rcx; RET(c, i < 31 ? col[i] : 0); }
+static void h_GetSysColorBrush(y0_ctx* c) { RET(c, 0x50100 + ((uint32_t)c->rcx & 0x1f)); }
+static void h_GetWindowDC(y0_ctx* c) { RET(c, 0x40001); }
+static void h_GetDCEx(y0_ctx* c) { RET(c, 0x40001); }
+static void h_SetProcessDPIAware(y0_ctx* c) { RET(c, 1); }
+static void h_IsProcessDPIAware(y0_ctx* c) { RET(c, 1); }
+static void h_SetProcessDpiAwarenessContext(y0_ctx* c) { RET(c, 1); }
+static void h_SetThreadDpiAwarenessContext(y0_ctx* c) { RET(c, (uint64_t)-1); }
+static void h_GetThreadDpiAwarenessContext(y0_ctx* c) { RET(c, (uint64_t)-4); }
+static void h_GetWindowDpiAwarenessContext(y0_ctx* c) { RET(c, (uint64_t)-4); }
+static void h_GetAwarenessFromDpiAwarenessContext(y0_ctx* c) { RET(c, 2); }
+static void h_AreDpiAwarenessContextsEqual(y0_ctx* c) { RET(c, c->rcx == c->rdx); }
+static void h_IsValidDpiAwarenessContext(y0_ctx* c) { RET(c, 1); }
+static void h_GetDpiForWindow(y0_ctx* c) { RET(c, 96); }
+static void h_GetDpiForSystem(y0_ctx* c) { RET(c, 96); }
+static void h_EnableNonClientDpiScaling(y0_ctx* c) { RET(c, 1); }
+static void h_SetWindowsHookExW(y0_ctx* c) { static uint64_t n = 0x60000; RET(c, ++n); }
+static void h_SetWindowsHookExA(y0_ctx* c) { h_SetWindowsHookExW(c); }
+static void h_UnhookWindowsHookEx(y0_ctx* c) { RET(c, 1); }
+static void h_CallNextHookEx(y0_ctx* c) { RET(c, 0); }
+static void h_RegisterDeviceNotificationW(y0_ctx* c) { RET(c, 0x61001); }
+static void h_RegisterDeviceNotificationA(y0_ctx* c) { RET(c, 0x61001); }
+static void h_UnregisterDeviceNotification(y0_ctx* c) { RET(c, 1); }
+static void h_RegisterPowerSettingNotification(y0_ctx* c) { RET(c, 0x61002); }
+static void h_UnregisterPowerSettingNotification(y0_ctx* c) { RET(c, 1); }
+static void h_ChangeDisplaySettingsW(y0_ctx* c) { RET(c, 0); }
+static void h_ChangeDisplaySettingsA(y0_ctx* c) { RET(c, 0); }
+static void h_ChangeDisplaySettingsExW(y0_ctx* c) { RET(c, 0); }
+static void h_ChangeDisplaySettingsExA(y0_ctx* c) { RET(c, 0); }
+static void h_MonitorFromWindow(y0_ctx* c) { RET(c, 0x20000); }
+static void h_MonitorFromPoint(y0_ctx* c) { RET(c, 0x20000); }
+static void h_MonitorFromRect(y0_ctx* c) { RET(c, 0x20000); }
+static void h_LoadCursorA(y0_ctx* c) { RET(c, 0x30001); }
+static void h_LoadIconA(y0_ctx* c) { RET(c, 0x30002); }
+static void h_LoadImageW(y0_ctx* c) { RET(c, (uint32_t)c->r8 == 2 ? 0x30001 : 0x30002); }
+static void h_LoadImageA(y0_ctx* c) { h_LoadImageW(c); }
+static uint64_t cur_cursor = 0x30001;
+static void h_SetCursor(y0_ctx* c) { uint64_t o = cur_cursor; cur_cursor = c->rcx; RET(c, o); }
+static void h_GetCursor(y0_ctx* c) { RET(c, cur_cursor); }
+static void h_DestroyCursor(y0_ctx* c) { RET(c, 1); }
+static void h_DestroyIcon(y0_ctx* c) { RET(c, 1); }
+static void h_CreateIconIndirect(y0_ctx* c) { RET(c, 0x30003); }
+static void h_CopyIcon(y0_ctx* c) { RET(c, c->rcx); }
+static void h_GetIconInfo(y0_ctx* c) { if (c->rdx) memset((void*)c->rdx, 0, 32); RET(c, 1); }
+static void h_DrawIconEx(y0_ctx* c) { RET(c, 1); }
+static void h_MessageBeep(y0_ctx* c) { RET(c, 1); }
+static void load_string(y0_ctx* c, int ansi) {
+    uint32_t id = (uint32_t)c->rdx;
+    uint32_t sz;
+    const uint16_t* p = (const uint16_t*)k32_resource(c->rcx, id / 16 + 1, 6, &sz);
+    int32_t cap = (int32_t)c->r9;
+    if (!p) { if (c->r8 && cap > 0) { if (ansi) *(char*)c->r8 = 0; else *(uint16_t*)c->r8 = 0; } RET(c, 0); return; }
+    for (uint32_t i = 0; i < id % 16; i++) p += 1 + p[0];
+    uint32_t n = p[0];
+    if (!ansi && cap == 0) { if (c->r8) *(uint64_t*)c->r8 = (uint64_t)(p + 1); RET(c, n); return; }
+    if (!c->r8 || cap <= 0) { RET(c, 0); return; }
+    uint16_t* t = malloc(((size_t)n + 1) * 2);
+    memcpy(t, p + 1, (size_t)n * 2);
+    t[n] = 0;
+    RET(c, put_str(t, (void*)c->r8, cap, ansi));
+    free(t);
+}
+static void h_LoadStringW(y0_ctx* c) { load_string(c, 0); }
+static void h_LoadStringA(y0_ctx* c) { load_string(c, 1); }
+static void h_LoadAcceleratorsW(y0_ctx* c) { RET(c, 0x62001); }
+static void h_LoadAcceleratorsA(y0_ctx* c) { RET(c, 0x62001); }
+static void h_TranslateAcceleratorW(y0_ctx* c) { RET(c, 0); }
+static void h_TranslateAcceleratorA(y0_ctx* c) { RET(c, 0); }
+static void h_DestroyAcceleratorTable(y0_ctx* c) { RET(c, 1); }
+static void h_CreateMenu(y0_ctx* c) { RET(c, 0x63001); }
+static void h_CreatePopupMenu(y0_ctx* c) { RET(c, 0x63002); }
+static void h_DestroyMenu(y0_ctx* c) { RET(c, 1); }
+static void h_AppendMenuW(y0_ctx* c) { RET(c, 1); }
+static void h_AppendMenuA(y0_ctx* c) { RET(c, 1); }
+static void h_SetMenu(y0_ctx* c) { RET(c, 1); }
+static void h_DrawMenuBar(y0_ctx* c) { RET(c, 1); }
+static void h_GetMenuItemCount(y0_ctx* c) { RET(c, 0); }
+static void h_DeleteMenu(y0_ctx* c) { RET(c, 1); }
+static void h_RemoveMenu(y0_ctx* c) { RET(c, 1); }
+static void h_MessageBoxW(y0_ctx* c) {
+    char t[512] = "", m[2048] = "";
+    if (c->r8) put_str((const uint16_t*)c->r8, t, sizeof t, 1);
+    if (c->rdx) put_str((const uint16_t*)c->rdx, m, sizeof m, 1);
+    fprintf(stderr, "[MessageBox] %s: %s\n", t, m);
+    RET(c, 1);
+}
+static void h_MessageBoxExW(y0_ctx* c) { h_MessageBoxW(c); }
+static void h_MessageBoxExA(y0_ctx* c) {
+    fprintf(stderr, "[MessageBox] %s: %s\n", c->r8 ? (const char*)c->r8 : "", c->rdx ? (const char*)c->rdx : "");
+    RET(c, 1);
+}
+static void h_GetMonitorInfoA(y0_ctx* c) {
+    uint8_t* mi = (uint8_t*)c->rdx;
+    if (!mi) { RET(c, 0); return; }
+    NSRect s = main_screen();
+    put_rect((uint64_t)(mi + 4), 0, 0, (int32_t)s.size.width, (int32_t)s.size.height);
+    put_rect((uint64_t)(mi + 20), 0, 0, (int32_t)s.size.width, (int32_t)s.size.height - 40);
+    *(uint32_t*)(mi + 36) = 1;
+    if (*(uint32_t*)mi >= 72) memcpy(mi + 40, "\\\\.\\DISPLAY1", 13);
+    RET(c, 1);
+}
+static void fill_devmode(uint8_t* dm, int ansi, int32_t w, int32_t h) {
+    int o = ansi ? 32 : 64, f = ansi ? 32 : 64;
+    const char* nm = "\\\\.\\DISPLAY1";
+    if (ansi) memcpy(dm, nm, 13); else for (int i = 0; i < 13; i++) ((uint16_t*)dm)[i] = (uint8_t)nm[i];
+    *(uint16_t*)(dm + o) = 0x401;
+    *(uint16_t*)(dm + o + 4) = ansi ? 156 : 220;
+    *(uint32_t*)(dm + o + 8) = 0x5c00a0;
+    int32_t pos[2] = { 0, 0 };
+    memcpy(dm + o + 12, pos, 8);
+    int b = o + 12 + 16 + 10 + f + 2;
+    uint32_t bpp = 32, hz = 60, flags = 0;
+    memcpy(dm + b, &bpp, 4);
+    memcpy(dm + b + 4, &w, 4);
+    memcpy(dm + b + 8, &h, 4);
+    memcpy(dm + b + 12, &flags, 4);
+    memcpy(dm + b + 16, &hz, 4);
+}
+static void enum_settings(y0_ctx* c, int ansi) {
+    uint8_t* dm = (uint8_t*)c->r8;
+    uint32_t mode = (uint32_t)c->rdx;
+    int32_t modes[16][2];
+    int n = y0_display_modes(modes, 16);
+    int32_t w, h;
+    if (mode == 0xffffffffu || mode == 0xfffffffeu) { w = modes[n - 1][0]; h = modes[n - 1][1]; }
+    else if (mode < (uint32_t)n) { w = modes[mode][0]; h = modes[mode][1]; }
+    else { RET(c, 0); return; }
+    if (!dm) { RET(c, 0); return; }
+    fill_devmode(dm, ansi, w, h);
+    RET(c, 1);
+}
+static void h_EnumDisplaySettingsW(y0_ctx* c) { enum_settings(c, 0); }
+static void h_EnumDisplaySettingsA(y0_ctx* c) { enum_settings(c, 1); }
+static void h_EnumDisplaySettingsExW(y0_ctx* c) { enum_settings(c, 0); }
+static void h_EnumDisplaySettingsExA(y0_ctx* c) { enum_settings(c, 1); }
+static void display_device(y0_ctx* c, int ansi) {
+    if ((uint32_t)c->rdx > 0) { RET(c, 0); return; }
+    uint8_t* dd = (uint8_t*)c->r8;
+    if (!dd) { RET(c, 0); return; }
+    int mon = c->rcx != 0;
+    const char* n = mon ? "\\\\.\\DISPLAY1\\Monitor0" : "\\\\.\\DISPLAY1";
+    const char* d = mon ? "Generic PnP Monitor" : "Apple GPU";
+    uint32_t fl = mon ? 3 : 5;
+    if (ansi) {
+        memset(dd + 4, 0, 160);
+        snprintf((char*)dd + 4, 32, "%s", n);
+        snprintf((char*)dd + 36, 128, "%s", d);
+        memcpy(dd + 164, &fl, 4);
+    } else {
+        memset(dd + 4, 0, 320);
+        for (int i = 0; n[i]; i++) ((uint16_t*)(dd + 4))[i] = (uint16_t)n[i];
+        for (int i = 0; d[i]; i++) ((uint16_t*)(dd + 68))[i] = (uint16_t)d[i];
+        memcpy(dd + 324, &fl, 4);
+    }
+    RET(c, 1);
+}
+static void h_EnumDisplayDevicesW(y0_ctx* c) { display_device(c, 0); }
+static void h_EnumDisplayDevicesA(y0_ctx* c) { display_device(c, 1); }
+
+void y0_post_message(uint64_t hwnd, uint32_t msg, uint64_t wp, uint64_t lp) { post(hwnd, msg, wp, lp); }
 
 void y0_window_fullscreen(uint64_t hwnd, int on) {
     wnd* w = wget(hwnd);
@@ -914,16 +2171,50 @@ void* y0_metal_layer(uint64_t hwnd) {
 
 #define U(n) { "user32", #n, h_##n },
 const y0_export y0_user32_exports[] = {
-    U(RegisterClassW) U(CreateWindowExW) U(ShowWindow) U(ShowWindowAsync) U(UpdateWindow) U(DestroyWindow) U(IsWindow)
-    U(IsWindowVisible) U(PeekMessageW) U(TranslateMessage) U(DispatchMessageW) U(PostMessageW) U(SendMessageW) U(PostQuitMessage)
-    U(DefWindowProcW) U(GetWindowLongPtrW) U(SetWindowLongPtrW) U(GetWindowLongW) U(SetWindowLongW) U(GetClientRect) U(GetWindowRect)
-    U(SetWindowPos) U(MoveWindow) U(AdjustWindowRectEx) U(OffsetRect) U(InflateRect) U(PtInRect) U(ScreenToClient) U(ClientToScreen)
-    U(GetSystemMetrics) U(EnumDisplaySettingsW) U(EnumDisplayDevicesW) U(EnumDisplayMonitors) U(GetMonitorInfoW) U(GetAsyncKeyState)
-    U(GetKeyboardLayout) U(GetCursorPos) U(GetCursorInfo) U(ShowCursor) U(ClipCursor) U(GetClipCursor) U(SetCursorPos) U(LoadCursorW) U(LoadIconW)
-    U(RegisterRawInputDevices) U(GetRawInputData) U(GetActiveWindow) U(GetForegroundWindow) U(GetFocus) U(SetFocus)
-    U(SetForegroundWindow) U(GetDesktopWindow) U(GetParent) U(EnumWindows) U(GetMenu) U(GetSystemMenu) U(EnableMenuItem)
-    U(LockWindowUpdate) U(InvalidateRect) U(ShowScrollBar) U(GetDC) U(ReleaseDC) U(BeginPaint) U(EndPaint) U(DrawTextA)
-    U(SetWindowTextW) U(SetWindowTextA) U(GetWindowTextA) U(GetDlgItem) U(GetDlgCtrlID) U(EndDialog) U(DialogBoxParamW) U(MessageBoxA)
+    U(RegisterClassW) U(RegisterClassA) U(RegisterClassExW) U(RegisterClassExA) U(UnregisterClassW) U(UnregisterClassA) U(GetClassInfoW)
+    U(GetClassInfoA) U(GetClassInfoExW) U(GetClassInfoExA) U(GetClassNameW) U(GetClassNameA) U(GetClassLongPtrW) U(GetClassLongPtrA)
+    U(GetClassLongW) U(GetClassLongA) U(SetClassLongPtrW) U(SetClassLongPtrA) U(SetClassLongW) U(SetClassLongA) U(DestroyWindow)
+    U(CreateWindowExW) U(CreateWindowExA) U(ShowWindow) U(ShowWindowAsync) U(UpdateWindow) U(IsWindow) U(IsWindowVisible) U(IsWindowUnicode)
+    U(IsWindowEnabled) U(EnableWindow) U(IsIconic) U(IsZoomed) U(IsChild) U(PeekMessageW) U(PeekMessageA) U(GetMessageW) U(GetMessageA)
+    U(WaitMessage) U(GetQueueStatus) U(GetInputState) U(MsgWaitForMultipleObjects) U(MsgWaitForMultipleObjectsEx) U(TranslateMessage)
+    U(DispatchMessageW) U(DispatchMessageA) U(PostMessageW) U(PostMessageA) U(PostThreadMessageW) U(PostThreadMessageA) U(SendMessageW)
+    U(SendMessageA) U(SendMessageTimeoutW) U(SendMessageTimeoutA) U(SendNotifyMessageW) U(SendNotifyMessageA) U(PostQuitMessage)
+    U(GetMessageTime) U(GetMessagePos) U(GetMessageExtraInfo) U(InSendMessage) U(ReplyMessage) U(CallWindowProcW) U(CallWindowProcA)
+    U(SetTimer) U(KillTimer) U(DefWindowProcW) U(DefWindowProcA) U(DefDlgProcW) U(DefDlgProcA) U(GetWindowLongPtrW) U(GetWindowLongPtrA)
+    U(SetWindowLongPtrW) U(SetWindowLongPtrA) U(GetWindowLongW) U(GetWindowLongA) U(SetWindowLongW) U(SetWindowLongA) U(GetWindowWord)
+    U(SetWindowWord) U(SetWindowTextW) U(SetWindowTextA) U(GetWindowTextW) U(GetWindowTextA) U(GetWindowTextLengthW) U(GetWindowTextLengthA)
+    U(InternalGetWindowText) U(SetPropW) U(SetPropA) U(GetPropW) U(GetPropA) U(RemovePropW) U(RemovePropA) U(RegisterWindowMessageW)
+    U(RegisterWindowMessageA) U(EnumDisplayMonitors) U(GetMonitorInfoW) U(GetAsyncKeyState) U(GetKeyboardLayout) U(GetCursorPos)
+    U(SetCursorPos) U(GetCursorInfo) U(ShowCursor) U(ClipCursor) U(GetClipCursor) U(LoadCursorW) U(LoadIconW) U(RegisterRawInputDevices)
+    U(GetRawInputData) U(GetActiveWindow) U(GetForegroundWindow) U(GetFocus) U(SetFocus) U(SetForegroundWindow) U(GetDesktopWindow)
+    U(GetMenu) U(GetSystemMenu) U(EnableMenuItem) U(LockWindowUpdate) U(InvalidateRect) U(ShowScrollBar) U(GetDC) U(ReleaseDC) U(BeginPaint)
+    U(EndPaint) U(DrawTextA) U(GetDlgItem) U(GetDlgCtrlID) U(EndDialog) U(DialogBoxParamW) U(MessageBoxA) U(GetClientRect) U(GetWindowRect)
+    U(SetWindowPos) U(MoveWindow) U(BringWindowToTop) U(AdjustWindowRect) U(AdjustWindowRectEx) U(AdjustWindowRectExForDpi)
+    U(ClientToScreen) U(ScreenToClient) U(MapWindowPoints) U(SetRect) U(SetRectEmpty) U(CopyRect) U(IsRectEmpty) U(EqualRect)
+    U(IntersectRect) U(UnionRect) U(SubtractRect) U(OffsetRect) U(InflateRect) U(PtInRect) U(GetSystemMetrics) U(GetSystemMetricsForDpi)
+    U(GetDoubleClickTime) U(SetDoubleClickTime) U(GetCaretBlinkTime) U(SystemParametersInfoW) U(SystemParametersInfoA)
+    U(SystemParametersInfoForDpi) U(MapVirtualKeyW) U(MapVirtualKeyA) U(MapVirtualKeyExW) U(MapVirtualKeyExA) U(VkKeyScanW) U(VkKeyScanA)
+    U(VkKeyScanExW) U(VkKeyScanExA) U(GetKeyNameTextW) U(GetKeyNameTextA) U(GetKeyState) U(GetKeyboardState) U(SetKeyboardState)
+    U(ToUnicode) U(ToUnicodeEx) U(ToAscii) U(ToAsciiEx) U(GetKeyboardLayoutList) U(GetKeyboardLayoutNameW) U(GetKeyboardLayoutNameA)
+    U(ActivateKeyboardLayout) U(LoadKeyboardLayoutW) U(LoadKeyboardLayoutA) U(GetKeyboardType) U(GetLastInputInfo) U(GetParent)
+    U(GetAncestor) U(GetWindow) U(EnumWindows) U(EnumChildWindows) U(EnumThreadWindows) U(FindWindowW) U(FindWindowA)
+    U(GetWindowThreadProcessId) U(GetWindowPlacement) U(SetWindowPlacement) U(GetWindowInfo) U(WindowFromPoint) U(ChildWindowFromPoint)
+    U(GetTopWindow) U(GetShellWindow) U(SetCapture) U(ReleaseCapture) U(GetCapture) U(TrackMouseEvent) U(SetActiveWindow) U(SetParent)
+    U(GetLastActivePopup) U(AllowSetForegroundWindow) U(LockSetForegroundWindow) U(AttachThreadInput) U(FlashWindow) U(FlashWindowEx)
+    U(SetLayeredWindowAttributes) U(UpdateLayeredWindow) U(SetWindowRgn) U(ValidateRect) U(RedrawWindow) U(GetUpdateRect) U(FillRect)
+    U(FrameRect) U(GetSysColor) U(GetSysColorBrush) U(GetWindowDC) U(GetDCEx) U(SetProcessDPIAware) U(IsProcessDPIAware)
+    U(SetProcessDpiAwarenessContext) U(SetThreadDpiAwarenessContext) U(GetThreadDpiAwarenessContext) U(GetWindowDpiAwarenessContext)
+    U(GetAwarenessFromDpiAwarenessContext) U(AreDpiAwarenessContextsEqual) U(IsValidDpiAwarenessContext) U(GetDpiForWindow)
+    U(GetDpiForSystem) U(EnableNonClientDpiScaling) U(SetWindowsHookExW) U(SetWindowsHookExA) U(UnhookWindowsHookEx) U(CallNextHookEx)
+    U(RegisterDeviceNotificationW) U(RegisterDeviceNotificationA) U(UnregisterDeviceNotification) U(RegisterPowerSettingNotification)
+    U(UnregisterPowerSettingNotification) U(ChangeDisplaySettingsW) U(ChangeDisplaySettingsA) U(ChangeDisplaySettingsExW)
+    U(ChangeDisplaySettingsExA) U(MonitorFromWindow) U(MonitorFromPoint) U(MonitorFromRect) U(LoadCursorA) U(LoadIconA) U(LoadImageW)
+    U(LoadImageA) U(SetCursor) U(GetCursor) U(DestroyCursor) U(DestroyIcon) U(CreateIconIndirect) U(CopyIcon) U(GetIconInfo) U(DrawIconEx)
+    U(MessageBeep) U(LoadStringW) U(LoadStringA) U(LoadAcceleratorsW) U(LoadAcceleratorsA) U(TranslateAcceleratorW) U(TranslateAcceleratorA)
+    U(DestroyAcceleratorTable) U(CreateMenu) U(CreatePopupMenu) U(DestroyMenu) U(AppendMenuW) U(AppendMenuA) U(SetMenu) U(DrawMenuBar)
+    U(GetMenuItemCount) U(DeleteMenu) U(RemoveMenu) U(MessageBoxW) U(MessageBoxExW) U(MessageBoxExA) U(GetMonitorInfoA)
+    U(EnumDisplaySettingsW) U(EnumDisplaySettingsA) U(EnumDisplaySettingsExW) U(EnumDisplaySettingsExA) U(EnumDisplayDevicesW)
+    U(EnumDisplayDevicesA)
     { "gdi32", "SelectObject", h_SelectObject }, { "gdi32", "GetStockObject", h_GetStockObject },
 };
 const size_t y0_user32_nexports = sizeof y0_user32_exports / sizeof y0_user32_exports[0];
