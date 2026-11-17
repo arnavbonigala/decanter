@@ -87,7 +87,7 @@ documents 0 docs 1
 known local 0 local 1
 known saved games 0 ok 1
 folder path A 1
-create dir ex 183
+create dir ex 0
 create dir ex again 183
 path exists 1
 is directory 1

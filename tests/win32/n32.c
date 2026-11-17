@@ -263,6 +263,11 @@ static void test_shell(void) {
     L("create dir ex again %d", SHCreateDirectoryExW(NULL, path, NULL));
     L("path exists %d", PathFileExistsW(path));
     L("is directory %d", PathIsDirectoryW(path) != 0);
+    RemoveDirectoryW(path);
+    PathRemoveFileSpecW(path);
+    RemoveDirectoryW(path);
+    PathRemoveFileSpecW(path);
+    RemoveDirectoryW(path);
     WCHAR comb[MAX_PATH];
     PathCombineW(comb, L"C:\\games\\x", L"..\\save.dat");
     WideCharToMultiByte(CP_ACP, 0, comb, -1, pa, MAX_PATH, NULL, NULL);

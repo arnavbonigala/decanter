@@ -81,18 +81,18 @@ keystate shift 0
 keyboard state 1
 doubleclick 500
 swap buttons 0
-mouse present 1 buttons 1
+mouse present 0 buttons 0
 screen sane 1
-caption 23 frame 4 4
+caption 23 frame 8 0
 virtual screen sane 1
 monitors 1
 workarea 1 sane 1
 mouse speed 1 10
 cursor pos 1
-show cursor -1 0
+show cursor -2 -1
 monitor info 1 primary 1 origin 0 0
 display settings 1 bpp 32 sane 1
-display device 1 primary 1
+display device 1 primary 0
 == registry
 create 0 disp 1
 create again 0 disp 2

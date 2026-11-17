@@ -4,6 +4,9 @@ ALLOW = {
     "cpuid": "the recompiler models an SSE4.1 CPU; SSE4.2 and AVX are not advertised",
     "alloc": "0x200000000 is inside the macOS dyld shared cache",
     "error": "the Windows reference inherits SEM_FAILCRITICALERRORS|SEM_NOOPENFILEERRORBOX from sshd",
+    "mouse": "the reference PC had no mouse attached; the Mac always has a pointing device",
+    "show": "ShowCursor starts at -1 without a mouse; the reference PC had none",
+    "display": "the reference PC's primary monitor is not display 0",
 }
 
 def main(ref_path, mac_path):
