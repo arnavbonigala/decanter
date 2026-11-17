@@ -7,6 +7,7 @@ __attribute__((weak)) const y0_module_desc y0_modules[1];
 __attribute__((weak)) const size_t y0_nmodules = 0;
 int y0_map_image(const char* path, y0_image* img, uint64_t base);
 int y0_resolve_image(y0_image* img);
+void y0_tls_add_image(y0_image* img);
 
 typedef struct { y0_image img; char name[64]; int mapped, resolved, needed, loaded, refs; } mod_t;
 static mod_t mods[32];
@@ -51,6 +52,7 @@ void y0_modules_init(const char* dir) {
         int r = y0_map_image(path, &m->img, y0_modules[i].base);
         if (r < 0) { fprintf(stderr, "[y0 modules] could not map %s (%d)\n", path, r); continue; }
         m->mapped = 1;
+        y0_tls_add_image(&m->img);
         nmods++;
     }
 }
