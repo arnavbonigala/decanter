@@ -30,6 +30,8 @@ extern const size_t y0_bcrypt_nexports;
 extern const y0_export y0_ole_exports[];
 extern const size_t y0_ole_nexports;
 extern const y0_export y0_winmm_exports[];
+extern const y0_export y0_hid_exports[];
+extern const size_t y0_hid_nexports;
 extern const size_t y0_winmm_nexports;
 extern const y0_export y0_xinput_exports[];
 extern const size_t y0_xinput_nexports;
@@ -55,8 +57,8 @@ const y0_export* y0_exports(size_t* n) {
     static y0_export* all;
     static size_t count;
     if (!all) {
-        const y0_export* parts[] = { y0_k32_exports, y0_k32obj_exports, y0_k32mem_exports, y0_k32file_exports, y0_k32nls_exports, y0_k32time_exports, y0_advapi_exports, y0_ws2_exports, y0_bcrypt_exports, y0_ole_exports, y0_winmm_exports, y0_xinput_exports, y0_xaudio_exports, y0_crt_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_unwind_exports };
-        size_t sizes[] = { y0_k32_nexports, y0_k32obj_nexports, y0_k32mem_nexports, y0_k32file_nexports, y0_k32nls_nexports, y0_k32time_nexports, y0_advapi_nexports, y0_ws2_nexports, y0_bcrypt_nexports, y0_ole_nexports, y0_winmm_nexports, y0_xinput_nexports, y0_xaudio_nexports, y0_crt_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_unwind_nexports };
+        const y0_export* parts[] = { y0_k32_exports, y0_k32obj_exports, y0_k32mem_exports, y0_k32file_exports, y0_k32nls_exports, y0_k32time_exports, y0_advapi_exports, y0_ws2_exports, y0_bcrypt_exports, y0_ole_exports, y0_winmm_exports, y0_hid_exports, y0_xinput_exports, y0_xaudio_exports, y0_crt_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_unwind_exports };
+        size_t sizes[] = { y0_k32_nexports, y0_k32obj_nexports, y0_k32mem_nexports, y0_k32file_nexports, y0_k32nls_nexports, y0_k32time_nexports, y0_advapi_nexports, y0_ws2_nexports, y0_bcrypt_nexports, y0_ole_nexports, y0_winmm_nexports, y0_hid_nexports, y0_xinput_nexports, y0_xaudio_nexports, y0_crt_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_unwind_nexports };
         for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) count += sizes[i];
         all = malloc(count * sizeof *all);
         size_t o = 0;
@@ -246,6 +248,7 @@ int main(int argc, char** argv) {
         int y0_selftest_draw(y0_ctx*, const char*);
         int y0_selftest_unwind(void);
         if (!strcmp(getenv("Y0_SELFTEST"), "unwind")) return y0_selftest_unwind();
+        if (!strcmp(getenv("Y0_SELFTEST"), "hid")) { int y0_selftest_hid(void); return y0_selftest_hid(); }
         int y0_selftest_unwind_misses(void);
         if (!strcmp(getenv("Y0_SELFTEST"), "unwind-misses")) return y0_selftest_unwind_misses();
         if (getenv("Y0_SHADER_DIR")) return y0_selftest_draw(c, getenv("Y0_SHADER_DIR"));

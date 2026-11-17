@@ -1,0 +1,24 @@
+== guids
+hid guid 4d1e55b2-f16f-11cf-88cb
+== enumerate
+class devs valid 1
+bad cbsize 0 err 1784
+interface data size 32
+enumeration ends with no more items 1
+size query 1 small buffer 1 bad detail cbsize 1
+paths 1 devinfo 1
+hardware ids 1 instance ids 1 parents 1 parent ids 1
+open with no access 1 attributes 1
+preparsed 1 caps 1 link nodes 1 freed 1
+device infos match interfaces 1 end 259
+destroy 1
+== errors
+class devs no guid 1 err 87
+unknown class valid 1
+unknown class empty 0 err 259
+attributes bad handle 0 err 6
+caps bad preparsed c0110001
+open missing device 1 err 2
+interface list size 0
+interface list size counts devices 1
+== done

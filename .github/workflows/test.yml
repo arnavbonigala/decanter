@@ -22,7 +22,7 @@ jobs:
       - name: Build Win32 test programs
         run: tests/win32/build_mingw.sh
       - name: Run Win32 conformance tests
-        run: tests/win32/run_mac.sh --build u32 n32 m32 c32 c32m x32 e32 s32
+        run: tests/win32/run_mac.sh --build u32 n32 m32 c32 c32m x32 e32 s32 h32
       - name: Upload Mac logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
