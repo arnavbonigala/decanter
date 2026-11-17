@@ -96,8 +96,10 @@ tests/win32/run_mac.sh --build c32 m32  # just the C runtime and DLL tests
 | n32 | Winsock, CNG, COM and shell folders |
 | m32 | game DLLs: imports, data exports, DllMain, LoadLibrary, ordinals |
 | c32 | the Universal C Runtime |
+| x32 | C++ exceptions, the standard library and threads through the libgcc SEH personality |
+| e32 | MSVC C++ exceptions (`__CxxFrameHandler3`): catch matching, destructors, rethrow, nested throws |
 
-The tests also build without the PC using mingw-w64 (`brew install mingw-w64`).
+`tests/win32/build_mingw.sh` builds every test except k32 on the Mac with mingw-w64 and clang (`brew install mingw-w64`); k32 uses `__try` and needs MSVC.
 
 ## Other games
 

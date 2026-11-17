@@ -19,7 +19,7 @@ The host runs recompiled x86-64 Windows game code as a native ARM64 macOS proces
 | Graphics | D3D11 and DXGI on Metal: device, swap chain on a CAMetalLayer, buffers with D3D discard semantics, textures, views, samplers, blend, depth, raster state, pipelines, indexed and instanced draws, copies, resolves, mip generation |
 | Shaders | DXBC to SPIR-V with vkd3d-shader, SPIR-V to Metal Shading Language with SPIRV-Cross, compiled at creation time with D3D register slots mapped to Metal argument indices |
 | Audio | XAudio2 2.7, 2.8 and 2.9 on CoreAudio: source voices with resampling, volume, looping, and voice callbacks on a dedicated engine thread; winmm timers and waveOut on AudioQueue |
-| Exceptions | Win64 unwinder over the game's own .pdata and unwind info, two-phase SEH dispatch, RtlUnwindEx, and non-local resume into recompiled frames |
+| Exceptions | Win64 unwinder over the game's own .pdata and unwind info, two-phase SEH dispatch, vectored handlers, RtlUnwindEx, exceptions raised from inside unwind handlers, MSVC C++ exceptions (`__CxxFrameHandler3`), and non-local resume into recompiled frames |
 | Storefront | Steam API entry points with inert interfaces so offline play does not depend on a client |
 
 ## Build
