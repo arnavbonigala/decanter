@@ -18,6 +18,7 @@ The host runs recompiled x86-64 Windows game code as a native ARM64 macOS proces
 | Controllers | XInput for every xinput DLL on GameController.framework, so Xbox, PlayStation and other MFi pads work |
 | Graphics | D3D11 and DXGI on Metal: device, swap chain on a CAMetalLayer, buffers with D3D discard semantics, textures, views, samplers, blend, depth, raster state, pipelines, indexed and instanced draws, copies, resolves, mip generation |
 | Direct3D 12 | D3D12 on Metal: device, command queues on MTLCommandQueue, fences on MTLSharedEvent with Win32 event signaling, committed and placed resources with GPU virtual addresses, descriptor heaps, root signatures (serialized, parsed and embedded RTS0) resolved to Metal slots per draw, root constants and root descriptors, graphics, compute and stream pipeline states, command lists recorded and replayed into Metal encoders, bundles, render passes, clears with rects, UAV clears, all copy forms, resolves, queries, ExecuteIndirect with count buffers, and a flip-model swap chain with frame latency waitable objects |
+| Vulkan | vulkan-1.dll on MoltenVK: all 777 entry points in the registry get Win64 thunks generated from vk.xml by `tools/gen_vk.py`, including float arguments passed in XMM registers, and every pointer from vkGetInstanceProcAddr and vkGetDeviceProcAddr is callable from guest code. VK_KHR_win32_surface creates a Metal surface on the window's CAMetalLayer, the extension lists match what the Windows loader reports, and debug utils and debug report callbacks run in guest code |
 | Shaders | DXIL (shader model 6) and DXBC to SPIR-V with vkd3d-shader, SPIR-V to Metal Shading Language with SPIRV-Cross, compiled at creation time with D3D register slots mapped to Metal argument indices |
 | HTTP | WinHTTP on Network.framework with its own HTTP/1.1 client: http and https, redirects, chunked bodies, streamed uploads, timeouts, Windows error codes, and async mode with status callbacks on a per-request worker |
 | GDI | gdi32 object model with Windows' handle semantics, memory DCs over DIB sections and DDBs in every common bit depth, all ROP3 raster ops, stretching, DIB transfers, AlphaBlend and TransparentBlt, and fonts through CoreText with metrics taken from the font's own VDMX, hdmx, OS/2 and head tables so text measures like GDI; window DCs accept drawing without showing it |
@@ -33,7 +34,7 @@ make            # out/build/y0host, the host with self-tests and no game code
 make -j6 game   # out/build/y0game, the host linked with out/lifted/*.c
 ```
 
-Requirements: Xcode command line tools, vkd3d 1.19 built as a static library (`VKD3D=` path), and SPIRV-Cross from Homebrew.
+Requirements: Xcode command line tools, vkd3d 1.19 built as a static library (`VKD3D=` path), SPIRV-Cross and vulkan-headers from Homebrew, and molten-vk at run time for Vulkan games.
 
 ## Self-tests
 

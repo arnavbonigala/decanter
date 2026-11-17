@@ -2,7 +2,7 @@
 
 Yakuza 0 running natively on Apple Silicon Macs. No Wine, no Rosetta, no emulator.
 
-y0recomp statically recompiles the x86-64 Windows executable into ARM64 C, then links it against a native macOS host that implements the Windows, Direct3D 11, Direct3D 12 and XAudio2 APIs the game calls on Cocoa, Metal and CoreAudio. The result is one ordinary macOS app that runs the game's own code at native speed.
+y0recomp statically recompiles the x86-64 Windows executable into ARM64 C, then links it against a native macOS host that implements the Windows, Direct3D 11, Direct3D 12, Vulkan and XAudio2 APIs the game calls on Cocoa, Metal and CoreAudio. The result is one ordinary macOS app that runs the game's own code at native speed.
 
 This repository contains only tooling. You need your own copy of the game (the GOG release). No game files, disassembly or recompiled game code are included, and everything derived from your executable stays in `out/`, which git ignores.
 
@@ -107,11 +107,18 @@ tests/win32/run_mac.sh --build c32 m32  # just the C runtime and DLL tests
 
 `tests/win32/build_mingw.sh` builds every test except k32 on the Mac with mingw-w64 and clang (`brew install mingw-w64`); k32 uses `__try` and needs MSVC.
 
-The graphics layers are checked the same way, pixel for pixel. `tests/d3d11` and `tests/d3d12` render and compute into small targets, read the results back and compare them byte for byte with outputs recorded on a Windows GPU. The D3D12 shaders are compiled to DXIL with dxc on the Windows machine:
+The graphics layers are checked the same way, pixel for pixel. `tests/d3d11`, `tests/d3d12` and `tests/vulkan` render and compute into small targets, read the results back and compare them byte for byte with outputs recorded on a Windows GPU. The D3D12 shaders are compiled to DXIL with dxc on the Windows machine:
 
 ```
 tests/d3d12/ref.sh            # build with mingw-w64, compile shaders with dxc, record references
 tests/d3d12/run_mac.sh --build
+```
+
+`tests/vulkan` does the same for Vulkan: it clears, draws a triangle with blend constants, checks depth bias set through XMM float arguments, runs a compute dispatch with push constants, presents to a window through VK_KHR_win32_surface and calls a debug messenger callback. Its SPIR-V shaders are assembled on the Mac with `spirv-as` from SPIRV-Tools:
+
+```
+tests/vulkan/ref.sh           # build with mingw-w64, record references on the Windows GPU
+tests/vulkan/run_mac.sh --build
 ```
 
 ## Other games
