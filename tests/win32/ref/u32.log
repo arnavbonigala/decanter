@@ -1,0 +1,148 @@
+== rects
+intersect 1
+intersect rect 5 5 10 10
+union 1
+union rect 0 0 15 20
+intersect disjoint 0
+disjoint rect 0 0 0 0
+subtract 1
+subtract rect 5 0 10 10
+subtract inner 1
+subtract inner rect 0 0 10 10
+equal 1 0
+empty 1 0
+set empty 0 0 0 0
+offset -3 4 7 14
+inflate -5 5 9 13
+pt in rect edge 0 inside 1
+union with inverted 1
+union inverted rect 0 0 10 10
+adjust overlapped -8 -31 648 488
+adjust popup 0 0 640 480
+adjust caption menu -3 -46 643 483
+adjust thick clientedge -9 -9 649 489
+map points same window 0
+== windows
+register class 1
+register again 0 err 1410
+class info 1 extra 16 proc ok 1
+class info missing 0 err 1411
+create bad class 0 err 1407
+create 1 trace nccreate create 
+create param 1234
+is window 1 visible 0
+text len 5
+get text 5 'hello'
+set text 1
+get text 6 'wor' small 3 'wor'
+text trace gettext settext gettext gettext 
+style 4cf0000 exstyle 100
+userdata old 0 err 0
+userdata 77
+extra set 0 get 99
+extra out of range 0 err 1413
+wndproc ok 1
+window rect 10 20 310 220
+client rect origin 0 0
+client size 284 161
+client matches adjust 1
+move 1
+moved rect 50 60 450 360
+setpos 1
+setpos rect 70 80 470 380
+client to screen 8 31
+screen to client 0 0
+send user 17
+post 1
+post thread 1
+peek filter miss 0
+peek noremove 1 msg 7
+peek remove 1 msg 7 w 11 l 22 hwnd ok 1
+peek thread msg 1 msg 8 hwnd null 1
+peek empty 0
+timer 5
+timer fired id 5
+kill timer 1 again 0
+send close
+close trace close destroy ncdestroy 
+is window after 0 destroyed 1
+destroy again 0 err 1400
+getmessage quit 0 msg 12 w 7
+unregister 1
+unregister again 0 err 1411
+== input
+vk to vsc A 1e enter 1c space 39
+vsc to vk 1e 41 1c d 39 20
+vk to char A 41 1 31
+vkkeyscan a 41 A 141 1 31
+key name A 1 'A'
+key name enter 5 'Enter'
+keystate shift 0
+keyboard state 1
+doubleclick 500
+swap buttons 0
+mouse present 1 buttons 1
+screen sane 1
+caption 23 frame 4 4
+virtual screen sane 1
+monitors 1
+workarea 1 sane 1
+mouse speed 1 10
+cursor pos 1
+show cursor -1 0
+monitor info 1 primary 1 origin 0 0
+display settings 1 bpp 32 sane 1
+display device 1 primary 1
+== registry
+create 0 disp 1
+create again 0 disp 2
+set dword 0
+set sz 0
+set bin 0
+set qword 0
+set multi 0
+set expand 0
+set default 0
+query size 0 type 1 size 6
+query small 234 size 6
+query str 0 'hello' size 6
+query dword 0 12345678 type 4
+query bin 0 size 5 last 5
+query default 0 'def'
+query missing 2
+getvalue dword 0 12345678
+getvalue wrong type 1630
+getvalue expand 0 'C:\Windows\x'
+getvalue noexpand 0 '%SystemRoot%\x' type 2
+subkey b 0
+subkey a 0
+info 0 subkeys 2 values 7 maxsub 4 maxval 5 maxdata 30
+enum key 0 'Asub' len 4
+enum key 1 'bsub' len 4
+enum keys end 259 at 2
+enum values end 259 count 7
+delete key with children 5
+delete leaf 0
+delete now 0
+delete value 0 again 2
+open missing 2
+open existing 0
+delete tree 0
+open after delete 2
+hklm cv 0
+product name 0
+current build 0 'set'
+close invalid 6
+== advapi
+username 1 len ok 1
+username small 0 err 122
+acquire 1
+genrandom 1
+random differs 1
+md5 1 1 size 16 900150983cd24fb0d6963f7d28e17f72
+sha1 1 1 size 20 a9993e364706816aba3e25717850c26c9cd0d89d
+sha256 1 1 size 32 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+release 1
+open token 1
+token elevation 1
+== done

@@ -1,0 +1,58 @@
+== winmm
+devcaps 0 min 1
+begin period 0
+timegettime advances 1
+end period 0
+end period unbalanced 97
+systemtime 0 type 1
+set event 1
+kill event 0
+periodic ticks 1
+stopped 1
+kill bogus 11
+wave devs 1
+wave caps 0 channels 2
+wave query 0
+wave open 0
+prepare 0 flags 2
+write 0
+done 1
+unprepare 0
+reset 0 close 0
+joy devs ok 1
+joy 15 1
+== xinput
+getstate 0 valid 1
+getstate 4 160
+caps 0 valid 1
+caps type 1
+setstate valid 1
+setstate 9 160
+battery valid 1
+keystroke valid 1
+enable ok 1
+== dxgi
+factory 0
+adapter 0 0
+adapters end 887a0002 count ok 1
+desc vram nonzero 1 luid set 1
+output 0 0
+output attached 1 sane 1
+modes 0 some 1
+modes fill 0 same 1
+modes ascending 1
+modes small 887a0003
+closest 0
+== xaudio2
+xaudio2 create 0
+mastering 0
+source 0
+submit 0
+queued 1
+start 0
+played all 1 samples 1
+volume set 0
+volume get 50
+freq ratio 0
+freq get 150
+== done

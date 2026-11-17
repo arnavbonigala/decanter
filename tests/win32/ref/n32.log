@@ -1,0 +1,102 @@
+== winsock
+startup 0 version 202
+socket ok 1
+bind 0
+getsockname 0 port nonzero 1 len 16
+listen 0
+connect 0
+accept ok 1 peer loopback 1
+send 5
+recv 5 'hello'
+nonblocking 0
+recv empty -1 err 10035
+select 1 isset 1
+fionread 0 avail 2
+recv after select 2
+nodelay set 0
+nodelay get 0 val 1
+sotype 0 1
+shutdown 0
+recv eof 0
+poll 1
+close 0 0 0
+close again -1 err 10038
+connect refused -1 err 10061
+sendto 5
+recvfrom 5 'dgram' from loopback 1
+getaddrinfo 0 loopback 1 port 80
+getaddrinfo numeric 0 a010203
+getaddrinfo bad 11001
+pton 1 c0a80114
+ntop '192.168.1.20'
+inet_addr 1020304
+pton6 1
+ntop6 '::1'
+gethostname 0 nonempty 1
+byte order 3412 44332211
+cleanup 0
+== bcrypt
+genrandom 0
+open sha256 0
+object length 0 ok 1
+hash length 0 32
+create hash 0
+finish 0
+sha256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+open hmac 0
+create hmac 0
+hmac f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
+open sha1 0
+sha1 oneshot a9993e364706816aba3e25717850c26c9cd0d89d
+open md5 0
+md5 oneshot 900150983cd24fb0d6963f7d28e17f72
+open aes 0
+set ecb 0
+gen key 0
+encrypt 0 len 16
+aes ecb 69c4e0d86a7b0430d8cdb78070b4c55a
+decrypt 0 match 1
+cbc pad size 0 len 16
+cbc pad 0 len 16
+aes cbc b4682b01516703642f4eccc7af843807
+cbc unpad 0 len 10
+open bogus c0000225
+== com
+coinit 0
+coinit again 1
+coinit other model 80010106
+guids differ 1 v4 1
+guid string 39 {12345678-9ABC-DEF0-0123-456789ABCDEF}
+guid string small 0
+clsid from string 0 equal 1
+clsid bad 800401f3
+iid from string 0
+taskmem 1
+taskmem realloc 1
+bstr len 5 bytes 10 prefix 10
+bstr len2 3 last 0
+realloc 1 len 13
+null bstr len 0
+variant init vt 0
+variant clear 0 vt 0
+create unknown 80040154 null 1
+== shell
+appdata 0 roaming 1
+localappdata 0 local 1
+documents 0 docs 1
+known local 0 local 1
+known saved games 0 ok 1
+folder path A 1
+create dir ex 183
+create dir ex again 183
+path exists 1
+is directory 1
+combine 'C:\games\save.dat'
+filename 'file.txt'
+extension '.gz'
+remove filespec 'C:\a\b'
+append 'C:\a\b\c.txt'
+is relative 1 0
+rename ext 'C:\a\b.bak'
+strcmpi 0
+== done
