@@ -2086,11 +2086,160 @@ static void h___std_exception_copy(y0_ctx* c) {
     else { dst[0] = src[0]; dst[1] = 0; }
 }
 static void h___std_exception_destroy(y0_ctx* c) { uint64_t* d = (uint64_t*)c->rcx; if (d[1]) free((void*)d[0]); d[0] = 0; d[1] = 0; }
+void y0_raise_exception(y0_ctx* c);
+int y0_eh_depth(void);
+void y0_cont_push(uint8_t* ctx);
+void y0_cont_pop(void);
+int y0_unwind_frames(y0_ctx* c, uint8_t* rec, uint64_t skip_from, uint64_t target, uint8_t* out);
+_Noreturn void y0_resume_ctx(y0_ctx* c, const uint8_t* ctx, uint64_t ip, int depth);
+#define CXX_CODE 0xE06D7363u
+typedef struct { uint64_t obj, ti, base; } cur_cxx;
+static __thread cur_cxx cxx_cur;
+static __thread int cxx_uncaught;
 static void h__CxxThrowException(y0_ctx* c) {
-    fprintf(stderr, "[y0 crt] C++ exception thrown (object %llx, type info %llx); C++ EH through the shared runtime is not supported yet\n",
-            (unsigned long long)c->rcx, (unsigned long long)c->rdx);
-    finish(0xE06D7363);
+    uint64_t obj = c->rcx, ti = c->rdx, base = ti ? y0_image_base_of(ti) : 0;
+    if (!obj && !ti) {
+        if (!cxx_cur.ti) { fprintf(stderr, "[y0 crt] rethrow with no active exception\n"); finish(3); }
+        obj = cxx_cur.obj; ti = cxx_cur.ti; base = cxx_cur.base;
+    }
+    uint64_t params[4] = { 0x19930520, obj, ti, base };
+    c->rcx = CXX_CODE;
+    c->rdx = 1;
+    c->r8 = 4;
+    c->r9 = (uint64_t)params;
+    cxx_uncaught++;
+    y0_raise_exception(c);
+    fprintf(stderr, "[y0 crt] C++ exception was not caught\n");
+    finish(3);
 }
+
+typedef struct { uint32_t magic; int32_t max_state; uint32_t unwind_map, ntry, try_map, nip, ip_map; int32_t unwind_help; uint32_t es, flags; } fh3_info;
+typedef struct { int32_t low, high, catch_high, ncatch; uint32_t handlers; } fh3_try;
+typedef struct { uint32_t adj, type; int32_t catch_obj; uint32_t handler, frame; } fh3_handler;
+typedef struct { uint32_t props, type; int32_t mdisp, pdisp, vdisp, size; uint32_t copy; } cxx_ctype;
+static int fh3_ipstate(const fh3_info* fi, uint64_t base, uint64_t pc) {
+    const int32_t* m = (const int32_t*)(base + fi->ip_map);
+    uint32_t rva = (uint32_t)(pc - base);
+    int st = -1;
+    for (uint32_t i = 0; i < fi->nip; i++) { if ((uint32_t)m[2 * i] > rva) break; st = m[2 * i + 1]; }
+    return st;
+}
+static uint64_t fh3_parent(const fh3_info* fi, uint64_t base, uint64_t frame, int st) {
+    const fh3_try* t = (const fh3_try*)(base + fi->try_map);
+    for (int i = (int)fi->ntry - 1; i >= 0; i--)
+        if (st > t[i].high && st <= t[i].catch_high) {
+            const fh3_handler* h = (const fh3_handler*)(base + t[i].handlers);
+            return *(uint64_t*)(frame + h[0].frame);
+        }
+    return frame;
+}
+static int32_t* fh3_help(const fh3_info* fi, uint64_t frame) { return fi->unwind_help ? (int32_t*)(frame + fi->unwind_help) : NULL; }
+static void fh3_unwind_to(y0_ctx* c, const fh3_info* fi, uint64_t base, uint64_t frame, int cur, int target) {
+    const int32_t* um = (const int32_t*)(base + fi->unwind_map);
+    int32_t* help = fh3_help(fi, frame);
+    while (cur > target && cur >= 0 && cur < fi->max_state) {
+        int next = um[2 * cur];
+        uint32_t act = (uint32_t)um[2 * cur + 1];
+        cur = next;
+        if (help) help[0] = cur;
+        if (act) { uint64_t a[2] = { frame, frame }; y0_guest_call(c, base + act, 2, a); }
+    }
+    if (help) help[0] = cur;
+}
+static uint64_t adjust_ptr(uint64_t p, const cxx_ctype* ct) {
+    uint64_t r = p + (int64_t)ct->mdisp;
+    if (ct->pdisp >= 0) {
+        uint64_t vbt = *(uint64_t*)(p + (int64_t)ct->pdisp);
+        r += (int64_t)*(int32_t*)(vbt + (int64_t)ct->vdisp) + ct->pdisp;
+    }
+    return r;
+}
+static const cxx_ctype* cxx_match(const fh3_handler* h, uint64_t hbase, uint64_t ti, uint64_t tbase) {
+    const uint32_t* tinfo = (const uint32_t*)ti;
+    const int32_t* arr = (const int32_t*)(tbase + tinfo[3]);
+    const char* want = h->type ? (const char*)(hbase + h->type + 16) : NULL;
+    for (int i = 0; i < arr[0]; i++) {
+        const cxx_ctype* ct = (const cxx_ctype*)(tbase + (uint32_t)arr[1 + i]);
+        if (!want || !*want) return ct;
+        const char* have = (const char*)(tbase + ct->type + 16);
+        if (hbase + h->type != tbase + ct->type && strcmp(want, have)) continue;
+        if ((ct->props & 2) && !(h->adj & 8)) continue;
+        return ct;
+    }
+    return NULL;
+}
+static void cxx_build_catch_obj(y0_ctx* c, const fh3_handler* h, uint64_t hbase, const cxx_ctype* ct, uint64_t tbase, uint64_t obj, uint64_t frame) {
+    if (!h->catch_obj || !h->type || !*(const char*)(hbase + h->type + 16)) return;
+    uint64_t dst = frame + (int64_t)h->catch_obj;
+    if (h->adj & 8) { *(uint64_t*)dst = adjust_ptr(obj, ct); return; }
+    if (ct->props & 1) {
+        memcpy((void*)dst, (const void*)obj, (size_t)ct->size);
+        if (ct->size == 8 && *(uint64_t*)dst) *(uint64_t*)dst = adjust_ptr(*(uint64_t*)dst, ct);
+        return;
+    }
+    uint64_t src = adjust_ptr(obj, ct);
+    if (!ct->copy) { memcpy((void*)dst, (const void*)src, (size_t)ct->size); return; }
+    uint64_t a[3] = { dst, src, 1 };
+    y0_guest_call(c, tbase + ct->copy, (ct->props & 4) ? 3 : 2, a);
+}
+static void h___CxxFrameHandler3(y0_ctx* c) {
+    uint8_t* rec = (uint8_t*)c->rcx;
+    uint64_t frame = c->rdx;
+    uint64_t* dc = (uint64_t*)c->r9;
+    uint64_t pc = dc[0], base = dc[1];
+    const fh3_info* fi = (const fh3_info*)(base + *(const uint32_t*)dc[7]);
+    uint32_t flags = *(uint32_t*)(rec + 4), code = *(uint32_t*)rec;
+    int ip = fh3_ipstate(fi, base, pc);
+    uint64_t est = fh3_parent(fi, base, frame, ip);
+    int32_t* help = fh3_help(fi, est);
+    if (flags & 6) {
+        if (!(flags & 0x20)) {
+            int cur = help && help[0] != -2 && help[0] < ip ? help[0] : ip;
+            fh3_unwind_to(c, fi, base, est, cur, -1);
+        }
+        RET(c, 1);
+        return;
+    }
+    const uint64_t* prm = (const uint64_t*)(rec + 32);
+    if (code != CXX_CODE || *(uint32_t*)(rec + 24) < 3 || (prm[0] - 0x19930520u) > 2 || !prm[2]) { RET(c, 1); return; }
+    uint64_t obj = prm[1], ti = prm[2], tbase = *(uint32_t*)(rec + 24) >= 4 ? prm[3] : 0;
+    int st = ip;
+    if (help && help[1] > st) st = help[1];
+    const fh3_try* t = (const fh3_try*)(base + fi->try_map);
+    for (uint32_t i = 0; i < fi->ntry; i++) {
+        if (st < t[i].low || st > t[i].high) continue;
+        const fh3_handler* hs = (const fh3_handler*)(base + t[i].handlers);
+        for (int k = 0; k < t[i].ncatch; k++) {
+            const cxx_ctype* ct = cxx_match(&hs[k], base, ti, tbase);
+            if (!ct) continue;
+            int depth = y0_eh_depth() - 1;
+            cxx_build_catch_obj(c, &hs[k], base, ct, tbase, obj, est);
+            uint8_t* fctx = malloc(0x4d0);
+            if (!y0_unwind_frames(c, rec, frame, est, fctx)) y0_fatal("C++ catch: could not unwind to frame %llx", (unsigned long long)est);
+            fh3_unwind_to(c, fi, base, est, st > t[i].high ? st : ip, t[i].low);
+            if (help) help[1] = t[i].high + 1;
+            cur_cxx saved = cxx_cur;
+            cxx_cur = (cur_cxx){ obj, ti, tbase };
+            cxx_uncaught--;
+            cur_exc = (uint64_t)rec;
+            y0_cont_push(fctx);
+            uint64_t a[2] = { est, est };
+            uint64_t cont = y0_guest_call(c, base + hs[k].handler, 2, a);
+            y0_cont_pop();
+            if (help) { help[0] = -2; help[1] = -1; }
+            uint32_t dtor = ((const uint32_t*)ti)[1];
+            if (dtor) { uint64_t d[1] = { obj }; y0_guest_call(c, tbase + dtor, 1, d); }
+            cxx_cur = saved;
+            cur_exc = 0;
+            y0_resume_ctx(c, fctx, cont, depth);
+        }
+    }
+    RET(c, 1);
+}
+static void h___CxxFrameHandler(y0_ctx* c) { h___CxxFrameHandler3(c); }
+static void h___std_terminate(y0_ctx* c) { fprintf(stderr, "terminate called\n"); finish(3); }
+static void h___uncaught_exceptions(y0_ctx* c) { RET(c, cxx_uncaught > 0 ? cxx_uncaught : 0); }
+static void h___uncaught_exception(y0_ctx* c) { RET(c, cxx_uncaught > 0); }
 y0_hostfn y0_thunk_fn(uint64_t va);
 static void h__beginthreadex(y0_ctx* c) { y0_thunk_fn(y0_thunk_for("kernel32", "CreateThread"))(c); }
 static void h__beginthread(y0_ctx* c) {
@@ -2250,7 +2399,8 @@ const y0_export y0_crt_exports[] = {
     E(_setjmp) E(__intrinsic_setjmp) E(_setjmpex) E(__intrinsic_setjmpex) E(setjmp) E(longjmp)
     E(__C_specific_handler) E(__current_exception) E(__current_exception_context) E(__processing_throw)
     E(__std_type_info_destroy_list) E(__std_type_info_compare) E(__std_type_info_hash) E(__std_type_info_name)
-    E(__std_exception_copy) E(__std_exception_destroy) E(_CxxThrowException)
+    E(__std_exception_copy) E(__std_exception_destroy) E(_CxxThrowException) E(__CxxFrameHandler3) E(__CxxFrameHandler)
+    E(__std_terminate) E(__uncaught_exceptions) E(__uncaught_exception)
     E(_beginthreadex) E(_beginthread) E(_endthreadex) E(_endthread) E(system)
     E(acos) E(asin) E(atan) E(ceil) E(cos) E(cosh) E(exp) E(fabs) E(floor) E(log) E(log10) E(sin) E(sinh) E(sqrt) E(tan) E(tanh)
     E(cbrt) E(exp2) E(log2) E(log1p) E(expm1) E(round) E(trunc) E(rint) E(nearbyint) E(erf) E(erfc) E(lgamma) E(tgamma)
