@@ -20,3 +20,29 @@ Texture2D<float4> tex : register(t0);
 SamplerState smp : register(s0);
 VO vs_quad(uint id : SV_VertexID) { VO o; float2 uv = float2((id << 1) & 2, id & 2); o.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); o.col = float4(uv, 0, 1); return o; }
 float4 ps_tex(VO i) : SV_Target { return tex.Sample(smp, i.col.xy); }
+
+struct VD { float4 pos : SV_Position; float4 col : COLOR; };
+cbuffer Q : register(b0) { float4 qcol; float qz; float3 qpad; };
+VD vs_depth(uint id : SV_VertexID) { VD o; float2 uv = float2((id << 1) & 2, id & 2); o.pos = float4(uv * float2(2, -2) + float2(-1, 1), qz, 1); o.col = qcol; return o; }
+float4 ps_col(VD i) : SV_Target { return i.col; }
+
+struct VI { float4 pos : SV_Position; float4 col : COLOR; float2 uv : TEXCOORD0; };
+VI vs_inst(float2 p : POSITION, float2 off : OFFSET, float4 c : COLOR, uint iid : SV_InstanceID) { VI o; o.pos = float4(p * 0.25 + off, 0, 1); o.col = c * (1.0 - iid * 0.2); o.uv = p; return o; }
+float4 ps_inst(VI i) : SV_Target { return i.col; }
+
+Texture2D<float4> texs[2] : register(t0, space1);
+SamplerState smps[2] : register(s0, space1);
+float4 ps_array(VO i) : SV_Target { return i.col.x < 0.5 ? texs[0].Sample(smps[0], i.col.xy * 3.7) : texs[1].Sample(smps[1], i.col.xy * 3.7); }
+
+RWStructuredBuffer<uint> counter : register(u0);
+[numthreads(32, 1, 1)]
+void cs_atomic(uint3 id : SV_DispatchThreadID) { uint old; InterlockedAdd(counter[0], id.x, old); InterlockedMax(counter[1], id.x * 3); InterlockedOr(counter[2 + (id.x & 7)], 1u << (id.x >> 3)); }
+
+Buffer<float4> typed : register(t0);
+RWBuffer<uint> typed_out : register(u0);
+[numthreads(8, 1, 1)]
+void cs_typed(uint3 id : SV_DispatchThreadID) { float4 v = typed[id.x]; typed_out[id.x] = (uint)(v.x * 100) + (uint)(v.w * 10); }
+
+groupshared float gs_data[64];
+[numthreads(64, 1, 1)]
+void cs_shared(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) { gs_data[gi] = gi * 1.5; GroupMemoryBarrierWithGroupSync(); outb.Store(id.x * 4, asuint(gs_data[63 - gi] + gs_data[(gi + 1) & 63])); }

@@ -19,6 +19,6 @@ scp -q "${o[@]}" "$Y0_WIN_SSH:AppData/Local/Temp/d12t/*.cso" build/
 while IFS=: read -r name _; do
     [ -n "$name" ] && (cd build && xxd -i "$name.cso") >> build/shaders.h
 done < entries.txt
-x86_64-w64-mingw32-gcc -O1 -std=gnu11 -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe -nostdlib -nostartfiles -e start \
+x86_64-w64-mingw32-gcc -O1 -fno-inline -std=gnu11 -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe -nostdlib -nostartfiles -e start \
     -Ibuild d12t.c -o build/d12t.exe -lkernel32 -luser32 -ld3d12 -ldxgi -ldxguid
 echo build/d12t.exe
