@@ -1,0 +1,47 @@
+== safearray
+create ok 1 dims 2 elem 4 feat 80 locks 0
+bounds stored 4/-2 3/1
+dim1 0 0 lo 1 hi 3
+dim2 0 0 lo -2 hi 1
+dim3 8002000b 8002000b
+getdim 2 elemsize 4 nulldim 0
+vartype 0 3
+put out of range 8002000b
+get out of range 8002000b
+access 0 locks 1
+layout 98 198 298 99 199 299 100 200 300 101 201 301 
+destroy locked 8002000d
+unaccess 0 8000ffff
+ptrofindex 0 off 28
+get 0 200
+copy 0 same 1
+copy get 0 200 dims 2 feat 80
+redim 0
+redim bounds 2/5 3/1
+destroy 0 0 null 0
+vector ok 1 dims 1 elem 8 feat 2180
+vector vartype 0 8
+put bstr 0
+get bstr 0 len 5
+get empty bstr 0 null 0 untouched 0 len 0
+copy bstr 0
+deep copy 1 len 5
+destroy vectors 0 0
+variant vector elem 24 feat 2880
+put variant 0
+get variant 0 vt 8 len 3
+variantcopy array 0 vt 200c newarray 1
+variantclear arrays 0 0
+allocdesc 0 dims 1 feat 0
+allocdata 0 data 1
+vartype nohave 80070057
+destroydata 0 data 0
+destroydesc 0
+allocdesc zero 80070057
+allocdescex 0
+ex feat 80
+ex vartype 0 2
+empty ok 1 data 1
+create empty vt 1
+lock unlock 80070057 80070057 80070057
+== done

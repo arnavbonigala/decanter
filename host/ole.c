@@ -141,6 +141,261 @@ static void addref_iface(y0_ctx* c, uint64_t p) {
     uint64_t a[1] = { p };
     y0_guest_call(c, fn, 1, a);
 }
+#define SA_HAVEVT 0x80
+#define SA_BSTR 0x100
+#define SA_UNKNOWN 0x200
+#define SA_DISPATCH 0x400
+#define SA_VARIANT 0x800
+#define SA_VECTOR 0x2000
+#define SA_FIXED 0x2017
+#define DISP_E_BADINDEX 0x8002000Bu
+#define DISP_E_ARRAYISLOCKED 0x8002000Du
+#define HR_INVALIDARG 0x80070057u
+#define HR_UNEXPECTED 0x8000FFFFu
+#define HR_OUTOFMEMORY 0x8007000Eu
+typedef struct { uint32_t n; int32_t lb; } sa_bound;
+typedef struct { uint16_t dims, feat; uint32_t elem, locks, pad; uint8_t* data; sa_bound b[]; } sa_t;
+static uint32_t variant_clear(y0_ctx* c, uint8_t* v);
+static uint32_t variant_copy(y0_ctx* c, uint8_t* d, const uint8_t* s);
+static uint32_t vt_size(uint32_t vt) {
+    switch (vt) {
+    case 16: case 17: return 1;
+    case 2: case 18: case 11: return 2;
+    case 3: case 19: case 4: case 22: case 23: case 10: return 4;
+    case 20: case 21: case 5: case 6: case 7: case 8: case 9: case 13: case 37: case 38: return 8;
+    case 12: return 24;
+    case 14: return 16;
+    }
+    return 0;
+}
+static uint16_t vt_feat(uint32_t vt) { return vt == 8 ? SA_BSTR : vt == 13 ? SA_UNKNOWN : vt == 9 ? SA_DISPATCH : vt == 12 ? SA_VARIANT : 0; }
+static sa_t* sa_desc(uint32_t dims, size_t extra) {
+    uint8_t* m = calloc(1, 16 + sizeof(sa_t) + 8 * (size_t)dims + extra);
+    if (!m) return NULL;
+    sa_t* a = (sa_t*)(m + 16);
+    a->dims = (uint16_t)dims;
+    return a;
+}
+static void sa_free_desc(sa_t* a) { free((uint8_t*)a - 16); }
+static void sa_set_vt(sa_t* a, uint32_t vt) {
+    a->feat |= SA_HAVEVT | vt_feat(vt);
+    a->elem = vt_size(vt);
+    ((uint32_t*)a)[-1] = vt;
+}
+static uint64_t sa_count(const sa_t* a) {
+    uint64_t n = 1;
+    for (uint32_t i = 0; i < a->dims; i++) n *= a->b[i].n;
+    return n;
+}
+static void sa_clear_range(y0_ctx* c, const sa_t* a, uint8_t* p, uint64_t cells) {
+    for (uint64_t i = 0; i < cells; i++, p += a->elem) {
+        uint64_t v = *(uint64_t*)p;
+        if (a->feat & SA_BSTR) { if (v) free((uint8_t*)v - 4); *(uint64_t*)p = 0; }
+        else if (a->feat & (SA_UNKNOWN | SA_DISPATCH)) { release_iface(c, v); *(uint64_t*)p = 0; }
+        else if (a->feat & SA_VARIANT) variant_clear(c, p);
+    }
+}
+static uint32_t sa_destroy_data(y0_ctx* c, sa_t* a) {
+    if (!a) return HR_INVALIDARG;
+    if (a->locks) return DISP_E_ARRAYISLOCKED;
+    if (!a->data) return 0;
+    sa_clear_range(c, a, a->data, sa_count(a));
+    if (a->feat & SA_FIXED) memset(a->data, 0, sa_count(a) * a->elem);
+    else { free(a->data); a->data = NULL; }
+    return 0;
+}
+static uint32_t sa_destroy(y0_ctx* c, sa_t* a) {
+    if (!a) return 0;
+    if (a->locks) return DISP_E_ARRAYISLOCKED;
+    sa_destroy_data(c, a);
+    sa_free_desc(a);
+    return 0;
+}
+static uint32_t sa_alloc_data(sa_t* a) {
+    if (!a) return HR_INVALIDARG;
+    uint64_t n = sa_count(a) * a->elem;
+    a->data = calloc(1, n ? n : 1);
+    return a->data ? 0 : HR_OUTOFMEMORY;
+}
+static sa_t* sa_create(uint32_t vt, uint32_t dims, const sa_bound* b) {
+    if (!b || !dims || !vt_size(vt)) return NULL;
+    sa_t* a = sa_desc(dims, 0);
+    sa_set_vt(a, vt);
+    for (uint32_t i = 0; i < dims; i++) a->b[dims - 1 - i] = b[i];
+    if (sa_alloc_data(a)) { sa_free_desc(a); return NULL; }
+    return a;
+}
+static int sa_offset(const sa_t* a, const int32_t* idx, uint64_t* off) {
+    uint64_t cell = 0, mul = 1;
+    for (uint32_t d = 0; d < a->dims; d++) {
+        const sa_bound* bd = &a->b[a->dims - 1 - d];
+        int64_t k = (int64_t)idx[d] - bd->lb;
+        if (k < 0 || k >= bd->n) return 0;
+        cell += (uint64_t)k * mul;
+        mul *= bd->n;
+    }
+    *off = cell * a->elem;
+    return 1;
+}
+static void sa_copy_cell(y0_ctx* c, const sa_t* a, uint8_t* d, const uint8_t* s, int dup_null) {
+    uint64_t v = *(const uint64_t*)s;
+    if (a->feat & SA_BSTR) *(uint64_t*)d = v || dup_null ? (uint64_t)bstr_alloc(v ? (const void*)v : NULL, v ? ((const uint32_t*)v)[-1] : 0) : 0;
+    else if (a->feat & (SA_UNKNOWN | SA_DISPATCH)) { addref_iface(c, v); *(uint64_t*)d = v; }
+    else if (a->feat & SA_VARIANT) { memset(d, 0, 24); variant_copy(c, d, s); }
+    else memcpy(d, s, a->elem);
+}
+static uint32_t sa_copy(y0_ctx* c, const sa_t* a, sa_t** out) {
+    if (!out) return HR_INVALIDARG;
+    *out = NULL;
+    if (!a) return 0;
+    sa_t* n = sa_desc(a->dims, 0);
+    memcpy((uint8_t*)n - 16, (const uint8_t*)a - 16, 16);
+    n->feat = a->feat & ~SA_FIXED;
+    n->elem = a->elem;
+    memcpy(n->b, a->b, 8 * (size_t)a->dims);
+    if (a->data) {
+        if (sa_alloc_data(n)) { sa_free_desc(n); return HR_OUTOFMEMORY; }
+        uint64_t cnt = sa_count(a);
+        for (uint64_t i = 0; i < cnt; i++) sa_copy_cell(c, a, n->data + i * a->elem, a->data + i * a->elem, 0);
+    }
+    *out = n;
+    return 0;
+}
+static void h_SafeArrayCreate(y0_ctx* c) { RET(c, sa_create((uint32_t)c->rcx, (uint32_t)c->rdx, (const sa_bound*)c->r8)); }
+static void h_SafeArrayCreateVector(y0_ctx* c) {
+    uint32_t vt = (uint32_t)c->rcx, n = (uint32_t)c->r8;
+    if (!vt_size(vt)) { RET(c, 0); return; }
+    sa_t* a = sa_desc(1, (size_t)vt_size(vt) * n);
+    a->feat = SA_VECTOR;
+    sa_set_vt(a, vt);
+    a->b[0] = (sa_bound){ n, (int32_t)c->rdx };
+    a->data = (uint8_t*)(a->b + 1);
+    RET(c, a);
+}
+static void h_SafeArrayAllocDescriptor(y0_ctx* c) {
+    uint32_t n = (uint32_t)c->rcx;
+    if (!n || n > 65535 || !c->rdx) { RET(c, HR_INVALIDARG); return; }
+    *(sa_t**)c->rdx = sa_desc(n, 0);
+    RET(c, 0);
+}
+static void h_SafeArrayAllocDescriptorEx(y0_ctx* c) {
+    uint32_t n = (uint32_t)c->rdx;
+    if (!n || n > 65535 || !c->r8) { RET(c, HR_INVALIDARG); return; }
+    sa_t* a = sa_desc(n, 0);
+    sa_set_vt(a, (uint32_t)c->rcx);
+    *(sa_t**)c->r8 = a;
+    RET(c, 0);
+}
+static void h_SafeArrayAllocData(y0_ctx* c) { RET(c, sa_alloc_data((sa_t*)c->rcx)); }
+static void h_SafeArrayDestroy(y0_ctx* c) { RET(c, sa_destroy(c, (sa_t*)c->rcx)); }
+static void h_SafeArrayDestroyData(y0_ctx* c) { RET(c, sa_destroy_data(c, (sa_t*)c->rcx)); }
+static void h_SafeArrayDestroyDescriptor(y0_ctx* c) {
+    sa_t* a = (sa_t*)c->rcx;
+    if (a && a->locks) { RET(c, DISP_E_ARRAYISLOCKED); return; }
+    if (a) sa_free_desc(a);
+    RET(c, 0);
+}
+static void h_SafeArrayGetDim(y0_ctx* c) { RET(c, c->rcx ? ((sa_t*)c->rcx)->dims : 0); }
+static void h_SafeArrayGetElemsize(y0_ctx* c) { RET(c, c->rcx ? ((sa_t*)c->rcx)->elem : 0); }
+static void sa_bound_of(y0_ctx* c, int upper) {
+    sa_t* a = (sa_t*)c->rcx;
+    uint32_t d = (uint32_t)c->rdx;
+    if (!a || !c->r8) { RET(c, HR_INVALIDARG); return; }
+    if (d < 1 || d > a->dims) { RET(c, DISP_E_BADINDEX); return; }
+    const sa_bound* b = &a->b[a->dims - d];
+    *(int32_t*)c->r8 = upper ? (int32_t)(b->lb + (int64_t)b->n - 1) : b->lb;
+    RET(c, 0);
+}
+static void h_SafeArrayGetUBound(y0_ctx* c) { sa_bound_of(c, 1); }
+static void h_SafeArrayGetLBound(y0_ctx* c) { sa_bound_of(c, 0); }
+static uint32_t sa_lock(sa_t* a) {
+    if (!a) return HR_INVALIDARG;
+    if (__atomic_add_fetch(&a->locks, 1, __ATOMIC_ACQ_REL) > 0xffff) { __atomic_sub_fetch(&a->locks, 1, __ATOMIC_ACQ_REL); return HR_UNEXPECTED; }
+    return 0;
+}
+static uint32_t sa_unlock(sa_t* a) {
+    if (!a) return HR_INVALIDARG;
+    uint32_t n = __atomic_load_n(&a->locks, __ATOMIC_ACQUIRE);
+    do if (!n) return HR_UNEXPECTED;
+    while (!__atomic_compare_exchange_n(&a->locks, &n, n - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    return 0;
+}
+static void h_SafeArrayLock(y0_ctx* c) { RET(c, sa_lock((sa_t*)c->rcx)); }
+static void h_SafeArrayUnlock(y0_ctx* c) { RET(c, sa_unlock((sa_t*)c->rcx)); }
+static void h_SafeArrayAccessData(y0_ctx* c) {
+    sa_t* a = (sa_t*)c->rcx;
+    if (!a || !c->rdx) { RET(c, HR_INVALIDARG); return; }
+    uint32_t r = sa_lock(a);
+    if (!r) *(uint64_t*)c->rdx = (uint64_t)a->data;
+    RET(c, r);
+}
+static void h_SafeArrayUnaccessData(y0_ctx* c) { RET(c, sa_unlock((sa_t*)c->rcx)); }
+static uint8_t* sa_cell(y0_ctx* c, uint64_t psa, uint64_t idx, int need_out) {
+    sa_t* a = (sa_t*)psa;
+    uint64_t off;
+    if (!a || !idx || need_out) { RET(c, HR_INVALIDARG); return NULL; }
+    if (!sa_offset(a, (const int32_t*)idx, &off)) { RET(c, DISP_E_BADINDEX); return NULL; }
+    RET(c, 0);
+    return a->data + off;
+}
+static void h_SafeArrayPtrOfIndex(y0_ctx* c) {
+    uint8_t* p = sa_cell(c, c->rcx, c->rdx, !c->r8);
+    if (p) *(uint64_t*)c->r8 = (uint64_t)p;
+}
+static void h_SafeArrayGetElement(y0_ctx* c) {
+    sa_t* a = (sa_t*)c->rcx;
+    uint8_t* p = sa_cell(c, c->rcx, c->rdx, !c->r8);
+    if (!p) return;
+    sa_lock(a);
+    sa_copy_cell(c, a, (uint8_t*)c->r8, p, 1);
+    sa_unlock(a);
+}
+static void h_SafeArrayPutElement(y0_ctx* c) {
+    sa_t* a = (sa_t*)c->rcx;
+    uint64_t v = c->r8;
+    uint8_t* p = sa_cell(c, c->rcx, c->rdx, 0);
+    if (!p) return;
+    if (!v && !(a->feat & (SA_BSTR | SA_UNKNOWN | SA_DISPATCH))) { RET(c, HR_INVALIDARG); return; }
+    sa_lock(a);
+    if (a->feat & SA_BSTR) {
+        uint64_t old = *(uint64_t*)p;
+        *(uint64_t*)p = v ? (uint64_t)bstr_alloc((const void*)v, ((const uint32_t*)v)[-1]) : 0;
+        if (old) free((uint8_t*)old - 4);
+    } else if (a->feat & (SA_UNKNOWN | SA_DISPATCH)) {
+        addref_iface(c, v);
+        release_iface(c, *(uint64_t*)p);
+        *(uint64_t*)p = v;
+    } else if (a->feat & SA_VARIANT) variant_copy(c, p, (const uint8_t*)v);
+    else memcpy(p, (const void*)v, a->elem);
+    sa_unlock(a);
+    RET(c, 0);
+}
+static void h_SafeArrayGetVartype(y0_ctx* c) {
+    sa_t* a = (sa_t*)c->rcx;
+    if (!a || !c->rdx) { RET(c, HR_INVALIDARG); return; }
+    uint16_t vt = a->feat & SA_HAVEVT ? (uint16_t)((uint32_t*)a)[-1] : a->feat & SA_BSTR ? 8 : a->feat & SA_UNKNOWN ? 13 : a->feat & SA_DISPATCH ? 9 : a->feat & SA_VARIANT ? 12 : 0;
+    if (!vt) { RET(c, HR_INVALIDARG); return; }
+    *(uint16_t*)c->rdx = vt;
+    RET(c, 0);
+}
+static void h_SafeArrayCopy(y0_ctx* c) { RET(c, sa_copy(c, (const sa_t*)c->rcx, (sa_t**)c->rdx)); }
+static void h_SafeArrayRedim(y0_ctx* c) {
+    sa_t* a = (sa_t*)c->rcx;
+    const sa_bound* nb = (const sa_bound*)c->rdx;
+    if (!a || !nb) { RET(c, HR_INVALIDARG); return; }
+    if (a->locks || (a->feat & SA_FIXED)) { RET(c, DISP_E_ARRAYISLOCKED); return; }
+    uint64_t cells = 1;
+    for (uint32_t i = 1; i < a->dims; i++) cells *= a->b[i].n;
+    uint64_t slice = cells * a->elem, oldn = a->b[0].n, newn = nb->n;
+    if (newn < oldn) sa_clear_range(c, a, a->data + newn * slice, (oldn - newn) * cells);
+    uint8_t* nd = realloc(a->data, newn * slice ? newn * slice : 1);
+    if (!nd) { RET(c, HR_OUTOFMEMORY); return; }
+    if (newn > oldn) memset(nd + oldn * slice, 0, (newn - oldn) * slice);
+    a->data = nd;
+    a->b[0] = *nb;
+    RET(c, 0);
+}
+
 static void h_VariantInit(y0_ctx* c) { if (c->rcx) memset((void*)c->rcx, 0, 8); }
 static uint32_t variant_clear(y0_ctx* c, uint8_t* v) {
     if (!v) return 0x80070057u;
@@ -148,22 +403,24 @@ static uint32_t variant_clear(y0_ctx* c, uint8_t* v) {
     uint64_t val = *(uint64_t*)(v + 8);
     if (vt == 8 && val) free((uint8_t*)val - 4);
     if ((vt == 9 || vt == 13) && val) release_iface(c, val);
+    if ((vt & 0x6000) == 0x2000 && val) sa_destroy(c, (sa_t*)val);
     memset(v, 0, 24);
     return 0;
 }
 static void h_VariantClear(y0_ctx* c) { RET(c, variant_clear(c, (uint8_t*)c->rcx)); }
-static void h_VariantCopy(y0_ctx* c) {
-    uint8_t *d = (uint8_t*)c->rcx, *s = (uint8_t*)c->rdx;
-    if (!d || !s) { RET(c, 0x80070057u); return; }
-    if (d == s) { RET(c, 0); return; }
+static uint32_t variant_copy(y0_ctx* c, uint8_t* d, const uint8_t* s) {
+    if (!d || !s) return 0x80070057u;
+    if (d == s) return 0;
     variant_clear(c, d);
     memcpy(d, s, 24);
-    uint16_t vt = *(uint16_t*)s;
-    uint64_t val = *(uint64_t*)(s + 8);
+    uint16_t vt = *(const uint16_t*)s;
+    uint64_t val = *(const uint64_t*)(s + 8);
     if (vt == 8 && val) *(uint64_t*)(d + 8) = (uint64_t)bstr_alloc((const void*)val, ((const uint32_t*)val)[-1]);
     if ((vt == 9 || vt == 13) && val) addref_iface(c, val);
-    RET(c, 0);
+    if ((vt & 0x6000) == 0x2000 && val) return sa_copy(c, (const sa_t*)val, (sa_t**)(d + 8));
+    return 0;
 }
+static void h_VariantCopy(y0_ctx* c) { RET(c, variant_copy(c, (uint8_t*)c->rcx, (const uint8_t*)c->rdx)); }
 static void h_PropVariantClear(y0_ctx* c) {
     uint8_t* v = (uint8_t*)c->rcx;
     if (!v) { RET(c, 0); return; }
@@ -552,5 +809,11 @@ const y0_export y0_ole_exports[] = {
     { "oleaut32", "#7", h_SysStringLen }, { "oleaut32", "#8", h_VariantInit }, { "oleaut32", "#9", h_VariantClear },
     { "oleaut32", "#10", h_VariantCopy }, { "oleaut32", "#149", h_SysStringByteLen }, { "oleaut32", "#150", h_SysAllocStringByteLen },
     { "oleaut32", "#3", h_SysReAllocString }, { "oleaut32", "#5", h_SysReAllocStringLen },
+#define EO(n, o) E(oleaut32, n) { "oleaut32", "#" #o, h_##n },
+    EO(SafeArrayCreate, 15) EO(SafeArrayCreateVector, 411) EO(SafeArrayAllocDescriptor, 36) EO(SafeArrayAllocDescriptorEx, 41)
+    EO(SafeArrayAllocData, 37) EO(SafeArrayDestroy, 16) EO(SafeArrayDestroyData, 39) EO(SafeArrayDestroyDescriptor, 38)
+    EO(SafeArrayGetDim, 17) EO(SafeArrayGetElemsize, 18) EO(SafeArrayGetUBound, 19) EO(SafeArrayGetLBound, 20) EO(SafeArrayLock, 21)
+    EO(SafeArrayUnlock, 22) EO(SafeArrayAccessData, 23) EO(SafeArrayUnaccessData, 24) EO(SafeArrayPtrOfIndex, 148)
+    EO(SafeArrayGetElement, 25) EO(SafeArrayPutElement, 26) EO(SafeArrayGetVartype, 77) EO(SafeArrayCopy, 27) EO(SafeArrayRedim, 40)
 };
 const size_t y0_ole_nexports = sizeof y0_ole_exports / sizeof y0_ole_exports[0];
