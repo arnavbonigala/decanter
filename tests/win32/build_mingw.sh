@@ -13,6 +13,7 @@ dll=(x86_64-w64-mingw32-gcc -O2 -s -shared -fno-builtin -ffreestanding -nostdlib
 "${dll[@]}" -o build/m32dyn.dll gen/m32dyn.c -lkernel32
 "${cc[@]}" -o build/m32.exe gen/m32.c build/libm32dll.a -lkernel32 -luser32
 x86_64-w64-mingw32-gcc -O2 -s -o build/c32.exe gen/c32.c
+x86_64-w64-mingw32-gcc -O2 -s -mcrtdll=msvcrt-os -DC32_LOG='"c32m.log"' -o build/c32m.exe gen/c32.c
 x86_64-w64-mingw32-g++ -O2 -s -static -o build/x32.exe gen/x32.cpp
 x86_64-w64-mingw32-dlltool -d vcruntime140.def -l build/libvcruntime140.a
 clang --target=x86_64-pc-windows-msvc -O1 -fexceptions -fcxx-exceptions -fno-builtin -c gen/e32.cpp -o build/e32.obj

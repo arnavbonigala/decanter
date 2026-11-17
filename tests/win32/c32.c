@@ -311,7 +311,10 @@ static void test_misc(void) {
 }
 
 int main(void) {
-    lg = fopen("c32.log", "w");
+#ifndef C32_LOG
+#define C32_LOG "c32.log"
+#endif
+    lg = fopen(C32_LOG, "w");
     L("== printf");
     test_printf();
     L("== scan");

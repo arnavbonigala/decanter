@@ -1,0 +1,122 @@
+== printf
+ints '-5 7 3000000000 ff FF 10 z str %'
+widths '   42|42   |00042|+42| 42|007'
+longs '-1234567890123 18446744073709551615 deadbeefcafe 9000000000 77 0000000000001234'
+floats '3.141590 2.00 1.234568e+04 1.230E-04 0.0001 100000 1e+20 0x1p+0'
+float widths '0 0.2    -3.5000|1.50      |+2.0'
+specials 'inf -inf nan'
+star '     1|ab  |xy'
+wide args 'wide|narrow|cap'
+truncate 8 'abc'
+snprintf null 5
+vsnprintf 'v-9-0.5'
+swprintf '5 wide nar' len 10
+varargs 10
+== scan
+sscanf 5 12 34 'word' 1.50 2.25
+sscanf hex 2 255 'rest'
+sscanf fail 0
+sscanf eof -1
+strtol -123 31 511
+strtol end 'xyz'
+strtol overflow 1 erange 1
+strtoul 4000000000
+strtoll -9000000000000
+strtod 3.2500 1.0e-05
+strtod end 'abc'
+atoi 42 -7 atof 2.75
+atoll 123456789012
+== string
+strcpy/cat 'hello world' len 11
+strcmp 1 1 0
+strncmp 0 stricmp 0 strnicmp 0
+strchr 'o world' strrchr 'orld' strstr 'world'
+strspn 4 strcspn 2
+strtok 3
+strdup 'dup'
+strncpy 'abc' 0
+memset 'xxx'
+memmove 'xxxx'
+memcmp 1 memchr 2
+upr 'MIXED'
+lwr 'mixed'
+ctype 1 1 1 0 81 113
+wcs 'widestr' len 7 cmp 0
+wcsicmp 0 wcschr 'str' wcsstr 'destr'
+wcstol -55 towupper 65
+wcstombs 4 'conv'
+mbstowcs 4 'back'
+strerror 'No such file or directory'
+== memory
+qsort 1
+bsearch 37
+realloc keeps 1
+calloc zero 1
+msize 1
+aligned 1
+free null ok 1
+rand repeat 1 range 1 first 41
+rand max 32767
+abs 3 labs 4 llabs 5
+div 3 2
+== math
+trig 0.8415 0.5403 0.5463 0.4636
+exp 4.4817 log 2.3026 log10 3.0000 pow 1.4142 sqrt 1.4142
+round 3.0 -3.0 floor -2.0 ceil -1.0 trunc -1.0
+fmod 1.50 modf 0.75
+float fns 0.479 1.732 8.000
+hypot 5.000 cbrt 3.000
+frexp 0.750 6 ldexp 48.0
+isnan 1 isinf 1
+fabs 2.5
+limits 2147483647 4 2.22045e-16
+== time
+time sane 1
+mktime wday 6 yday 59
+gmtime 1971-01-01 00
+strftime '2001-09-09 01:46:40 Sun Sep 252'
+localtime roundtrip 29 12
+clock advances 1
+clocks per sec 1000
+difftime 60.0
+== files
+fopen w 1
+ftell after write 23
+fgets 'line1' nl 1
+fscanf 1 7
+fgetc 10
+size 23
+rewind getc l
+ungetc Q
+feof before 0 getc -1 feof 1
+fwrite 4
+fread 4 last 4
+append read l
+update 9
+stat 0 size 16
+access 0 -1
+missing fopen 1 errno 2
+open 1 read 8
+lseek 16
+rename 0
+remove 0 0
+remove missing -1 errno 2
+mkdir 0 rmdir 0
+getcwd 1
+fwprintf 'wide 3'
+setvbuf ok 1
+== misc
+getenv path 1 missing 1
+putenv 0
+getenv set 'val'
+getenv_s 0 len 4 'val'
+longjmp 42
+atexit 0
+errno set 1
+setlocale 'C'
+itoa 'ff'
+ltoa '-99'
+ui64toa '12345678901234'
+getpid 1
+argc ok 1
+== done

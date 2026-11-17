@@ -369,15 +369,16 @@ static void h__aligned_offset_malloc(y0_ctx* c) { h__aligned_malloc(c); }
 static void h__heapchk(y0_ctx* c) { RET(c, (uint32_t)-2); }
 static void h__get_heap_handle(y0_ctx* c) { RET(c, 0x7f0000); }
 
-typedef struct cfile { FILE* f; int text, std, eof, err, ungot; } cfile;
+typedef struct cfile { FILE* f; int text, std, eof, err, ungot; uint8_t pad[20]; } cfile;
+_Static_assert(sizeof(cfile) == 48, "msvcrt FILE stride");
 static cfile stdf[3];
 static pthread_once_t std_once = PTHREAD_ONCE_INIT;
 static cfile* open_files[512];
 static pthread_mutex_t filelk = PTHREAD_MUTEX_INITIALIZER;
 static void std_init(void) {
-    stdf[0] = (cfile){ stdin, 0, 1, 0, 0, -1 };
-    stdf[1] = (cfile){ stdout, 0, 1, 0, 0, -1 };
-    stdf[2] = (cfile){ stderr, 0, 1, 0, 0, -1 };
+    stdf[0] = (cfile){ stdin, 0, 1, 0, 0, -1, { 0 } };
+    stdf[1] = (cfile){ stdout, 0, 1, 0, 0, -1, { 0 } };
+    stdf[2] = (cfile){ stderr, 0, 1, 0, 0, -1, { 0 } };
 }
 static cfile* CF(uint64_t p) { pthread_once(&std_once, std_init); return (cfile*)p; }
 static void h___acrt_iob_func(y0_ctx* c) { pthread_once(&std_once, std_init); RET(c, (uint32_t)c->rcx < 3 ? &stdf[c->rcx] : NULL); }
@@ -396,6 +397,18 @@ static void flush_all(void) {
     pthread_mutex_unlock(&filelk);
     fflush(stdout);
     fflush(stderr);
+}
+y0_hostfn y0_host_impl(const char* dll, const char* name);
+static cfile* cf_new(FILE* f) {
+    cfile* cf = calloc(1, sizeof *cf + 64);
+    cf->f = f;
+    cf->ungot = -1;
+    y0_ctx t = { 0 };
+    if (y0_tls_ctx) t = *y0_tls_ctx;
+    t.rcx = (uint64_t)(cf + 1);
+    y0_host_impl("kernel32", "InitializeCriticalSection")(&t);
+    track(cf, 1);
+    return cf;
 }
 static cfile* cf_open(const char* path, const char* mode) {
     char hp[1024], m[8];
@@ -418,11 +431,8 @@ static cfile* cf_open(const char* path, const char* mode) {
     if (!stat(hp, &st) && S_ISDIR(st.st_mode)) { t_errno = 13; return NULL; }
     FILE* f = fopen(hp, m);
     if (!f) { seterr(errno); return NULL; }
-    cfile* cf = calloc(1, sizeof *cf);
-    cf->f = f;
+    cfile* cf = cf_new(f);
     cf->text = text;
-    cf->ungot = -1;
-    track(cf, 1);
     return cf;
 }
 static void h_fopen(y0_ctx* c) { RET(c, cf_open((const char*)c->rcx, (const char*)c->rdx)); }
@@ -590,12 +600,7 @@ static void h__lock_file(y0_ctx* c) { flockfile(CF(c->rcx)->f); }
 static void h__unlock_file(y0_ctx* c) { funlockfile(CF(c->rcx)->f); }
 static void h_tmpfile(y0_ctx* c) {
     FILE* f = tmpfile();
-    if (!f) { RET(c, 0); return; }
-    cfile* cf = calloc(1, sizeof *cf);
-    cf->f = f;
-    cf->ungot = -1;
-    track(cf, 1);
-    RET(c, cf);
+    RET(c, f ? cf_new(f) : NULL);
 }
 static void h__setmode(y0_ctx* c) { RET(c, 0x4000); }
 static void h__isatty(y0_ctx* c) { RET(c, isatty((int)c->rcx) ? 64 : 0); }
@@ -896,6 +901,33 @@ static void fprintf_common(y0_ctx* c, int wide, int ap_idx) {
     RET(c, (uint32_t)(int32_t)vformat(&s, c->rcx, &fs, (uint64_t*)ARG(c, ap_idx)));
 }
 static void h___stdio_common_vfprintf(y0_ctx* c) { fprintf_common(c, 0, 4); }
+static uint64_t* home_args(y0_ctx* c, int fixed) {
+    uint64_t* h = (uint64_t*)(c->rsp + 8);
+    h[0] = c->rcx; h[1] = c->rdx; h[2] = c->r8; h[3] = c->r9;
+    return h + fixed;
+}
+#define MSVCRT_OPTS 0x1d
+static int64_t legacy_file(y0_ctx* c, cfile* f, const void* fmt, uint64_t* ap, int wide) {
+    sink s = { wide, NULL, NULL, 0, 0, f };
+    fmtsrc fs = { fmt, wide };
+    return vformat(&s, MSVCRT_OPTS, &fs, ap);
+}
+static void h_fprintf(y0_ctx* c) { uint64_t* ap = home_args(c, 2); RET(c, (uint32_t)(int32_t)legacy_file(c, CF(c->rcx), (const void*)c->rdx, ap, 0)); }
+static void h_fwprintf(y0_ctx* c) { uint64_t* ap = home_args(c, 2); RET(c, (uint32_t)(int32_t)legacy_file(c, CF(c->rcx), (const void*)c->rdx, ap, 1)); }
+static void h_printf(y0_ctx* c) { uint64_t* ap = home_args(c, 1); pthread_once(&std_once, std_init); RET(c, (uint32_t)(int32_t)legacy_file(c, &stdf[1], (const void*)c->rcx, ap, 0)); }
+static void h_wprintf(y0_ctx* c) { uint64_t* ap = home_args(c, 1); pthread_once(&std_once, std_init); RET(c, (uint32_t)(int32_t)legacy_file(c, &stdf[1], (const void*)c->rcx, ap, 1)); }
+static void h_vfprintf(y0_ctx* c) { RET(c, (uint32_t)(int32_t)legacy_file(c, CF(c->rcx), (const void*)c->rdx, (uint64_t*)c->r8, 0)); }
+static void h_vfwprintf(y0_ctx* c) { RET(c, (uint32_t)(int32_t)legacy_file(c, CF(c->rcx), (const void*)c->rdx, (uint64_t*)c->r8, 1)); }
+static void h_vprintf(y0_ctx* c) { pthread_once(&std_once, std_init); RET(c, (uint32_t)(int32_t)legacy_file(c, &stdf[1], (const void*)c->rcx, (uint64_t*)c->rdx, 0)); }
+static void h_sprintf(y0_ctx* c) { uint64_t* ap = home_args(c, 2); RET(c, (uint32_t)(int32_t)sprintf_common(MSVCRT_OPTS, (void*)c->rcx, SIZE_MAX / 4, (const void*)c->rdx, ap, 0)); }
+static void h_swprintf(y0_ctx* c) { uint64_t* ap = home_args(c, 2); RET(c, (uint32_t)(int32_t)sprintf_common(MSVCRT_OPTS, (void*)c->rcx, SIZE_MAX / 8, (const void*)c->rdx, ap, 1)); }
+static void h__snprintf(y0_ctx* c) { uint64_t* ap = home_args(c, 3); RET(c, (uint32_t)(int32_t)sprintf_common(MSVCRT_OPTS, (void*)c->rcx, (size_t)c->rdx, (const void*)c->r8, ap, 0)); }
+static void h__snwprintf(y0_ctx* c) { uint64_t* ap = home_args(c, 3); RET(c, (uint32_t)(int32_t)sprintf_common(MSVCRT_OPTS, (void*)c->rcx, (size_t)c->rdx, (const void*)c->r8, ap, 1)); }
+static void h_vsprintf(y0_ctx* c) { RET(c, (uint32_t)(int32_t)sprintf_common(MSVCRT_OPTS, (void*)c->rcx, SIZE_MAX / 4, (const void*)c->rdx, (uint64_t*)c->r8, 0)); }
+static void h__vsnprintf(y0_ctx* c) { RET(c, (uint32_t)(int32_t)sprintf_common(MSVCRT_OPTS, (void*)c->rcx, (size_t)c->rdx, (const void*)c->r8, (uint64_t*)c->r9, 0)); }
+static void h__vsnwprintf(y0_ctx* c) { RET(c, (uint32_t)(int32_t)sprintf_common(MSVCRT_OPTS, (void*)c->rcx, (size_t)c->rdx, (const void*)c->r8, (uint64_t*)c->r9, 1)); }
+static void h__vscprintf(y0_ctx* c) { RET(c, (uint32_t)(int32_t)sprintf_common(MSVCRT_OPTS, NULL, 0, (const void*)c->rcx, (uint64_t*)c->rdx, 0)); }
+static void h__scprintf(y0_ctx* c) { uint64_t* ap = home_args(c, 1); RET(c, (uint32_t)(int32_t)sprintf_common(MSVCRT_OPTS, NULL, 0, (const void*)c->rcx, ap, 0)); }
 static void h___stdio_common_vfwprintf(y0_ctx* c) { fprintf_common(c, 1, 4); }
 static void h___stdio_common_vfprintf_s(y0_ctx* c) { fprintf_common(c, 0, 4); }
 static void h___stdio_common_vfwprintf_s(y0_ctx* c) { fprintf_common(c, 1, 4); }
@@ -1104,6 +1136,22 @@ static void fscan_common(y0_ctx* c, int wide) {
 }
 static void h___stdio_common_vfscanf(y0_ctx* c) { fscan_common(c, 0); }
 static void h___stdio_common_vfwscanf(y0_ctx* c) { fscan_common(c, 1); }
+static int64_t legacy_sscanf(const void* buf, const void* fmt, uint64_t* ap, int wide) {
+    scansrc sc = { buf, wide, 0, SIZE_MAX, NULL, EOF - 1 };
+    fmtsrc f = { fmt, wide };
+    return vscan(&sc, 0, &f, ap);
+}
+static void h_sscanf(y0_ctx* c) { uint64_t* ap = home_args(c, 2); RET(c, (uint32_t)(int32_t)legacy_sscanf((const void*)c->rcx, (const void*)c->rdx, ap, 0)); }
+static void h_swscanf(y0_ctx* c) { uint64_t* ap = home_args(c, 2); RET(c, (uint32_t)(int32_t)legacy_sscanf((const void*)c->rcx, (const void*)c->rdx, ap, 1)); }
+static void h_fscanf(y0_ctx* c) {
+    uint64_t* ap = home_args(c, 2);
+    cfile* cf = CF(c->rcx);
+    scansrc sc = { NULL, 0, 0, SIZE_MAX, cf, EOF - 1 };
+    fmtsrc f = { (const void*)c->rdx, 0 };
+    int64_t r = vscan(&sc, 0, &f, ap);
+    if (sc.pend != EOF - 1) { cf->ungot = sc.pend; cf->eof = 0; }
+    RET(c, (uint32_t)(int32_t)r);
+}
 
 static void h_fputwc(y0_ctx* c) {
     sink s = { 1, NULL, NULL, 0, 0, CF(c->rdx) };
@@ -2240,17 +2288,16 @@ static void h___CxxFrameHandler(y0_ctx* c) { h___CxxFrameHandler3(c); }
 static void h___std_terminate(y0_ctx* c) { fprintf(stderr, "terminate called\n"); finish(3); }
 static void h___uncaught_exceptions(y0_ctx* c) { RET(c, cxx_uncaught > 0 ? cxx_uncaught : 0); }
 static void h___uncaught_exception(y0_ctx* c) { RET(c, cxx_uncaught > 0); }
-y0_hostfn y0_thunk_fn(uint64_t va);
-static void h__beginthreadex(y0_ctx* c) { y0_thunk_fn(y0_thunk_for("kernel32", "CreateThread"))(c); }
+static void h__beginthreadex(y0_ctx* c) { y0_host_impl("kernel32", "CreateThread")(c); }
 static void h__beginthread(y0_ctx* c) {
     uint64_t* sp = (uint64_t*)c->rsp;
     uint64_t start = c->rcx, stack = (uint32_t)c->rdx, arg = c->r8, s5 = sp[5], s6 = sp[6];
     c->rcx = 0; c->rdx = stack; c->r8 = start; c->r9 = arg; sp[5] = 0; sp[6] = 0;
-    y0_thunk_fn(y0_thunk_for("kernel32", "CreateThread"))(c);
+    y0_host_impl("kernel32", "CreateThread")(c);
     sp[5] = s5; sp[6] = s6;
     if (!c->rax) c->rax = (uint64_t)-1;
 }
-static void h__endthreadex(y0_ctx* c) { y0_hostfn fn = y0_thunk_fn(y0_thunk_for("kernel32", "ExitThread")); fn(c); }
+static void h__endthreadex(y0_ctx* c) { y0_hostfn fn = y0_host_impl("kernel32", "ExitThread"); fn(c); }
 static void h__endthread(y0_ctx* c) { c->rcx = 0; h__endthreadex(c); }
 static void h_system(y0_ctx* c) { RET(c, c->rcx ? (uint32_t)-1 : 0); }
 
@@ -2333,6 +2380,71 @@ static void h___intrinsic_setjmp(y0_ctx* c) { h__setjmp(c); }
 static void h__setjmpex(y0_ctx* c) { h__setjmp(c); }
 static void h___intrinsic_setjmpex(y0_ctx* c) { h__setjmp(c); }
 static void h_setjmp(y0_ctx* c) { h__setjmp(c); }
+static void h___getmainargs(y0_ctx* c) {
+    build_argv();
+    pthread_mutex_lock(&envlk); build_env(); pthread_mutex_unlock(&envlk);
+    if (c->rcx) *(int*)c->rcx = argc_v;
+    if (c->rdx) *(char***)c->rdx = argv_v;
+    if (c->r8) *(char***)c->r8 = environ_v;
+    RET(c, 0);
+}
+static void h___wgetmainargs(y0_ctx* c) {
+    build_argv();
+    pthread_mutex_lock(&envlk); build_env(); pthread_mutex_unlock(&envlk);
+    if (c->rcx) *(int*)c->rcx = argc_v;
+    if (c->rdx) *(wch***)c->rdx = wargv_v;
+    if (c->r8) *(wch***)c->r8 = wenviron_v;
+    RET(c, 0);
+}
+static void h___set_app_type(y0_ctx* c) { h__set_app_type(c); }
+static void h__amsg_exit(y0_ctx* c) { fprintf(stderr, "runtime error R60%02d\n", (int)c->rcx); finish(255); }
+static pthread_mutex_t crt_locks[64];
+static pthread_once_t crt_locks_once = PTHREAD_ONCE_INIT;
+static void crt_locks_init(void) {
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    for (int i = 0; i < 64; i++) pthread_mutex_init(&crt_locks[i], &a);
+}
+static void h__lock(y0_ctx* c) { pthread_once(&crt_locks_once, crt_locks_init); pthread_mutex_lock(&crt_locks[c->rcx & 63]); }
+static void h__unlock(y0_ctx* c) { pthread_once(&crt_locks_once, crt_locks_init); pthread_mutex_unlock(&crt_locks[c->rcx & 63]); }
+static void h__stat(y0_ctx* c) { h__stat64i32(c); }
+static void h__wstat(y0_ctx* c) { h__wstat64i32(c); }
+static void h__fstat(y0_ctx* c) { h__fstat64i32(c); }
+static void h_difftime(y0_ctx* c) { h__difftime64(c); }
+static void h_time(y0_ctx* c) { h__time64(c); }
+static void h_gmtime(y0_ctx* c) { h__gmtime64(c); }
+static void h_localtime(y0_ctx* c) { h__localtime64(c); }
+static void h_mktime(y0_ctx* c) { h__mktime64(c); }
+static void h_ctime(y0_ctx* c) { h__ctime64(c); }
+static void h__ftime(y0_ctx* c) { h__ftime64(c); }
+static char* initenv_v;
+uint64_t y0_crt_data(const char* dll, const char* name) {
+    char d[16];
+    size_t i = 0;
+    for (; dll[i] && dll[i] != '.' && i < sizeof d - 1; i++) d[i] = (char)(dll[i] | 0x20);
+    d[i] = 0;
+    if (strcmp(d, "msvcrt") && strcmp(d, "ucrtbase")) return 0;
+    build_argv();
+    pthread_mutex_lock(&envlk); build_env(); pthread_mutex_unlock(&envlk);
+    pthread_once(&std_once, std_init);
+    (void)initenv_v;
+    if (!strcmp(name, "__argc")) return (uint64_t)&argc_v;
+    if (!strcmp(name, "__argv")) return (uint64_t)&argv_v;
+    if (!strcmp(name, "__wargv")) return (uint64_t)&wargv_v;
+    if (!strcmp(name, "_environ") || !strcmp(name, "__initenv")) return (uint64_t)&environ_v;
+    if (!strcmp(name, "_wenviron") || !strcmp(name, "__winitenv")) return (uint64_t)&wenviron_v;
+    if (!strcmp(name, "_acmdln")) return (uint64_t)&acmdln;
+    if (!strcmp(name, "_wcmdln")) return (uint64_t)&wcmdln;
+    if (!strcmp(name, "_fmode")) return (uint64_t)&fmode_v;
+    if (!strcmp(name, "_commode")) return (uint64_t)&commode_v;
+    if (!strcmp(name, "_iob")) return (uint64_t)stdf;
+    if (!strcmp(name, "_pctype")) { static uint64_t p; p = (uint64_t)ct(); return (uint64_t)&p; }
+    if (!strcmp(name, "__mb_cur_max")) { static int one = 1; return (uint64_t)&one; }
+    if (!strcmp(name, "_timezone")) { tzfill(); return (uint64_t)&tz_timezone; }
+    if (!strcmp(name, "_daylight")) { tzfill(); return (uint64_t)&tz_daylight; }
+    return 0;
+}
 #define E(n) { "ucrtbase", #n, h_##n },
 const y0_export y0_crt_exports[] = {
     E(_errno) E(__doserrno) E(_get_errno) E(_set_errno) E(strerror) E(strerror_s) E(_wcserror) E(perror)
@@ -2412,6 +2524,10 @@ const y0_export y0_crt_exports[] = {
     E(_nextafter) E(_logb) E(_chgsign) E(fma) E(fmaf) E(ldexp) E(ldexpf) E(scalbn) E(scalbnf) E(frexp) E(frexpf) E(modf)
     E(modff) E(remquo) E(ilogb) E(lround) E(llround) E(lrint) E(llrint) E(lroundf) E(lrintf) E(nan) E(nanf) E(_isnan)
     E(_isnanf) E(_finite) E(_finitef) E(_dclass) E(_fdclass) E(_dtest) E(_fdtest) E(_dsign) E(_fdsign) E(_fpclass)
+    E(fprintf) E(fwprintf) E(printf) E(wprintf) E(vfprintf) E(vfwprintf) E(vprintf) E(sprintf) E(swprintf) E(_snprintf)
+    E(_snwprintf) E(vsprintf) E(_vsnprintf) E(_vsnwprintf) E(_vscprintf) E(_scprintf) E(sscanf) E(swscanf) E(fscanf)
+    E(__getmainargs) E(__wgetmainargs) E(__set_app_type) E(_amsg_exit) E(_lock) E(_unlock) E(_stat) E(_wstat) E(_fstat)
+    E(difftime) E(time) E(gmtime) E(localtime) E(mktime) E(ctime) E(_ftime)
     E(_set_SSE2_enable) E(feclearexcept) E(fetestexcept) E(fegetround) E(fesetround) E(fegetenv) E(fesetenv)
 };
 const size_t y0_crt_nexports = sizeof y0_crt_exports / sizeof y0_crt_exports[0];

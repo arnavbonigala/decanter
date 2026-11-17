@@ -55,6 +55,7 @@ static void apply_relocs(y0_image* img, uint32_t rva, uint32_t size, int64_t del
 }
 
 uint64_t y0_module_import(const char* dll, const char* name, uint32_t ord);
+uint64_t y0_crt_data(const char* dll, const char* name);
 static int resolve_imports(y0_image* img, uint32_t rva) {
     int missing = 0;
     for (uint8_t* d = img->base + rva; rd32(d + 12); d += 20) {
@@ -68,6 +69,7 @@ static int resolve_imports(y0_image* img, uint32_t rva) {
             if (e >> 63) { snprintf(ord, sizeof ord, "#%u", (unsigned)(e & 0xffff)); name = ord; }
             else name = (const char*)img->base + (uint32_t)e + 2;
             uint64_t va = y0_module_import(dll, (e >> 63) ? NULL : name, (uint32_t)(e & 0xffff));
+            if (!va && !(e >> 63)) va = y0_crt_data(dll, name);
             if (!va) va = y0_thunk_for(dll, name);
             if (!y0_thunk_implemented(va)) { missing++; if (getenv("Y0_LIST_MISSING")) fprintf(stderr, "missing import %s!%s\n", dll, name); }
             memcpy(iat, &va, 8);
