@@ -88,6 +88,10 @@ void k32_file_init(const char* groot, const char* uroot) {
     snprintf(user_root, sizeof user_root, "%s", uroot);
     snprintf(cwd_win, sizeof cwd_win, "C:\\%s", y0_game_name);
 }
+void k32_set_cwd_from_exe(const char* exe_win_path) {
+    const char* sl = strrchr(exe_win_path, '\\');
+    if (sl && sl - exe_win_path > 2) snprintf(cwd_win, sizeof cwd_win, "%.*s", (int)(sl - exe_win_path), exe_win_path);
+}
 
 static int bad_name_char(char ch) { return ch == '<' || ch == '>' || ch == '"' || ch == '|' || ch == '?' || ch == '*' || (ch > 0 && ch < 32); }
 

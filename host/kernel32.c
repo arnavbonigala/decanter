@@ -1075,6 +1075,8 @@ void y0_k32_init(const char* root, const char* exe_win_path) {
         close(open(d, O_CREAT | O_WRONLY, 0644));
     }
     k32_file_init(root, user_root);
+    void k32_set_cwd_from_exe(const char* exe_win_path);
+    k32_set_cwd_from_exe(exe_win_path);
     snprintf(exe_path, sizeof exe_path, "%s", exe_win_path);
     snprintf(cmdline_a, sizeof cmdline_a, "\"%s\"%s%s", exe_win_path, getenv("Y0_ARGS") ? " " : "", getenv("Y0_ARGS") ? getenv("Y0_ARGS") : "");
     k32_u2w(cmdline_a, cmdline_w, 2048);

@@ -231,10 +231,12 @@ int main(int argc, char** argv) {
     if (!root) { fprintf(stderr, "usage: %s <game dir>\n", argv[0]); return 2; }
     y0_discord_start();
     const char* exe_name = getenv("Y0_EXE_NAME") ? getenv("Y0_EXE_NAME") : "Yakuza0.exe";
-    snprintf(y0_game_name, sizeof y0_game_name, "%.*s", (int)(strcspn(exe_name, ".")), exe_name);
-    char exe[1024], winexe[256];
+    const char* exe_leaf = strrchr(exe_name, '/') ? strrchr(exe_name, '/') + 1 : exe_name;
+    snprintf(y0_game_name, sizeof y0_game_name, "%.*s", (int)(strcspn(exe_leaf, ".")), exe_leaf);
+    char exe[1024], winexe[512];
     snprintf(exe, sizeof exe, "%s/%s", root, exe_name);
     snprintf(winexe, sizeof winexe, "C:\\%s\\%s", y0_game_name, exe_name);
+    for (char* q = winexe; *q; q++) if (*q == '/') *q = '\\';
     y0_k32_init(root, winexe);
     void y0_modules_init(const char* dir);
     y0_modules_init(root);
