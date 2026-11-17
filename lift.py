@@ -208,6 +208,15 @@ class Lifter:
         memops = [o for o in insn.operands if o.type == X.X86_OP_MEM]
         locked = 0xF0 in insn.prefix or (m == "xchg" and memops)
         bitstr = m in ("bt", "bts", "btr", "btc") and len(insn.operands) > 1 and insn.operands[1].type == X.X86_OP_REG
+        if m == "xchg" and memops:
+            mop = memops[0]
+            rop = next(o for o in insn.operands if o.type == X.X86_OP_REG)
+            sz = mop.size
+            t = UT[sz]
+            a = self.addr(mop, insn)
+            return [f"{{uint64_t _la={a};{t} _nv=({t})({self.rd_reg(rop.reg)});{t} _ov;"
+                    f"if(_la&{sz - 1}){{_ov=Y0_LD({t},_la);Y0_ST({t},_la,_nv);}}"
+                    f"else _ov=__atomic_exchange_n(({t}*)_la,_nv,__ATOMIC_SEQ_CST);{self.wr_reg(rop.reg, '(uint64_t)_ov')}}}"]
         if not (locked and memops) or m in ("xadd", "cmpxchg") or bitstr:
             return self._lift_insn(insn, local_labels)
         mop = memops[0]

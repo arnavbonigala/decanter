@@ -34,6 +34,10 @@ void y0_trap(y0_ctx *c, uint64_t va, const char *why) {
     (void)c; (void)va; (void)why;
     _exit(42);
 }
+void y0_fault(y0_ctx *c, uint64_t va, uint32_t code) {
+    (void)c; (void)va; (void)code;
+    _exit(42);
+}
 void y0_dispatch(y0_ctx *c, uint64_t target_va) {
     void (*f)(y0_ctx *) = lookup(target_va - IMAGE_BASE);
     if (!f) _exit(43);
