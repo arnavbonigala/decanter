@@ -127,6 +127,18 @@ def plan_module(img):
                 worklist.add(v)
                 rva_seeds += 1
     print(f"code RVAs in data seeded as functions: {rva_seeds}")
+    if not getattr(img.pe, "DIRECTORY_ENTRY_BASERELOC", None):
+        abs_seeds = 0
+        for name, va, size, ch in img.sections:
+            if ch & 0x20000000:
+                continue
+            end = min(va + size, len(img.mem)) - 7
+            for off in range(va, end, 8):
+                v = struct.unpack_from("<Q", img.mem, off)[0] - base
+                if tlo <= v < thi and v not in pdata_starts and v not in worklist and not inside_known(v):
+                    worklist.add(v)
+                    abs_seeds += 1
+        print(f"absolute code pointers in data of an image without relocations seeded as functions: {abs_seeds}")
     lea_seeds = 0
     for rva in lea_seen:
         if rva not in pdata_starts and not inside_known(rva) and rva not in worklist:
