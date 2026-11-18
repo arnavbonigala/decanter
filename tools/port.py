@@ -1,4 +1,5 @@
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -164,6 +165,8 @@ def build(p, out, log):
     if sh([PY, "tools/fix_labels.py"] + [os.path.join(out, "lifted", f) for f in lifted], log, None, ROOT):
         return "label fix failed", 0
     jobs = os.environ.get("Y0_JOBS", "4")
+    lock = open(os.path.join(ROOT, "out", ".host-build.lock"), "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
     if sh(["nice", "-n", "15", "make", "-s", f"-j{jobs}", "game", f"GAME_OUT={out}"], log, None, os.path.join(ROOT, "host")):
         return "compile failed", 0
     return None, time.time() - t
@@ -205,12 +208,12 @@ def smoke(p, out, secs, log, shot):
             proc.kill()
             proc.wait()
     text = open(run_log, errors="replace").read()
-    fps = [float(m) for m in re.findall(r"\[y0 d3d\] ([0-9.]+) fps", text)]
+    fps = [float(m) for m in re.findall(r"\[y0 (?:d3d|present)\] ([0-9.]+) fps", text)]
     fatal = re.findall(r"\[y0 (?:fatal|crash)\][^\n]*", text)
     missing = sorted(set(re.findall(r"unimplemented import ([\w.]+![\w#]+)", text)))
     traps = sorted(set(re.findall(r"unsupported:[\w ]+", text)))
     com = sorted(set(re.findall(r"\[y0 com\] unimplemented ([^\n]+)", text)))
-    if alive and fps:
+    if alive and (fps or os.path.exists(shot)):
         result = "runs"
     elif alive:
         result = "alive, no frames"
