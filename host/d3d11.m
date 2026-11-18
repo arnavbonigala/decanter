@@ -2487,6 +2487,12 @@ M(ctx_UpdateSubresource) {
         memcpy((uint8_t*)[r->buf contents] + off, data, len);
     } else blit_upload(r, (uint32_t)c->r8, data, (uint32_t)ARG(c, 5), (uint32_t)ARG(c, 6), box);
 }
+static id<MTLTexture> copy_src(res* s, res* d) {
+    if (s->tex.pixelFormat == d->tex.pixelFormat) return s->tex;
+    if (s->tex.sampleCount != d->tex.sampleCount || (s->tex.pixelFormat >= MTLPixelFormatDepth16Unorm && s->tex.pixelFormat <= MTLPixelFormatX24_Stencil8) || (d->tex.pixelFormat >= MTLPixelFormatDepth16Unorm && d->tex.pixelFormat <= MTLPixelFormatX24_Stencil8)) return nil;
+    if (block_bytes(s->format) != block_bytes(d->format) || (!block_bytes(s->format) && pixel_bytes(s->format) != pixel_bytes(d->format))) return nil;
+    return [s->tex newTextureViewWithPixelFormat:d->tex.pixelFormat];
+}
 M(ctx_CopyResource) {
     res* d = R((com_obj*)c->rdx);
     res* s = R((com_obj*)c->r8);
@@ -2494,13 +2500,14 @@ M(ctx_CopyResource) {
     n_copy++;
     if (d->buf && s->buf) { gpu_sync(s); memcpy([d->buf contents], [s->buf contents], d->bytes < s->bytes ? d->bytes : s->bytes); return; }
     if (!d->tex || !s->tex) { n_copy_skip++; return; }
-    if (!(d->tex.pixelFormat == s->tex.pixelFormat && d->tex.width == s->tex.width && d->tex.height == s->tex.height && d->tex.sampleCount == s->tex.sampleCount)) n_copy_skip++;
+    id<MTLTexture> st_ = copy_src(s, d);
+    int ok = st_ && d->tex.width == s->tex.width && d->tex.height == s->tex.height;
+    if (!ok) n_copy_skip++;
     end_enc();
     begin_cmd();
     d->wgen = cmd_gen;
     id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
-    if (d->tex.pixelFormat == s->tex.pixelFormat && d->tex.width == s->tex.width && d->tex.height == s->tex.height && d->tex.sampleCount == s->tex.sampleCount)
-        [bl copyFromTexture:s->tex toTexture:d->tex];
+    if (ok) [bl copyFromTexture:st_ toTexture:d->tex];
     [bl endEncoding];
     stage_capture(d, 0);
 }
@@ -2518,7 +2525,8 @@ M(ctx_CopySubresourceRegion) {
         memmove((uint8_t*)[d->buf contents] + dx, (uint8_t*)[s->buf contents] + so, len);
         return;
     }
-    if (!d || !s || !d->tex || !s->tex || d->tex.pixelFormat != s->tex.pixelFormat) { n_copy_skip++; return; }
+    id<MTLTexture> st_ = d && s && d->tex && s->tex ? copy_src(s, d) : nil;
+    if (!st_) { n_copy_skip++; return; }
     uint32_t dsub = (uint32_t)c->r8, ssub = (uint32_t)ARG(c, 7);
     const uint32_t* box = (const uint32_t*)ARG(c, 8);
     uint32_t smip = ssub % s->mips, sl = ssub / s->mips, dmip = dsub % d->mips, dl = dsub / d->mips;
@@ -2530,7 +2538,7 @@ M(ctx_CopySubresourceRegion) {
     begin_cmd();
     d->wgen = cmd_gen;
     id<MTLBlitCommandEncoder> bl = [cmd blitCommandEncoder];
-    [bl copyFromTexture:s->tex sourceSlice:sl sourceLevel:smip sourceOrigin:so sourceSize:sz toTexture:d->tex destinationSlice:dl
+    [bl copyFromTexture:st_ sourceSlice:sl sourceLevel:smip sourceOrigin:so sourceSize:sz toTexture:d->tex destinationSlice:dl
        destinationLevel:dmip destinationOrigin:MTLOriginMake((uint32_t)c->r9, (uint32_t)ARG(c, 4), 0)];
     [bl endEncoding];
     stage_capture(d, dsub);
