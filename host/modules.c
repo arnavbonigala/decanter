@@ -1,3 +1,5 @@
+#include <unistd.h>
+#include <dirent.h>
 #include "k32.h"
 #include <string.h>
 #include <strings.h>
@@ -40,6 +42,27 @@ static mod_t* by_base(uint64_t base) {
     return NULL;
 }
 
+static int find_file(const char* dir, const char* name, char* out, size_t cap, int depth) {
+    snprintf(out, cap, "%s/%s", dir, name);
+    if (access(out, R_OK) == 0) return 1;
+    DIR* d = opendir(dir);
+    if (!d) return 0;
+    struct dirent* e;
+    int found = 0;
+    while (!found && (e = readdir(d))) {
+        if (e->d_name[0] == '.' || (e->d_type == DT_DIR && (!strcasecmp(e->d_name, "arm64") || !strcasecmp(e->d_name, "x86") || !strcasecmp(e->d_name, "arm")))) continue;
+        snprintf(out, cap, "%s/%s", dir, e->d_name);
+        if (e->d_type == DT_REG && !strcasecmp(e->d_name, name)) found = 1;
+        else if (e->d_type == DT_DIR && depth > 0) {
+            char sub[1100];
+            snprintf(sub, sizeof sub, "%s", out);
+            found = find_file(sub, name, out, cap, depth - 1);
+        }
+    }
+    closedir(d);
+    return found;
+}
+
 void y0_modules_init(const char* dir) {
     pthread_mutexattr_t a;
     pthread_mutexattr_init(&a);
@@ -49,7 +72,7 @@ void y0_modules_init(const char* dir) {
         mod_t* m = &mods[nmods];
         snprintf(m->name, sizeof m->name, "%s", y0_modules[i].name);
         char path[1100];
-        snprintf(path, sizeof path, "%s/%s", dir, m->name);
+        if (!find_file(dir, m->name, path, sizeof path, 4)) snprintf(path, sizeof path, "%s/%s", dir, m->name);
         int r = y0_map_image(path, &m->img, y0_modules[i].base);
         if (r < 0) { fprintf(stderr, "[y0 modules] could not map %s (%d)\n", path, r); continue; }
         m->mapped = 1;
