@@ -115,6 +115,9 @@ def plan_module(img):
             worklist.add(rva)
             reloc_seeds += 1
     print(f"code pointers from relocations seeded as functions: {reloc_seeds}")
+    for rva in [img.pe.OPTIONAL_HEADER.AddressOfEntryPoint] + [e.address for e in getattr(img.pe, "DIRECTORY_ENTRY_EXPORT", type("x", (), {"symbols": []})).symbols]:
+        if rva and text_lo - base <= rva < text_hi - base and rva not in pdata_starts:
+            worklist.add(rva)
     rva_seeds = 0
     tlo, thi = text_lo - base, text_hi - base
     for name, va, size, ch in img.sections:
