@@ -564,7 +564,8 @@ static const char* const known_dlls[] = { "kernel32", "kernelbase", "ntdll", "us
                                           "ws2_32", "winmm", "version", "shlwapi", "dbghelp", "imm32", "setupapi", "hid", "crypt32", "bcrypt",
                                           "winhttp", "wininet", "iphlpapi", "secur32", "psapi", "dwmapi", "uxtheme", "comctl32", "comdlg32",
                                           "powrprof", "xinput1_3", "xinput1_4", "xinput9_1_0", "dinput8", "d3d11", "dxgi", "d3d12", "d3dcompiler_47",
-                                          "d3dcompiler_43", "xaudio2_7", "xaudio2_8", "xaudio2_9", "mfplat", "userenv", "wintrust", "rpcrt4", "dsound", "cfgmgr32", "msimg32" };
+                                          "d3dcompiler_43", "xaudio2_7", "xaudio2_8", "xaudio2_9", "mfplat", "userenv", "wintrust", "rpcrt4", "dsound", "cfgmgr32", "msimg32",
+                                          "vcruntime140", "vcruntime140_1", "msvcrt" };
 uint64_t y0_module_load(const char* name);
 uint64_t y0_module_handle(const char* name);
 int y0_module_free(uint64_t base);
@@ -752,6 +753,9 @@ static void h_GetProcAddress(y0_ctx* c) {
     const y0_export* ex = y0_exports(&n);
     for (size_t i = 0; i < n; i++)
         if (!strcmp(ex[i].name, name)) { RET(c, y0_thunk_for(ex[i].dll, name)); return; }
+    if (!strncmp(name, "__vcrt_", 7))
+        for (size_t i = 0; i < n; i++)
+            if (!strcmp(ex[i].dll, "kernel32") && !strcmp(ex[i].name, name + 7)) { RET(c, y0_thunk_for("vcruntime140", name)); return; }
     y0_log("GetProcAddress(%s) not available", name);
     SETERR(127);
     RET(c, 0);
