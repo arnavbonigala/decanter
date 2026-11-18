@@ -27,3 +27,4 @@ hs_tri:hs_6_0
 ds_tri:ds_6_0
 hs_quad:hs_6_0
 ds_quad:ds_6_0
+vs_ik:vs_6_0

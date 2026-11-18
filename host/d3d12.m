@@ -893,35 +893,38 @@ static void gs_draw(rp12* p, int indexed, uint32_t count, uint32_t first, int32_
         [p->re drawIndexedPrimitives:ptype indexCount:nidx indexType:MTLIndexTypeUInt32 indexBuffer:idxb indexBufferOffset:0];
     }
 }
+static void do_draw(rp12* p, uint32_t vc, uint32_t ic, uint32_t sv, uint32_t si) {
+    MTLPrimitiveType pt;
+    if (vc && ic && p->pso && (p->pso->gs_cps || p->pso->hs_cps)) { gs_draw(p, 0, vc, sv, 0, ic, si); return; }
+    if (!vc || !ic || !prim(p->topo, &pt) || !prepare_draw(p)) return;
+    [p->re drawPrimitives:pt vertexStart:sv vertexCount:vc instanceCount:ic baseInstance:si];
+}
+static void do_draw_indexed(rp12* p, uint32_t n, uint32_t ic, uint32_t si, int32_t bv, uint32_t sinst) {
+    MTLPrimitiveType pt;
+    if (n && ic && p->pso && (p->pso->gs_cps || p->pso->hs_cps)) { gs_draw(p, 1, n, si, bv, ic, sinst); return; }
+    if (!n || !ic || !prim(p->topo, &pt)) return;
+    uint64_t off = 0;
+    r12* ib = va_find(p->ib.va, &off);
+    if (!ib || !ib->buf || !prepare_draw(p)) return;
+    int i16 = p->ib.fmt == 57;
+    [p->re drawIndexedPrimitives:pt indexCount:n indexType:i16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32 indexBuffer:ib->buf indexBufferOffset:off + (uint64_t)si * (i16 ? 2 : 4) instanceCount:ic baseVertex:bv baseInstance:sinst];
+}
+static void do_dispatch(rp12* p, uint32_t x, uint32_t y, uint32_t z) {
+    if (!x || !y || !z || !prepare_dispatch(p)) return;
+    [p->ce dispatchThreadgroups:MTLSizeMake(x, y, z) threadsPerThreadgroup:p->pso->tg];
+}
 M(cl_DrawInstanced) {
     uint32_t vc = (uint32_t)c->rdx, ic = (uint32_t)c->r8, sv = (uint32_t)c->r9, si = (uint32_t)ARG(c, 4);
-    REC(LST(c), {
-        MTLPrimitiveType pt;
-        if (vc && ic && p->pso && (p->pso->gs_cps || p->pso->hs_cps)) { gs_draw(p, 0, vc, sv, 0, ic, si); return; }
-        if (!vc || !ic || !prim(p->topo, &pt) || !prepare_draw(p)) return;
-        [p->re drawPrimitives:pt vertexStart:sv vertexCount:vc instanceCount:ic baseInstance:si];
-    });
+    REC(LST(c), { do_draw(p, vc, ic, sv, si); });
 }
 M(cl_DrawIndexedInstanced) {
     uint32_t n = (uint32_t)c->rdx, ic = (uint32_t)c->r8, si = (uint32_t)c->r9, sinst = (uint32_t)ARG(c, 5);
     int32_t bv = (int32_t)ARG(c, 4);
-    REC(LST(c), {
-        MTLPrimitiveType pt;
-        if (n && ic && p->pso && (p->pso->gs_cps || p->pso->hs_cps)) { gs_draw(p, 1, n, si, bv, ic, sinst); return; }
-        if (!n || !ic || !prim(p->topo, &pt)) return;
-        uint64_t off = 0;
-        r12* ib = va_find(p->ib.va, &off);
-        if (!ib || !ib->buf || !prepare_draw(p)) return;
-        int i16 = p->ib.fmt == 57;
-        [p->re drawIndexedPrimitives:pt indexCount:n indexType:i16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32 indexBuffer:ib->buf indexBufferOffset:off + (uint64_t)si * (i16 ? 2 : 4) instanceCount:ic baseVertex:bv baseInstance:sinst];
-    });
+    REC(LST(c), { do_draw_indexed(p, n, ic, si, bv, sinst); });
 }
 M(cl_Dispatch) {
     uint32_t x = (uint32_t)c->rdx, y = (uint32_t)c->r8, z = (uint32_t)c->r9;
-    REC(LST(c), {
-        if (!x || !y || !z || !prepare_dispatch(p)) return;
-        [p->ce dispatchThreadgroups:MTLSizeMake(x, y, z) threadsPerThreadgroup:p->pso->tg];
-    });
+    REC(LST(c), { do_dispatch(p, x, y, z); });
 }
 M(cl_CopyBufferRegion) {
     r12* d = RS(c->rdx);
@@ -1224,6 +1227,75 @@ M(cl_SetPredication) {}
 M(cl_SetMarker) {}
 M(cl_BeginEvent) {}
 M(cl_EndEvent) {}
+static void ind_multi(rp12* p, sig12* s, uint32_t maxc, r12* ab, uint64_t aoff, r12* cnt, uint64_t coff) {
+    if (!ab || !ab->buf || !maxc || aoff >= ab->buf.length) return;
+    uint64_t len = (uint64_t)maxc * s->stride;
+    if (len > ab->buf.length - aoff) len = ab->buf.length - aoff;
+    id<MTLBuffer> st = [dev newBufferWithLength:(NSUInteger)len + 4 options:MTLResourceStorageModeShared];
+    id<MTLBlitCommandEncoder> e = blit_enc(p);
+    [e copyFromBuffer:ab->buf sourceOffset:aoff toBuffer:st destinationOffset:0 size:(NSUInteger)len];
+    if (cnt && cnt->buf) [e copyFromBuffer:cnt->buf sourceOffset:coff toBuffer:st destinationOffset:(NSUInteger)len size:4];
+    end_enc(p);
+    id<MTLCommandQueue> q = p->cb.commandQueue;
+    [p->cb commit];
+    [p->cb waitUntilCompleted];
+    p->cb = [q commandBuffer];
+    const uint8_t* a = st.contents;
+    uint32_t n = (uint32_t)(len / s->stride);
+    if (cnt && cnt->buf && *(const uint32_t*)(a + len) < n) n = *(const uint32_t*)(a + len);
+    int gi = s->args[s->nargs - 1].Type == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH ? 1 : 0;
+    uint64_t saved_p[64];
+    uint32_t saved_k[64];
+    memcpy(saved_p, p->p[gi], sizeof saved_p);
+    memcpy(saved_k, p->k[gi], sizeof saved_k);
+    __typeof__(p->vb) saved_vb;
+    memcpy(saved_vb, p->vb, sizeof saved_vb);
+    __typeof__(p->ib) saved_ib = p->ib;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t* r = a + (uint64_t)i * s->stride;
+        uint32_t off = 0;
+        for (uint32_t j = 0; j < s->nargs; j++) {
+            const D3D12_INDIRECT_ARGUMENT_DESC* d = &s->args[j];
+            const uint32_t* w = (const uint32_t*)(r + off);
+            switch (d->Type) {
+            case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW: do_draw(p, w[0], w[1], w[2], w[3]); off += 16; break;
+            case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED: do_draw_indexed(p, w[0], w[1], w[2], (int32_t)w[3], w[4]); off += 20; break;
+            case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH: do_dispatch(p, w[0], w[1], w[2]); off += 12; break;
+            case D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW: {
+                uint32_t sl = d->VertexBuffer.Slot;
+                if (sl < 16) { memcpy(&p->vb[sl].va, w, 8); p->vb[sl].size = w[2]; p->vb[sl].stride = w[3]; }
+                off += 16;
+                break;
+            }
+            case D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW: memcpy(&p->ib.va, w, 8); p->ib.size = w[2]; p->ib.fmt = w[3]; off += 16; break;
+            case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT: {
+                rsig12* rs = p->rs[gi];
+                uint32_t pi = d->Constant.RootParameterIndex, dst = d->Constant.DestOffsetIn32BitValues, nk = d->Constant.Num32BitValuesToSet;
+                if (rs && pi < (uint32_t)rs->n)
+                    for (uint32_t k = 0; k < nk && rs->p[pi].koff + dst + k < 64; k++) p->k[gi][rs->p[pi].koff + dst + k] = w[k];
+                off += nk * 4;
+                break;
+            }
+            case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW: case D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW: case D3D12_INDIRECT_ARGUMENT_TYPE_UNORDERED_ACCESS_VIEW: {
+                uint32_t pi = d->ConstantBufferView.RootParameterIndex;
+                if (pi < 64) memcpy(&p->p[gi][pi], w, 8);
+                off += 8;
+                break;
+            }
+            default: {
+                static int warned;
+                if (!warned++) fprintf(stderr, "[y0 d3d12] ExecuteIndirect argument type %u not supported\n", d->Type);
+                j = s->nargs;
+                break;
+            }
+            }
+        }
+    }
+    memcpy(p->p[gi], saved_p, sizeof saved_p);
+    memcpy(p->k[gi], saved_k, sizeof saved_k);
+    memcpy(p->vb, saved_vb, sizeof saved_vb);
+    p->ib = saved_ib;
+}
 M(cl_ExecuteIndirect) {
     com_obj* so = O(c->rdx);
     if (!so) return;
@@ -1233,9 +1305,9 @@ M(cl_ExecuteIndirect) {
     uint64_t aoff = ARG(c, 4);
     r12* cb = RS(ARG(c, 5));
     uint64_t coff = ARG(c, 6);
+    if (!s->nargs || !s->stride) return;
     if (s->nargs != 1 || s->args[0].Type > 2) {
-        static int warned;
-        if (!warned++) fprintf(stderr, "[y0 d3d12] ExecuteIndirect with %u arguments (first type %u) not supported\n", s->nargs, s->nargs ? s->args[0].Type : 0);
+        REC(LST(c), { ind_multi(p, s, maxc, ab, aoff, cb, coff); });
         return;
     }
     uint32_t type = s->args[0].Type, stride = s->stride;

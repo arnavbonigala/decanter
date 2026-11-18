@@ -94,6 +94,9 @@ CP hs_quad(InputPatch<CP, 4> p, uint id : SV_OutputControlPointID) { return p[id
     VO o; o.pos = lerp(lerp(p[0].pos, p[1].pos, uv.x), lerp(p[3].pos, p[2].pos, uv.x), uv.y); o.col = float4(uv, p[0].col.z, 1); return o;
 }
 
+cbuffer IK : register(b0) { float4 ikcol; float2 ikoff; };
+VD vs_ik(float2 p : POSITION) { VD o; o.pos = float4(p + ikoff, 0, 1); o.col = ikcol; return o; }
+
 #if __SHADER_TARGET_MAJOR > 6 || __SHADER_TARGET_MINOR >= 6
 cbuffer HK : register(b0) { uint hk_tex; uint hk_samp; uint hk_buf; uint hk_out; uint hk_cb; };
 [numthreads(16, 1, 1)]
