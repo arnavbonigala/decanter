@@ -67,6 +67,7 @@ out/build/y0game /path/to/Yakuza0
 | `Y0_ASSUME_ACTIVE=1` | Keep running while the window is in the background |
 | `Y0_CS=0` | Replay Direct3D calls on the game thread instead of a separate thread |
 | `Y0_TRACE=1` | Log every imported API call |
+| `Y0_SHOT=<file.png>` | Save the presented frame every two seconds, also in headless runs |
 | `Y0_PASSPROF=1` | Print per-pass GPU timings |
 | `Y0_LABELS=1` | Name render passes for Metal System Trace (`tools/gputrace.sh` ranks them) |
 
