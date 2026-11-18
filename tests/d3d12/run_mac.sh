@@ -9,7 +9,7 @@ if [ "${1:-}" = "--build" ]; then
 fi
 rm -rf mac && mkdir mac
 rm -f build/*.bin build/d12t.log
-Y0_EXE_NAME=d12t.exe Y0_NO_DISCORD=1 ./build/out/build/y0game "$PWD/build" > mac/run.log 2>&1 &
+Y0_HEADLESS=1 Y0_EXE_NAME=d12t.exe Y0_NO_DISCORD=1 ./build/out/build/y0game "$PWD/build" > mac/run.log 2>&1 &
 p=$!
 for i in $(seq 60); do kill -0 $p 2>/dev/null || break; sleep 1; done
 kill -9 $p 2>/dev/null

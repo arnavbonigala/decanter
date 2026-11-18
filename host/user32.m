@@ -216,6 +216,7 @@ static void send_pos(y0_ctx* c, wnd* w, uint32_t msg, uint32_t flags) {
 static int ever_active;
 static int user_away(void) { return ever_active && ![NSApp isActive]; }
 
+static int headless;
 static void show_window(y0_ctx* c, wnd* w, int cmd) {
     int was = w->visible;
     if (cmd == 0) {
@@ -235,7 +236,9 @@ static void show_window(y0_ctx* c, wnd* w, int cmd) {
         send_pos(c, w, WM_WINDOWPOSCHANGING, 0x40);
         w->visible = 1;
     }
-    if (noact) {
+    if (headless) {
+        activate(c, w);
+    } else if (noact) {
         [w->ns orderFront:nil];
     } else if (user_away()) {
         if (!was) [w->ns orderFront:nil];
@@ -268,7 +271,8 @@ static void app_init(void) {
     if (done) return;
     done = 1;
     [NSApplication sharedApplication];
-    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    headless = getenv("Y0_HEADLESS") != NULL;
+    [NSApp setActivationPolicy:headless ? NSApplicationActivationPolicyProhibited : NSApplicationActivationPolicyRegular];
     [NSApp finishLaunching];
     assume_active = getenv("Y0_ASSUME_ACTIVE") != NULL;
     [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification* n) {
@@ -276,7 +280,7 @@ static void app_init(void) {
         if (fs_pending >= 0) { int on = fs_pending; fs_pending = -1; y0_window_fullscreen(fs_pending_hwnd, on); }
     }];
     CGSetLocalEventsSuppressionInterval(0.0);
-    [NSApp activateIgnoringOtherApps:YES];
+    if (!headless) [NSApp activateIgnoringOtherApps:YES];
 }
 
 static wnd* front_window(void) {
