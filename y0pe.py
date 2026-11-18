@@ -28,7 +28,9 @@ class Image:
             self.mem[s.VirtualAddress:s.VirtualAddress + n] = raw[:n]
             self.sections.append((s.Name.rstrip(b"\0").decode(), s.VirtualAddress,
                                   max(s.Misc_VirtualSize, s.SizeOfRawData), s.Characteristics))
-        self.text = next(x for x in self.sections if x[0] == ".text")
+        ex = [x for x in self.sections if x[3] & 0x20000000] or [next(x for x in self.sections if x[0] == ".text")]
+        lo = min(x[1] for x in ex)
+        self.text = (".text", lo, max(x[1] + x[2] for x in ex) - lo, ex[0][3])
         delta = self.base - self.preferred
         if delta:
             for blk in getattr(self.pe, "DIRECTORY_ENTRY_BASERELOC", []):
