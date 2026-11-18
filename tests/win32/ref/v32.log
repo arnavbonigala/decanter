@@ -175,4 +175,77 @@ loopback len 448 oper 1 name nonempty 1 desc nonempty 1 physlen 0 ipv4 1 ipv6 1
 loopback adapters 1
 gaa inet 0 only v4 1
 gaa bad family 87
+== security
+initacl 1
+initacl small 0 err 122
+valid empty 1
+add allowed 1
+add denied 1
+add allowed ex 1
+built acl rev 2 size 256 count 3
+built  ace 0 type 0 flags 0 size 20 mask 1f01ff sid S-1-1-0
+built  ace 1 type 1 flags 0 size 24 mask 2 sid S-1-5-32-545
+built  ace 2 type 0 flags 3 size 24 mask 80000000 sid S-1-5-32-544
+aclinfo 1 count 3 used 76 free 180
+aclrev 1 2
+getace oob 0 err 87
+add full 0 err 1344
+addace 1
+copied acl rev 2 size 128 count 1
+copied  ace 0 type 0 flags 0 size 20 mask 1f01ff sid S-1-1-0
+initsd 1 rev 1 ctl 0
+setdacl 1 ctl 4
+getdacl 1 present 1 def 0 same 1
+setowner 1 ctl 5
+getowner 1 same 1 def 1
+setgroup 1
+valid sd 1 len 328
+getctl 1 5 rev 1
+cleardacl ctl 1
+trustee multi 1 op 0 form 0 type 0 name 1
+setentries new 0
+new acl rev 2 size 52 count 2
+new  ace 0 type 1 flags 3 size 24 mask 2 sid S-1-5-32-545
+new  ace 1 type 0 flags 0 size 20 mask 80000000 sid S-1-1-0
+effective everyone 0 0
+effective users 0 0
+effective2 everyone 0 1f01ff
+effective2 users 0 1f01fd
+effective2 admins 0 1f01ff
+effective2 system 0 1f01ff
+setentries merge 0
+merged acl rev 2 size 256 count 3
+merged  ace 0 type 1 flags 0 size 24 mask 2 sid S-1-5-32-545
+merged  ace 1 type 0 flags 3 size 24 mask 80000000 sid S-1-5-32-544
+merged  ace 2 type 0 flags 0 size 20 mask 1 sid S-1-1-0
+setentries grant existing 0
+granted acl rev 2 size 280 count 4
+granted  ace 0 type 0 flags 0 size 20 mask 1f01ff sid S-1-1-0
+granted  ace 1 type 1 flags 0 size 24 mask 2 sid S-1-5-32-545
+granted  ace 2 type 0 flags 3 size 24 mask 80000000 sid S-1-5-32-544
+granted  ace 3 type 0 flags 0 size 24 mask 2 sid S-1-5-32-544
+setentries none 0
+none acl null
+lookup everyone 'Everyone' '' 8 0 use 5
+lookup users 'Users' 'BUILTIN' 5 7 use 4
+lookup admins 'Administrators' 'BUILTIN' 14 7 use 4
+lookup system 'SYSTEM' 'NT AUTHORITY' 6 12 use 5
+lookup auth 'Authenticated Users' 'NT AUTHORITY' 19 12 use 5
+lookup unknown fail err 1332
+lookup small 0 err 122 need 7 13
+lookup self 1 same name 1 use 1
+duptoken 1
+toktype 1 2
+toktype primary 1 1
+threadtoken before 0 err 1008
+impersonate 1
+threadtoken during 1
+revert 1
+threadtoken after 0 err 1008
+impersonate bad 0 err 6
+mapgeneric 12019f
+getnamedsec 0 owner valid 1 dacl 1 sd 1 inside 1
+getnamedsec missing 2
+setnamedsec 0
+setnamedsec missing 2
 == done

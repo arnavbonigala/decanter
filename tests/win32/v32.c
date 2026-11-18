@@ -5,6 +5,8 @@
 #include <windows.h>
 #include <oleauto.h>
 #include <psapi.h>
+#include <aclapi.h>
+#include <sddl.h>
 
 static HANDLE lg;
 static void L(const char* fmt, ...) {
@@ -527,6 +529,207 @@ static void test_net(void) {
     WSACleanup();
 }
 
+static void dump_acl(const char* tag, PACL acl) {
+    if (!acl) { L("%s acl null", tag); return; }
+    L("%s acl rev %u size %u count %u", tag, acl->AclRevision, acl->AclSize, acl->AceCount);
+    for (DWORD i = 0; i < acl->AceCount; i++) {
+        ACE_HEADER* h = NULL;
+        GetAce(acl, i, (void**)&h);
+        ACCESS_ALLOWED_ACE* a = (ACCESS_ALLOWED_ACE*)h;
+        char s[96] = "?";
+        LPSTR ss = NULL;
+        if (ConvertSidToStringSidA((PSID)&a->SidStart, &ss)) { lstrcpynA(s, ss, sizeof s); LocalFree(ss); }
+        L("%s  ace %u type %u flags %x size %u mask %x sid %s", tag, i, h->AceType, h->AceFlags, h->AceSize, a->Mask, s);
+    }
+}
+static void lookup(const char* tag, PSID sid) {
+    WCHAR n[64], d[64];
+    DWORD nn = 64, dn = 64;
+    SID_NAME_USE use = 0;
+    SetLastError(0);
+    BOOL ok = LookupAccountSidW(NULL, sid, n, &nn, d, &dn, &use);
+    if (ok) L("lookup %s '%S' '%S' %u %u use %u", tag, n, d, nn, dn, use);
+    else L("lookup %s fail err %u", tag, GetLastError());
+}
+static void test_security(void) {
+    SID_IDENTIFIER_AUTHORITY world = SECURITY_WORLD_SID_AUTHORITY, nt = SECURITY_NT_AUTHORITY;
+    PSID everyone, users, admins, system, auth, unknown;
+    AllocateAndInitializeSid(&world, 1, SECURITY_WORLD_RID, 0, 0, 0, 0, 0, 0, 0, &everyone);
+    AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_USERS, 0, 0, 0, 0, 0, 0, &users);
+    AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins);
+    AllocateAndInitializeSid(&nt, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &system);
+    AllocateAndInitializeSid(&nt, 1, SECURITY_AUTHENTICATED_USER_RID, 0, 0, 0, 0, 0, 0, 0, &auth);
+    AllocateAndInitializeSid(&nt, 4, 21, 1, 2, 3, 0, 0, 0, 0, &unknown);
+    BYTE ab[256];
+    PACL acl = (PACL)ab;
+    L("initacl %d", InitializeAcl(acl, sizeof ab, ACL_REVISION));
+    L("initacl small %d err %u", InitializeAcl((PACL)ab, 4, ACL_REVISION), GetLastError());
+    InitializeAcl(acl, sizeof ab, ACL_REVISION);
+    L("valid empty %d", IsValidAcl(acl));
+    L("add allowed %d", AddAccessAllowedAce(acl, ACL_REVISION, 0x1F01FF, everyone));
+    L("add denied %d", AddAccessDeniedAce(acl, ACL_REVISION, FILE_WRITE_DATA, users));
+    L("add allowed ex %d", AddAccessAllowedAceEx(acl, ACL_REVISION, CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE, GENERIC_READ, admins));
+    dump_acl("built", acl);
+    ACL_SIZE_INFORMATION si;
+    L("aclinfo %d count %u used %u free %u", GetAclInformation(acl, &si, sizeof si, AclSizeInformation), si.AceCount, si.AclBytesInUse, si.AclBytesFree);
+    ACL_REVISION_INFORMATION ri;
+    L("aclrev %d %u", GetAclInformation(acl, &ri, sizeof ri, AclRevisionInformation), ri.AclRevision);
+    void* ap = NULL;
+    SetLastError(0);
+    L("getace oob %d err %u", GetAce(acl, 9, &ap), GetLastError());
+    BYTE tiny[16];
+    InitializeAcl((PACL)tiny, sizeof tiny, ACL_REVISION);
+    SetLastError(0);
+    L("add full %d err %u", AddAccessAllowedAce((PACL)tiny, ACL_REVISION, 1, everyone), GetLastError());
+    BYTE ab2[128];
+    InitializeAcl((PACL)ab2, sizeof ab2, ACL_REVISION);
+    ACE_HEADER* first = NULL;
+    GetAce(acl, 0, (void**)&first);
+    L("addace %d", AddAce((PACL)ab2, ACL_REVISION, MAXDWORD, first, first->AceSize));
+    dump_acl("copied", (PACL)ab2);
+
+    SECURITY_DESCRIPTOR sd;
+    L("initsd %d rev %u ctl %x", InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION), sd.Revision, sd.Control);
+    L("setdacl %d ctl %x", SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE), sd.Control);
+    BOOL present = 0, def = 1;
+    PACL got = NULL;
+    L("getdacl %d present %d def %d same %d", GetSecurityDescriptorDacl(&sd, &present, &got, &def), present, def, got == acl);
+    L("setowner %d ctl %x", SetSecurityDescriptorOwner(&sd, admins, TRUE), sd.Control);
+    PSID own = NULL;
+    L("getowner %d same %d def %d", GetSecurityDescriptorOwner(&sd, &own, &def), own == admins, def);
+    L("setgroup %d", SetSecurityDescriptorGroup(&sd, users, FALSE));
+    L("valid sd %d len %u", IsValidSecurityDescriptor(&sd), GetSecurityDescriptorLength(&sd));
+    SECURITY_DESCRIPTOR_CONTROL ctl = 0;
+    DWORD sdrev = 0;
+    L("getctl %d %x rev %u", GetSecurityDescriptorControl(&sd, &ctl, &sdrev), ctl, sdrev);
+    SetSecurityDescriptorDacl(&sd, FALSE, NULL, FALSE);
+    L("cleardacl ctl %x", sd.Control);
+
+    TRUSTEE_W tr;
+    memset(&tr, 0xcc, sizeof tr);
+    BuildTrusteeWithSidW(&tr, everyone);
+    L("trustee multi %d op %u form %u type %u name %d", tr.pMultipleTrustee == NULL, tr.MultipleTrusteeOperation, tr.TrusteeForm, tr.TrusteeType, tr.ptstrName == (LPWSTR)everyone);
+    EXPLICIT_ACCESS_W ea[2];
+    memset(ea, 0, sizeof ea);
+    ea[0].grfAccessPermissions = GENERIC_READ;
+    ea[0].grfAccessMode = GRANT_ACCESS;
+    ea[0].grfInheritance = NO_INHERITANCE;
+    BuildTrusteeWithSidW(&ea[0].Trustee, everyone);
+    ea[1].grfAccessPermissions = FILE_WRITE_DATA;
+    ea[1].grfAccessMode = DENY_ACCESS;
+    ea[1].grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    BuildTrusteeWithSidW(&ea[1].Trustee, users);
+    PACL na = NULL;
+    L("setentries new %u", SetEntriesInAclW(2, ea, NULL, &na));
+    dump_acl("new", na);
+    DWORD mask = 0;
+    BuildTrusteeWithSidW(&tr, everyone);
+    L("effective everyone %u %x", GetEffectiveRightsFromAclW(na, &tr, &mask), mask);
+    BuildTrusteeWithSidW(&tr, users);
+    L("effective users %u %x", GetEffectiveRightsFromAclW(na, &tr, &mask), mask);
+    LocalFree(na);
+    DWORD eb[32];
+    InitializeAcl((PACL)eb, sizeof eb, ACL_REVISION);
+    AddAccessDeniedAce((PACL)eb, ACL_REVISION, FILE_WRITE_DATA, users);
+    AddAccessAllowedAce((PACL)eb, ACL_REVISION, 0x1F01FF, everyone);
+    AddAccessAllowedAce((PACL)eb, ACL_REVISION, FILE_READ_DATA | DELETE, admins);
+    GetAclInformation((PACL)eb, &si, sizeof si, AclSizeInformation);
+    ((PACL)eb)->AclSize = (WORD)si.AclBytesInUse;
+    BuildTrusteeWithSidW(&tr, everyone);
+    L("effective2 everyone %u %x", GetEffectiveRightsFromAclW((PACL)eb, &tr, &mask), mask);
+    BuildTrusteeWithSidW(&tr, users);
+    L("effective2 users %u %x", GetEffectiveRightsFromAclW((PACL)eb, &tr, &mask), mask);
+    BuildTrusteeWithSidW(&tr, admins);
+    L("effective2 admins %u %x", GetEffectiveRightsFromAclW((PACL)eb, &tr, &mask), mask);
+    BuildTrusteeWithSidW(&tr, system);
+    L("effective2 system %u %x", GetEffectiveRightsFromAclW((PACL)eb, &tr, &mask), mask);
+    memset(ea, 0, sizeof ea);
+    ea[0].grfAccessPermissions = 0x1;
+    ea[0].grfAccessMode = SET_ACCESS;
+    BuildTrusteeWithSidW(&ea[0].Trustee, everyone);
+    ea[1].grfAccessMode = REVOKE_ACCESS;
+    BuildTrusteeWithSidW(&ea[1].Trustee, users);
+    na = NULL;
+    L("setentries merge %u", SetEntriesInAclW(2, ea, acl, &na));
+    dump_acl("merged", na);
+    LocalFree(na);
+    memset(ea, 0, sizeof ea);
+    ea[0].grfAccessPermissions = 0x2;
+    ea[0].grfAccessMode = GRANT_ACCESS;
+    BuildTrusteeWithSidW(&ea[0].Trustee, admins);
+    na = NULL;
+    L("setentries grant existing %u", SetEntriesInAclW(1, ea, acl, &na));
+    dump_acl("granted", na);
+    LocalFree(na);
+    na = NULL;
+    L("setentries none %u", SetEntriesInAclW(0, NULL, NULL, &na));
+    dump_acl("none", na);
+    if (na) LocalFree(na);
+
+    lookup("everyone", everyone);
+    lookup("users", users);
+    lookup("admins", admins);
+    lookup("system", system);
+    lookup("auth", auth);
+    lookup("unknown", unknown);
+    WCHAR n[2], d[2];
+    DWORD nn = 2, dn = 2;
+    SID_NAME_USE use;
+    SetLastError(0);
+    L("lookup small %d err %u need %u %u", LookupAccountSidW(NULL, system, n, &nn, d, &dn, &use), GetLastError(), nn, dn);
+    HANDLE tok = NULL;
+    OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &tok);
+    BYTE tu[256];
+    DWORD tl = 0;
+    GetTokenInformation(tok, TokenUser, tu, sizeof tu, &tl);
+    PSID me = ((TOKEN_USER*)tu)->User.Sid;
+    WCHAR un[64], dom[64], gu[64];
+    DWORD unl = 64, doml = 64, gul = 64;
+    GetUserNameW(gu, &gul);
+    L("lookup self %d same name %d use %u", LookupAccountSidW(NULL, me, un, &unl, dom, &doml, &use), !lstrcmpiW(un, gu), use);
+    HANDLE dup = NULL;
+    L("duptoken %d", DuplicateToken(tok, SecurityImpersonation, &dup));
+    TOKEN_TYPE tt = 0;
+    L("toktype %d %u", GetTokenInformation(dup, TokenType, &tt, sizeof tt, &tl), tt);
+    L("toktype primary %d %u", GetTokenInformation(tok, TokenType, &tt, sizeof tt, &tl), tt);
+    HANDLE th = NULL;
+    SetLastError(0);
+    L("threadtoken before %d err %u", OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &th), GetLastError());
+    L("impersonate %d", ImpersonateLoggedOnUser(dup));
+    L("threadtoken during %d", OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &th));
+    if (th) CloseHandle(th);
+    L("revert %d", RevertToSelf());
+    SetLastError(0);
+    L("threadtoken after %d err %u", OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &th), GetLastError());
+    SetLastError(0);
+    L("impersonate bad %d err %u", ImpersonateLoggedOnUser((HANDLE)0x1234), GetLastError());
+    CloseHandle(dup);
+    CloseHandle(tok);
+    GENERIC_MAPPING gm = { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
+    DWORD m = GENERIC_READ | GENERIC_WRITE | 0x10;
+    MapGenericMask(&m, &gm);
+    L("mapgeneric %x", m);
+
+    HANDLE f = CreateFileW(L"v32_sec.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    CloseHandle(f);
+    PSID owner = NULL;
+    PACL dacl = NULL;
+    PSECURITY_DESCRIPTOR psd = NULL;
+    DWORD r = GetNamedSecurityInfoW(L"v32_sec.txt", SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, NULL, &dacl, NULL, &psd);
+    L("getnamedsec %u owner valid %d dacl %d sd %d inside %d", r, owner && IsValidSid(owner), dacl != NULL, psd != NULL, (BYTE*)owner > (BYTE*)psd && (BYTE*)owner < (BYTE*)psd + GetSecurityDescriptorLength(psd));
+    LocalFree(psd);
+    L("getnamedsec missing %u", GetNamedSecurityInfoW(L"v32_nosuch.txt", SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &psd));
+    L("setnamedsec %u", SetNamedSecurityInfoW((LPWSTR)L"v32_sec.txt", SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL));
+    L("setnamedsec missing %u", SetNamedSecurityInfoW((LPWSTR)L"v32_nosuch.txt", SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL));
+    DeleteFileW(L"v32_sec.txt");
+    FreeSid(everyone);
+    FreeSid(users);
+    FreeSid(admins);
+    FreeSid(system);
+    FreeSid(auth);
+    FreeSid(unknown);
+}
+
 int main(void) {
     lg = CreateFileA("v32.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     L("== safearray");
@@ -537,6 +740,8 @@ int main(void) {
     test_process();
     L("== net");
     test_net();
+    L("== security");
+    test_security();
     L("== done");
     CloseHandle(lg);
     return 0;

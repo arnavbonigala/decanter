@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 
@@ -750,7 +751,6 @@ static void h_OpenProcessToken(y0_ctx* c) {
     *(uint64_t*)c->r8 = k32_handle_new(H_TOKEN);
     RET(c, 1);
 }
-static void h_OpenThreadToken(y0_ctx* c) { SETERR(1008); RET(c, 0); }
 static void h_GetTokenInformation(y0_ctx* c) {
     hobj* o = k32_hget_type(c->rcx, H_TOKEN);
     uint32_t cls = (uint32_t)c->rdx, cap = (uint32_t)c->r9;
@@ -771,6 +771,10 @@ static void h_GetTokenInformation(y0_ctx* c) {
             memset(out + 12, 0, 4);
             memcpy(out + 16, sid, sl);
         }
+    } else if (cls == 8 || (cls == 9 && o->flags)) {
+        uint32_t v = cls == 8 ? (o->flags ? 2 : 1) : o->flags - 1;
+        n = 4;
+        if (cap >= n && out) memcpy(out, &v, 4);
     } else if (cls == 20 || cls == 18) {
         uint32_t v = cls == 20 ? 0 : 1;
         memcpy(buf, &v, 4);
@@ -875,9 +879,283 @@ static void h_ConvertSidToStringSidA(y0_ctx* c) {
 static void h_LookupPrivilegeValueW(y0_ctx* c) { uint32_t l[2] = { 20, 0 }; memcpy((void*)c->r8, l, 8); RET(c, 1); }
 static void h_LookupPrivilegeValueA(y0_ctx* c) { h_LookupPrivilegeValueW(c); }
 static void h_AdjustTokenPrivileges(y0_ctx* c) { SETERR(0); RET(c, 1); }
-static void h_InitializeSecurityDescriptor(y0_ctx* c) { memset((void*)c->rcx, 0, 40); *(uint8_t*)c->rcx = 1; RET(c, 1); }
-static void h_SetSecurityDescriptorDacl(y0_ctx* c) { RET(c, 1); }
-static void h_InitializeAcl(y0_ctx* c) { RET(c, 1); }
+static __thread uint32_t imp_level;
+static void h_OpenThreadToken(y0_ctx* c) {
+    if (!imp_level) { SETERR(1008); RET(c, 0); return; }
+    uint64_t h = k32_handle_new(H_TOKEN);
+    k32_hget_type(h, H_TOKEN)->flags = imp_level;
+    *(uint64_t*)c->r9 = h;
+    RET(c, 1);
+}
+static void h_DuplicateToken(y0_ctx* c) {
+    if (!k32_hget_type(c->rcx, H_TOKEN)) { SETERR(6); RET(c, 0); return; }
+    uint64_t h = k32_handle_new(H_TOKEN);
+    k32_hget_type(h, H_TOKEN)->flags = (uint32_t)c->rdx + 1;
+    *(uint64_t*)c->r8 = h;
+    RET(c, 1);
+}
+static void h_ImpersonateLoggedOnUser(y0_ctx* c) {
+    hobj* o = k32_hget_type(c->rcx, H_TOKEN);
+    if (!o) { SETERR(6); RET(c, 0); return; }
+    imp_level = o->flags ? o->flags : 3;
+    RET(c, 1);
+}
+static void h_RevertToSelf(y0_ctx* c) { imp_level = 0; RET(c, 1); }
+static void h_MapGenericMask(y0_ctx* c) {
+    uint32_t* m = (uint32_t*)c->rcx;
+    const uint32_t* g = (const uint32_t*)c->rdx;
+    for (int i = 0; i < 4; i++) if (*m & (0x80000000u >> i)) *m |= g[i];
+    *m &= 0x0fffffffu;
+    RET(c, 0);
+}
+
+typedef struct { uint8_t rev, sbz1; uint16_t size, count, sbz2; } acl_t;
+static uint8_t* ace_at(acl_t* a, uint32_t i) {
+    uint8_t* p = (uint8_t*)(a + 1);
+    while (i--) p += *(uint16_t*)(p + 2);
+    return p;
+}
+static uint32_t acl_used(acl_t* a) { return (uint32_t)(ace_at(a, a->count) - (uint8_t*)a); }
+static void h_InitializeAcl(y0_ctx* c) {
+    acl_t* a = (acl_t*)c->rcx;
+    if ((uint32_t)c->rdx < sizeof *a) { SETERR(122); RET(c, 0); return; }
+    memset(a, 0, sizeof *a);
+    a->rev = (uint8_t)c->r8;
+    a->size = (uint16_t)c->rdx;
+    RET(c, 1);
+}
+static void h_IsValidAcl(y0_ctx* c) { acl_t* a = (acl_t*)c->rcx; RET(c, a && a->rev >= 2 && a->rev <= 4 && a->size >= 8); }
+static int acl_insert(acl_t* a, uint32_t at, const uint8_t* list, uint32_t len) {
+    uint32_t used = acl_used(a), n = 0;
+    if (used + len > a->size) { SETERR(1344); return 0; }
+    for (uint32_t o = 0; o < len; o += *(uint16_t*)(list + o + 2)) n++;
+    if (at > a->count) at = a->count;
+    uint8_t* p = ace_at(a, at);
+    memmove(p + len, p, (size_t)((uint8_t*)a + used - p));
+    memcpy(p, list, len);
+    a->count += (uint16_t)n;
+    return 1;
+}
+static int add_ace(acl_t* a, uint8_t type, uint8_t flags, uint32_t mask, const uint8_t* sid) {
+    uint8_t e[80];
+    uint16_t n = (uint16_t)(8 + sid_len(sid));
+    e[0] = type;
+    e[1] = flags;
+    memcpy(e + 2, &n, 2);
+    memcpy(e + 4, &mask, 4);
+    memcpy(e + 8, sid, sid_len(sid));
+    return acl_insert(a, 0xffffffffu, e, n);
+}
+static void h_AddAccessAllowedAce(y0_ctx* c) { RET(c, add_ace((acl_t*)c->rcx, 0, 0, (uint32_t)c->r8, (const uint8_t*)c->r9)); }
+static void h_AddAccessDeniedAce(y0_ctx* c) { RET(c, add_ace((acl_t*)c->rcx, 1, 0, (uint32_t)c->r8, (const uint8_t*)c->r9)); }
+static void h_AddAccessAllowedAceEx(y0_ctx* c) { RET(c, add_ace((acl_t*)c->rcx, 0, (uint8_t)c->r8, (uint32_t)c->r9, (const uint8_t*)ARG(c, 4))); }
+static void h_AddAccessDeniedAceEx(y0_ctx* c) { RET(c, add_ace((acl_t*)c->rcx, 1, (uint8_t)c->r8, (uint32_t)c->r9, (const uint8_t*)ARG(c, 4))); }
+static void h_AddAce(y0_ctx* c) { RET(c, acl_insert((acl_t*)c->rcx, (uint32_t)c->r8, (const uint8_t*)c->r9, (uint32_t)ARG(c, 4))); }
+static void h_GetAce(y0_ctx* c) {
+    acl_t* a = (acl_t*)c->rcx;
+    if ((uint32_t)c->rdx >= a->count) { SETERR(87); RET(c, 0); return; }
+    *(uint64_t*)c->r8 = (uint64_t)ace_at(a, (uint32_t)c->rdx);
+    RET(c, 1);
+}
+static void h_DeleteAce(y0_ctx* c) {
+    acl_t* a = (acl_t*)c->rcx;
+    uint32_t i = (uint32_t)c->rdx;
+    if (i >= a->count) { SETERR(87); RET(c, 0); return; }
+    uint8_t* p = ace_at(a, i);
+    uint16_t n = *(uint16_t*)(p + 2);
+    memmove(p, p + n, (size_t)((uint8_t*)a + acl_used(a) - p - n));
+    a->count--;
+    RET(c, 1);
+}
+static void h_GetAclInformation(y0_ctx* c) {
+    acl_t* a = (acl_t*)c->rcx;
+    uint32_t* o = (uint32_t*)c->rdx;
+    if (c->r9 == 1 && (uint32_t)c->r8 >= 4) o[0] = a->rev;
+    else if (c->r9 == 2 && (uint32_t)c->r8 >= 12) { o[0] = a->count; o[1] = acl_used(a); o[2] = a->size - o[1]; }
+    else { SETERR(87); RET(c, 0); return; }
+    RET(c, 1);
+}
+
+static uint8_t* sd_get(uint8_t* sd, int i) {
+    if (*(uint16_t*)(sd + 2) & 0x8000) { uint32_t off; memcpy(&off, sd + 4 + 4 * i, 4); return off ? sd + off : NULL; }
+    return *(uint8_t**)(sd + 8 + 8 * i);
+}
+static void h_InitializeSecurityDescriptor(y0_ctx* c) { memset((void*)c->rcx, 0, 40); *(uint8_t*)c->rcx = (uint8_t)c->rdx; RET(c, 1); }
+static void sd_set(y0_ctx* c, int i, uint16_t bit, uint16_t defbit, int present, uint64_t v, int def) {
+    uint8_t* sd = (uint8_t*)c->rcx;
+    uint16_t* ctl = (uint16_t*)(sd + 2);
+    *ctl &= (uint16_t)~(bit | defbit);
+    if (present) *ctl |= bit;
+    if (def) *ctl |= defbit;
+    *(uint64_t*)(sd + 8 + 8 * i) = present ? v : 0;
+    RET(c, 1);
+}
+static void h_SetSecurityDescriptorDacl(y0_ctx* c) { sd_set(c, 3, 4, 8, c->rdx != 0, c->r8, c->rdx && c->r9); }
+static void h_SetSecurityDescriptorSacl(y0_ctx* c) { sd_set(c, 2, 0x10, 0x20, c->rdx != 0, c->r8, c->rdx && c->r9); }
+static void h_SetSecurityDescriptorOwner(y0_ctx* c) { sd_set(c, 0, 0, 1, 1, c->rdx, c->r8 != 0); }
+static void h_SetSecurityDescriptorGroup(y0_ctx* c) { sd_set(c, 1, 0, 2, 1, c->rdx, c->r8 != 0); }
+static void get_acl_part(y0_ctx* c, int i, uint16_t bit, uint16_t defbit) {
+    uint8_t* sd = (uint8_t*)c->rcx;
+    uint16_t ctl = *(uint16_t*)(sd + 2);
+    *(uint32_t*)c->rdx = (ctl & bit) != 0;
+    if (ctl & bit) { *(uint64_t*)c->r8 = (uint64_t)sd_get(sd, i); *(uint32_t*)c->r9 = (ctl & defbit) != 0; }
+    RET(c, 1);
+}
+static void h_GetSecurityDescriptorDacl(y0_ctx* c) { get_acl_part(c, 3, 4, 8); }
+static void h_GetSecurityDescriptorSacl(y0_ctx* c) { get_acl_part(c, 2, 0x10, 0x20); }
+static void get_sid_part(y0_ctx* c, int i, uint16_t defbit) {
+    uint8_t* sd = (uint8_t*)c->rcx;
+    *(uint64_t*)c->rdx = (uint64_t)sd_get(sd, i);
+    *(uint32_t*)c->r8 = (*(uint16_t*)(sd + 2) & defbit) != 0;
+    RET(c, 1);
+}
+static void h_GetSecurityDescriptorOwner(y0_ctx* c) { get_sid_part(c, 0, 1); }
+static void h_GetSecurityDescriptorGroup(y0_ctx* c) { get_sid_part(c, 1, 2); }
+static void h_IsValidSecurityDescriptor(y0_ctx* c) { RET(c, c->rcx && *(uint8_t*)c->rcx == 1); }
+static void h_GetSecurityDescriptorLength(y0_ctx* c) {
+    uint8_t* sd = (uint8_t*)c->rcx;
+    uint32_t n = (*(uint16_t*)(sd + 2) & 0x8000) ? 20 : 40;
+    for (int i = 0; i < 4; i++) {
+        uint8_t* p = sd_get(sd, i);
+        if (p) n += i < 2 ? sid_len(p) : ((acl_t*)p)->size;
+    }
+    RET(c, n);
+}
+static void h_GetSecurityDescriptorControl(y0_ctx* c) {
+    *(uint16_t*)c->rdx = *(uint16_t*)(c->rcx + 2);
+    *(uint32_t*)c->r8 = *(uint8_t*)c->rcx;
+    RET(c, 1);
+}
+
+static void h_BuildTrusteeWithSidW(y0_ctx* c) {
+    uint8_t* t = (uint8_t*)c->rcx;
+    memset(t, 0, 32);
+    *(uint64_t*)(t + 24) = c->rdx;
+    RET(c, 0);
+}
+static const uint8_t everyone_sid[12] = { 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0 };
+static int sid_eq(const uint8_t* a, const uint8_t* b) { return a[1] == b[1] && !memcmp(a, b, sid_len(a)); }
+static void h_SetEntriesInAclW(y0_ctx* c) {
+    uint32_t n = (uint32_t)c->rcx;
+    uint8_t* ea = (uint8_t*)c->rdx;
+    acl_t* old = (acl_t*)c->r8;
+    if (!n && !old) { *(uint64_t*)c->r9 = 0; RET(c, 0); return; }
+    for (uint32_t i = 0; i < n; i++) if (*(uint32_t*)(ea + 48 * i + 28) != 0) { RET(c, 1332); return; }
+    uint32_t cap = (old ? old->size : 8) + 80 * n;
+    acl_t* a = k32_alloc(0x100000ull, cap, 1);
+    a->rev = 2;
+    a->size = (uint16_t)cap;
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t* e = ea + 48 * i;
+        if (*(uint32_t*)(e + 4) == 3) add_ace(a, 1, (uint8_t)*(uint32_t*)(e + 8), *(uint32_t*)e, *(uint8_t**)(e + 40));
+    }
+    for (uint32_t k = 0; old && k < old->count; k++) {
+        uint8_t* p = ace_at(old, k);
+        int drop = 0;
+        for (uint32_t i = 0; i < n && !drop; i++) {
+            uint8_t* e = ea + 48 * i;
+            uint32_t mode = *(uint32_t*)(e + 4);
+            drop = p[0] == 0 && (mode == 2 || mode == 4) && sid_eq(p + 8, *(uint8_t**)(e + 40));
+        }
+        if (!drop) acl_insert(a, 0xffffffffu, p, *(uint16_t*)(p + 2));
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t* e = ea + 48 * i;
+        uint32_t mode = *(uint32_t*)(e + 4), fl = *(uint32_t*)(e + 8);
+        if (mode != 1 && mode != 2) continue;
+        const uint8_t* sid = *(uint8_t**)(e + 40);
+        int merged = 0;
+        for (uint32_t k = 0; mode == 1 && k < a->count && !merged; k++) {
+            uint8_t* p = ace_at(a, k);
+            if (p[0] == 0 && p[1] == (uint8_t)fl && sid_eq(p + 8, sid)) { *(uint32_t*)(p + 4) |= *(uint32_t*)e; merged = 1; }
+        }
+        if (!merged) add_ace(a, 0, (uint8_t)fl, *(uint32_t*)e, sid);
+    }
+    a->size = (uint16_t)(old ? old->size + (int)acl_used(a) - (int)acl_used(old) : acl_used(a));
+    *(uint64_t*)c->r9 = (uint64_t)a;
+    RET(c, 0);
+}
+static void h_GetEffectiveRightsFromAclW(y0_ctx* c) {
+    acl_t* a = (acl_t*)c->rcx;
+    const uint8_t* sid = *(uint8_t**)(c->rdx + 24);
+    uint32_t allow = 0, deny = 0;
+    for (uint32_t k = 0; a && k < a->count; k++) {
+        uint8_t* p = ace_at(a, k);
+        if (p[1] & 8 || !(sid_eq(p + 8, sid) || sid_eq(p + 8, everyone_sid))) continue;
+        uint32_t m = *(uint32_t*)(p + 4) & 0x0fffffffu;
+        if (p[0] == 1) deny |= m & ~allow;
+        else if (p[0] == 0) allow |= m & ~deny;
+    }
+    *(uint32_t*)c->r8 = allow;
+    RET(c, 0);
+}
+
+static void h_LookupAccountSidW(y0_ctx* c) {
+    static const struct { const char* sid; const char* name; const char* dom; uint32_t use; } known[] = {
+        { "\1\1\0\0\0\0\0\1\0\0\0\0", "Everyone", "", 5 },
+        { "\1\2\0\0\0\0\0\5\40\0\0\0\41\2\0\0", "Users", "BUILTIN", 4 },
+        { "\1\2\0\0\0\0\0\5\40\0\0\0\40\2\0\0", "Administrators", "BUILTIN", 4 },
+        { "\1\1\0\0\0\0\0\5\22\0\0\0", "SYSTEM", "NT AUTHORITY", 5 },
+        { "\1\1\0\0\0\0\0\5\13\0\0\0", "Authenticated Users", "NT AUTHORITY", 5 },
+    };
+    const uint8_t* sid = (const uint8_t*)c->rdx;
+    char name[256], dom[256];
+    uint32_t use = 0;
+    for (size_t i = 0; i < sizeof known / sizeof known[0] && !use; i++)
+        if (sid_eq((const uint8_t*)known[i].sid, sid)) { snprintf(name, sizeof name, "%s", known[i].name); snprintf(dom, sizeof dom, "%s", known[i].dom); use = known[i].use; }
+    if (!use && sid_eq(user_sid, sid)) {
+        user_name(name, sizeof name);
+        if (k32_getenv("COMPUTERNAME", dom, sizeof dom) < 0 || !*dom) snprintf(dom, sizeof dom, "PC");
+        use = 1;
+    }
+    if (!use) { SETERR(1332); RET(c, 0); return; }
+    uint16_t wn[256], wd[256];
+    uint32_t nn = (uint32_t)k32_u2w(name, wn, 256), dn = (uint32_t)k32_u2w(dom, wd, 256);
+    uint32_t *cn = (uint32_t*)c->r9, *cd = (uint32_t*)ARG(c, 5);
+    if (*cn <= nn || *cd <= dn) { *cn = nn + 1; *cd = dn + 1; SETERR(122); RET(c, 0); return; }
+    memcpy((void*)c->r8, wn, (nn + 1) * 2);
+    memcpy((void*)ARG(c, 4), wd, (dn + 1) * 2);
+    *cn = nn;
+    *cd = dn;
+    *(uint32_t*)ARG(c, 6) = use;
+    RET(c, 1);
+}
+
+static int named_exists(uint64_t wname) {
+    W2U(wname, u);
+    char host[1024];
+    struct stat st;
+    return k32_to_host(u, host) >= 0 && stat(host, &st) == 0;
+}
+static void h_GetNamedSecurityInfoW(y0_ctx* c) {
+    if (!named_exists(c->rcx)) { RET(c, 2); return; }
+    uint32_t info = (uint32_t)c->r8, ul = sizeof user_sid;
+    uint32_t total = 20 + 2 * ul + 8 + 8 + ul;
+    uint8_t* sd = k32_alloc(0x100000ull, total, 1);
+    sd[0] = 1;
+    uint16_t ctl = 0x8004;
+    memcpy(sd + 2, &ctl, 2);
+    uint32_t off = 20;
+    memcpy(sd + 4, &off, 4);
+    memcpy(sd + off, user_sid, ul);
+    off += ul;
+    memcpy(sd + 8, &off, 4);
+    memcpy(sd + off, user_sid, ul);
+    off += ul;
+    memcpy(sd + 16, &off, 4);
+    acl_t* a = (acl_t*)(sd + off);
+    a->rev = 2;
+    a->size = (uint16_t)(8 + 8 + ul);
+    add_ace(a, 0, 0, 0x1f01ff, user_sid);
+    if (c->r9) *(uint64_t*)c->r9 = (info & 1) ? (uint64_t)sd_get(sd, 0) : 0;
+    if (ARG(c, 4)) *(uint64_t*)ARG(c, 4) = (info & 2) ? (uint64_t)sd_get(sd, 1) : 0;
+    if (ARG(c, 5)) *(uint64_t*)ARG(c, 5) = (info & 4) ? (uint64_t)a : 0;
+    if (ARG(c, 6)) *(uint64_t*)ARG(c, 6) = 0;
+    if (ARG(c, 7)) *(uint64_t*)ARG(c, 7) = (uint64_t)sd;
+    else k32_free(sd);
+    RET(c, 0);
+}
+static void h_SetNamedSecurityInfoW(y0_ctx* c) { RET(c, named_exists(c->rcx) ? 0 : 2); }
 static void h_RegisterEventSourceW(y0_ctx* c) { RET(c, 0x7f200001); }
 static void h_RegisterEventSourceA(y0_ctx* c) { RET(c, 0x7f200001); }
 static void h_DeregisterEventSource(y0_ctx* c) { RET(c, 1); }
@@ -910,6 +1188,12 @@ const y0_export y0_advapi_exports[] = {
     X(FreeSid) X(IsValidSid) X(GetLengthSid) X(EqualSid) X(CopySid) X(GetSidSubAuthorityCount) X(GetSidSubAuthority)
     X(GetSidIdentifierAuthority) X(CheckTokenMembership) X(ConvertSidToStringSidW) X(ConvertSidToStringSidA) X(LookupPrivilegeValueW)
     X(LookupPrivilegeValueA) X(AdjustTokenPrivileges) X(InitializeSecurityDescriptor) X(SetSecurityDescriptorDacl) X(InitializeAcl)
+    X(DuplicateToken) X(ImpersonateLoggedOnUser) X(RevertToSelf) X(MapGenericMask) X(IsValidAcl) X(AddAccessAllowedAce)
+    X(AddAccessDeniedAce) X(AddAccessAllowedAceEx) X(AddAccessDeniedAceEx) X(AddAce) X(GetAce) X(DeleteAce) X(GetAclInformation)
+    X(SetSecurityDescriptorSacl) X(SetSecurityDescriptorOwner) X(SetSecurityDescriptorGroup) X(GetSecurityDescriptorDacl)
+    X(GetSecurityDescriptorSacl) X(GetSecurityDescriptorOwner) X(GetSecurityDescriptorGroup) X(IsValidSecurityDescriptor)
+    X(GetSecurityDescriptorLength) X(GetSecurityDescriptorControl) X(BuildTrusteeWithSidW) X(SetEntriesInAclW)
+    X(GetEffectiveRightsFromAclW) X(LookupAccountSidW) X(GetNamedSecurityInfoW) X(SetNamedSecurityInfoW)
     X(RegisterEventSourceW) X(RegisterEventSourceA) X(DeregisterEventSource) X(ReportEventW) X(ReportEventA) X(EventRegister)
     X(EventUnregister) X(EventSetInformation) X(EventWrite) X(EventWriteTransfer) X(EventWriteString) X(EventEnabled)
     X(EventProviderEnabled) X(OpenSCManagerW) X(OpenSCManagerA) X(CredReadW) X(CredFree)
