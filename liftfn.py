@@ -116,10 +116,18 @@ class FnLifter:
             if not got:
                 off += 1
                 continue
-            i = got[0]
+            i = self.strip_hint(got[0])
             out.append(i)
             off += i.size
         return out
+
+    @staticmethod
+    def strip_hint(i):
+        m = i._raw.mnemonic
+        for p in (b"bnd ", b"notrack "):
+            if m.startswith(p):
+                i._raw.mnemonic = m[len(p):]
+        return i
 
     def str_op(self, insn):
         m = insn.mnemonic
@@ -183,7 +191,7 @@ class FnLifter:
                 got = list(self.md.disasm(self.img.code(a, 16), a, count=1))
                 if not got:
                     break
-                i = got[0]
+                i = self.strip_hint(got[0])
                 seen[a] = i
                 mn = i.mnemonic
                 if mn in ("ret", "retn", "int3", "ud2", "jmp") and not (mn == "jmp" and i.operands and i.operands[0].type == X.X86_OP_IMM):
