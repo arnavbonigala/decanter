@@ -239,7 +239,8 @@ def write_outputs(mods, plans):
             if uns:
                 total_uns_fns += 1
             count_in_shard += 1
-            if count_in_shard >= SHARD:
+            va = r + img.name_off
+            if count_in_shard >= 4 * SHARD or (count_in_shard >= SHARD // 4 and (((va * 0x9E3779B97F4A7C15) & (2**64 - 1)) >> 40) % SHARD == 0):
                 flush()
     flush()
     with open(os.path.join(LIFTED, "modules_table.c"), "w") as fh:

@@ -40,7 +40,7 @@ LIFT_OBJS = $(patsubst $(LIFTED)/%.c,$(LIFT_OBJ)/%.o,$(LIFT_SRCS))
 
 $(LIFT_OBJ)/%.o: $(LIFTED)/%.c $(wildcard ../include/*.h)
 	@mkdir -p $(LIFT_OBJ)
-	@clang $(LIFT_CFLAGS) -c $< -o $@
+	@clang $(LIFT_CFLAGS) $$([ $$(stat -f%z $<) -gt 6000000 ] && echo -O0) -c $< -o $@
 
 game: $(LIFT_OBJS) $(SRCS) mono_bridge.h opengl.m vulkan.m user32.m d3d11.m d3d12.m shader12.h xinput.m host.h com.h k32.h ../tools/gen_com.py
 	@mkdir -p $(OUT)
