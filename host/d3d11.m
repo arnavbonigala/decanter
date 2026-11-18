@@ -2728,7 +2728,7 @@ static void replay_upload(y0_ctx* c) {
     else blit_upload(r, (uint32_t)c->r8, data, 0, 0, NULL);
 }
 
-typedef struct { int sp, own; y0_hostfn fn; } dmeta;
+typedef struct { int sp, own, get; y0_hostfn fn; } dmeta;
 enum { SP_NONE, SP_GETTYPE, SP_FLAGS, SP_DEVICE, SP_MAP, SP_UNMAP, SP_FINISH, SP_CLEARSTATE };
 static const void* dmeta_compute(const void* key, const void* name) {
     const char* meth = name;
@@ -2736,6 +2736,7 @@ static const void* dmeta_compute(const void* key, const void* name) {
     const char* sp[] = { "", "GetType", "GetContextFlags", "GetDevice", "Map", "Unmap", "FinishCommandList", "ClearState" };
     for (int i = 1; i < 8; i++) if (!strcmp(meth, sp[i])) m->sp = i;
     m->fn = ctx_fn(meth);
+    m->get = strstr(meth, "Get") != NULL;
     const char* stage = meth;
     int set = strlen(meth) > 5 && meth[2] == 'S' && meth[3] == 'e' && meth[4] == 't';
     if (set && (strstr(stage + 5, "ConstantBuffers") || strstr(stage + 5, "ShaderResources") || strstr(stage + 5, "Samplers"))) m->own = 1;
@@ -3035,7 +3036,7 @@ static void ictx_fallback(y0_ctx* c, const char* meth, int kind) {
     }
     if (dm->fn == ctx_GetData) { dm->fn(c); return; }
     if (dm->fn == ctx_End) { res* q = R((com_obj*)c->rdx); if (q) q->occ_front_ends++; }
-    if (strstr(meth, "Get")) {
+    if (dm->get) {
         cs_sync_why(meth);
         cs_sync();
         if (dm->fn) dm->fn(c);
