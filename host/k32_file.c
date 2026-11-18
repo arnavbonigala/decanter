@@ -1289,7 +1289,8 @@ static uint64_t map_view(uint64_t h, uint32_t access, uint64_t off, uint64_t n, 
     int ro_map = (o->flags & 0xff) == 0x02 || (o->flags & 0xff) == 0x20;
     if (write && ro_map && !copy) { SETERR(5); return 0; }
     int fx = base ? MAP_FIXED : 0;
-    void* p = mmap((void*)base, n, PROT_READ | PROT_WRITE, (copy ? MAP_PRIVATE : MAP_SHARED) | fx, o->fd, (off_t)off);
+    int prot = PROT_READ | (write || copy ? PROT_WRITE : 0) | (access & 0x20 ? PROT_EXEC : 0);
+    void* p = mmap((void*)base, n, prot, (copy ? MAP_PRIVATE : MAP_SHARED) | fx, o->fd, (off_t)off);
     if (p == MAP_FAILED && copy && errno == EINVAL) {
         void* src = mmap(NULL, n, PROT_READ, MAP_SHARED, o->fd, (off_t)off);
         if (src != MAP_FAILED) {
