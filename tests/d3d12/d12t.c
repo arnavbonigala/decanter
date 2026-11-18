@@ -1613,6 +1613,88 @@ static void t_tess(void) {
     ID3D12RootSignature_Release(rs);
 }
 
+static ID3D12Resource* place(ID3D12Heap* h, UINT64 off, const D3D12_RESOURCE_DESC* d, D3D12_RESOURCE_STATES st, const D3D12_CLEAR_VALUE* cv) {
+    ID3D12Resource* r = NULL;
+    HRESULT hr = ID3D12Device_CreatePlacedResource(dev, h, off, d, st, cv, &IID_ID3D12Resource, (void**)&r);
+    if (FAILED(hr)) { char m[64]; wsprintfA(m, "placed failed %x", (UINT)hr); log_line(m); }
+    return r;
+}
+static void alias_barrier(ID3D12Resource* a, ID3D12Resource* b) {
+    D3D12_RESOURCE_BARRIER br;
+    memset(&br, 0, sizeof br);
+    br.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
+    br.Aliasing.pResourceBefore = a;
+    br.Aliasing.pResourceAfter = b;
+    ID3D12GraphicsCommandList_ResourceBarrier(cl, 1, &br);
+}
+static void t_placed(void) {
+    D3D12_HEAP_DESC hd;
+    memset(&hd, 0, sizeof hd);
+    hd.SizeInBytes = 4 << 20;
+    hd.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+    hd.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    ID3D12Heap* heap = NULL;
+    if (FAILED(ID3D12Device_CreateHeap(dev, &hd, &IID_ID3D12Heap, (void**)&heap))) { log_line("heap failed"); return; }
+    D3D12_HEAP_DESC up = hd;
+    up.SizeInBytes = 1 << 20;
+    up.Properties.Type = D3D12_HEAP_TYPE_UPLOAD;
+    ID3D12Heap* uheap = NULL;
+    ID3D12Device_CreateHeap(dev, &up, &IID_ID3D12Heap, (void**)&uheap);
+    D3D12_HEAP_DESC got = ID3D12Heap_GetDesc(heap);
+    info_n = 0;
+    I("heap size %u type %d align %u", (UINT)got.SizeInBytes, got.Properties.Type, (UINT)got.Alignment);
+    D3D12_RESOURCE_DESC bd = { D3D12_RESOURCE_DIMENSION_BUFFER, 0, 4096, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, 0 };
+    ID3D12Resource* a = place(heap, 0, &bd, D3D12_RESOURCE_STATE_COPY_DEST, NULL);
+    ID3D12Resource* c2 = place(heap, 65536, &bd, D3D12_RESOURCE_STATE_COPY_DEST, NULL);
+    ID3D12Resource* staging = place(uheap, 65536, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL);
+    unsigned char* m = NULL;
+    ID3D12Resource_Map(staging, 0, NULL, (void**)&m);
+    for (int i = 0; i < 4096; i++) m[i] = (unsigned char)(i * 13 + 5);
+    ID3D12Resource_Unmap(staging, 0, NULL);
+    unsigned char other[256];
+    for (int i = 0; i < 256; i++) other[i] = (unsigned char)(255 - i);
+    ID3D12Resource* up2 = upload(other, sizeof other);
+    ID3D12GraphicsCommandList_CopyBufferRegion(cl, a, 0, staging, 0, 4096);
+    ID3D12GraphicsCommandList_CopyBufferRegion(cl, c2, 0, up2, 0, 256);
+    ID3D12Resource* b = place(heap, 0, &bd, D3D12_RESOURCE_STATE_COPY_SOURCE, NULL);
+    alias_barrier(a, b);
+    barrier(c2, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    dump_buf("placed_alias", b, D3D12_RESOURCE_STATE_COPY_SOURCE, 4096);
+    dump_buf("placed_other", c2, D3D12_RESOURCE_STATE_COPY_SOURCE, 256);
+    I("placed va distinct %d", ID3D12Resource_GetGPUVirtualAddress(c2) != ID3D12Resource_GetGPUVirtualAddress(a));
+    D3D12_HEAP_PROPERTIES hp;
+    D3D12_HEAP_FLAGS hf;
+    ID3D12Resource_GetHeapProperties(b, &hp, &hf);
+    I("placed heap type %d", hp.Type);
+    D3D12_RESOURCE_DESC td = { D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, W, H, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, { 1, 0 }, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET };
+    D3D12_RESOURCE_ALLOCATION_INFO ai = ID3D12Device_GetResourceAllocationInfo(dev, 0, 1, &td);
+    I("texture alloc fits %d aligned %d", ai.SizeInBytes >= W * H * 4 && ai.SizeInBytes <= (1 << 20), (ai.Alignment & 0xffff) == 0);
+    D3D12_CLEAR_VALUE cv = { DXGI_FORMAT_R8G8B8A8_UNORM, { { 0, 0, 0, 1 } } };
+    UINT64 toff = (2 << 20);
+    ID3D12Resource* t1 = place(heap, toff, &td, D3D12_RESOURCE_STATE_RENDER_TARGET, &cv);
+    ID3D12Resource* t2 = place(heap, toff, &td, D3D12_RESOURCE_STATE_RENDER_TARGET, &cv);
+    D3D12_CPU_DESCRIPTOR_HANDLE h2 = rtv_at(2), h3 = rtv_at(3);
+    ID3D12Device_CreateRenderTargetView(dev, t1, NULL, h2);
+    ID3D12Device_CreateRenderTargetView(dev, t2, NULL, h3);
+    float c1[4] = { 1, 0.5f, 0, 1 }, c3[4] = { 0, 0.25f, 1, 1 };
+    D3D12_RECT r1 = { 0, 0, 32, 64 };
+    ID3D12GraphicsCommandList_ClearRenderTargetView(cl, h2, c1, 0, NULL);
+    alias_barrier(t1, t2);
+    ID3D12GraphicsCommandList_ClearRenderTargetView(cl, h3, c3, 0, NULL);
+    ID3D12GraphicsCommandList_ClearRenderTargetView(cl, h3, c1, 1, &r1);
+    dump_tex("placed_tex", t2, D3D12_RESOURCE_STATE_RENDER_TARGET, 4);
+    save("placed_info", info, (DWORD)info_n);
+    ID3D12Resource_Release(t1);
+    ID3D12Resource_Release(t2);
+    ID3D12Resource_Release(a);
+    ID3D12Resource_Release(b);
+    ID3D12Resource_Release(c2);
+    ID3D12Resource_Release(staging);
+    ID3D12Resource_Release(up2);
+    ID3D12Heap_Release(uheap);
+    ID3D12Heap_Release(heap);
+}
+
 static LONG WINAPI veh(EXCEPTION_POINTERS* e) {
     char m[128];
     HMODULE mod = NULL;
@@ -1667,6 +1749,7 @@ void start(void) {
     t_bindless();
     t_gs();
     t_tess();
+    t_placed();
     t_serialize();
     log_line("done");
     ExitProcess(0);

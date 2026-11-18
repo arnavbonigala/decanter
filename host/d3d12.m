@@ -223,6 +223,7 @@ typedef struct rp12 {
     desc12 rt[8], ds;
     dh12* heaps[2];
     id<MTLFence> fence;
+    int fsync;
     int nrt, has_ds, re_pso_dirty, re_vp_dirty;
     pso12* re_pso;
     pso12* ce_pso;
@@ -245,19 +246,20 @@ typedef struct cl12 {
 } cl12;
 
 static int bindless_on;
+#define FSYNC(p) ((bindless_on || (p)->fsync) && (p)->fence)
 static id<MTLRenderCommandEncoder> new_render(rp12* p, MTLRenderPassDescriptor* rd) {
     id<MTLRenderCommandEncoder> e = [p->cb renderCommandEncoderWithDescriptor:rd];
-    if (bindless_on && p->fence) [e waitForFence:p->fence beforeStages:MTLRenderStageVertex];
+    if (FSYNC(p)) [e waitForFence:p->fence beforeStages:MTLRenderStageVertex];
     return e;
 }
 static void end_render(rp12* p, id<MTLRenderCommandEncoder> e) {
-    if (bindless_on && p->fence) [e updateFence:p->fence afterStages:MTLRenderStageFragment];
+    if (FSYNC(p)) [e updateFence:p->fence afterStages:MTLRenderStageFragment];
     [e endEncoding];
 }
 static void end_enc(rp12* p) {
     if (p->re) { end_render(p, p->re); p->re = nil; }
-    if (p->ce) { if (bindless_on && p->fence) [p->ce updateFence:p->fence]; [p->ce endEncoding]; p->ce = nil; }
-    if (p->be) { if (bindless_on && p->fence) [p->be updateFence:p->fence]; [p->be endEncoding]; p->be = nil; }
+    if (p->ce) { if (FSYNC(p)) [p->ce updateFence:p->fence]; [p->ce endEncoding]; p->ce = nil; }
+    if (p->be) { if (FSYNC(p)) [p->be updateFence:p->fence]; [p->be endEncoding]; p->be = nil; }
     p->re_pso = NULL;
     p->ce_pso = NULL;
 }
@@ -265,14 +267,14 @@ static id<MTLBlitCommandEncoder> blit_enc(rp12* p) {
     if (p->be) return p->be;
     end_enc(p);
     p->be = [p->cb blitCommandEncoder];
-    if (bindless_on && p->fence) [p->be waitForFence:p->fence];
+    if (FSYNC(p)) [p->be waitForFence:p->fence];
     return p->be;
 }
 static id<MTLComputeCommandEncoder> comp_enc(rp12* p) {
     if (p->ce) return p->ce;
     end_enc(p);
     p->ce = [p->cb computeCommandEncoder];
-    if (bindless_on && p->fence) [p->ce waitForFence:p->fence];
+    if (FSYNC(p)) [p->ce waitForFence:p->fence];
     return p->ce;
 }
 static int is_depth(MTLPixelFormat f) { return f == MTLPixelFormatDepth32Float || f == MTLPixelFormatDepth16Unorm || f == MTLPixelFormatDepth32Float_Stencil8 || f == MTLPixelFormatX32_Stencil8; }
@@ -745,7 +747,7 @@ static uint64_t fence_value(f12* f) { return f->ev.signaledValue; }
 
 typedef struct qh12 { uint32_t type, count; uint64_t* vals; id<MTLBuffer> vis; } qh12;
 typedef struct sig12 { uint32_t stride, nargs; D3D12_INDIRECT_ARGUMENT_DESC args[16]; } sig12;
-typedef struct heap12 { D3D12_HEAP_DESC d; } heap12;
+typedef struct heap12 { D3D12_HEAP_DESC d; id<MTLHeap> mh; } heap12;
 typedef struct blob12 { void* p; size_t n; } blob12;
 typedef struct rsd12 { struct vkd3d_shader_versioned_root_signature_desc d; } rsd12;
 
@@ -1016,7 +1018,13 @@ M(cl_OMSetBlendFactor) {
 }
 M(cl_OMSetStencilRef) { uint32_t v = (uint32_t)c->rdx; REC(LST(c), { p->stencil = v; if (p->re) [p->re setStencilReferenceValue:v]; }); }
 M(cl_SetPipelineState) { com_obj* o = O(c->rdx); pso12* s = o ? o->host : NULL; REC(LST(c), { p->pso = s; }); }
-M(cl_ResourceBarrier) {}
+M(cl_ResourceBarrier) {
+    uint32_t n = (uint32_t)c->rdx;
+    const D3D12_RESOURCE_BARRIER* b = (const D3D12_RESOURCE_BARRIER*)c->r8;
+    int alias = 0;
+    for (uint32_t i = 0; i < n && b; i++) if (b[i].Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) alias = 1;
+    if (alias) REC(LST(c), { p->fsync = 1; end_enc(p); });
+}
 M(cl_ExecuteBundle) {
     com_obj* o = O(c->rdx);
     if (!o) return;
@@ -1517,8 +1525,8 @@ static const com_method res_methods[] = {
     { "GetProtectedResourceSession", res_GetProtectedResourceSession }, { "GetDevice", child_GetDevice }, { "SetName", obj_SetName }, { NULL, NULL } };
 static void destroy_res(void* h) {
     r12* r = h;
-    resid_del(r->buf);
-    resid_del(r->tex);
+    if (!r->buf.heap) resid_del(r->buf);
+    if (!r->tex.heap) resid_del(r->tex);
     if (r->buf) va_del(r);
     r->buf = nil;
     r->tex = nil;
@@ -1533,7 +1541,43 @@ static MTLPixelFormat res_format(uint32_t f, uint32_t flags) {
     if (ds && (f == 39 || f == 40 || f == 41)) return MTLPixelFormatDepth32Float;
     return y0_mtl_format(f, ds);
 }
-static com_obj* make_resource(const D3D12_RESOURCE_DESC* d, uint32_t heap, HRESULT* hr) {
+static MTLTextureDescriptor* tex_desc(const D3D12_RESOURCE_DESC* d, MTLPixelFormat pf, uint32_t* mips) {
+    MTLTextureDescriptor* td = [MTLTextureDescriptor new];
+    td.pixelFormat = pf;
+    td.width = (NSUInteger)d->Width;
+    td.height = d->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D ? 1 : d->Height;
+    uint32_t maxdim = (uint32_t)MAX(td.width, td.height);
+    uint32_t full = 1;
+    while (maxdim > 1) { maxdim >>= 1; full++; }
+    if (d->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D) {
+        td.textureType = MTLTextureType3D;
+        td.depth = d->DepthOrArraySize;
+        uint32_t m = (uint32_t)MAX(td.width, MAX(td.height, td.depth)), f = 1;
+        while (m > 1) { m >>= 1; f++; }
+        full = f;
+    } else if (d->SampleDesc.Count > 1) {
+        td.textureType = d->DepthOrArraySize > 1 ? MTLTextureType2DMultisampleArray : MTLTextureType2DMultisample;
+        td.sampleCount = d->SampleDesc.Count;
+        if (d->DepthOrArraySize > 1) td.arrayLength = d->DepthOrArraySize;
+    } else if (d->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D) {
+        td.textureType = d->DepthOrArraySize > 1 ? MTLTextureType1DArray : MTLTextureType1D;
+        if (d->DepthOrArraySize > 1) td.arrayLength = d->DepthOrArraySize;
+    } else {
+        td.textureType = d->DepthOrArraySize > 1 ? MTLTextureType2DArray : MTLTextureType2D;
+        if (d->DepthOrArraySize > 1) td.arrayLength = d->DepthOrArraySize;
+    }
+    uint32_t mp = d->MipLevels ? d->MipLevels : full;
+    if (mp > full) mp = full;
+    *mips = mp;
+    td.mipmapLevelCount = td.sampleCount > 1 ? 1 : mp;
+    td.storageMode = MTLStorageModePrivate;
+    td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+    if (d->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) td.usage |= MTLTextureUsageRenderTarget;
+    if (d->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) td.usage |= MTLTextureUsageShaderWrite | (pf == MTLPixelFormatR32Uint || pf == MTLPixelFormatR32Sint ? MTLTextureUsageShaderAtomic : 0);
+    if (pf == MTLPixelFormatDepth32Float_Stencil8 || pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth16Unorm) td.usage |= MTLTextureUsageRenderTarget;
+    return td;
+}
+static com_obj* make_resource_in(const D3D12_RESOURCE_DESC* d, uint32_t heap, HRESULT* hr, id<MTLHeap> mh, uint64_t hoff) {
     r12* r = calloc(1, sizeof *r);
     r->d = *d;
     r->heap = heap ? heap : 1;
@@ -1544,57 +1588,39 @@ static com_obj* make_resource(const D3D12_RESOURCE_DESC* d, uint32_t heap, HRESU
         MTLResourceOptions opt = r->heap == D3D12_HEAP_TYPE_DEFAULT ? MTLResourceStorageModePrivate : MTLResourceStorageModeShared;
         if (r->heap == D3D12_HEAP_TYPE_UPLOAD) opt |= MTLResourceCPUCacheModeWriteCombined;
         if (r->heap == D3D12_HEAP_TYPE_CUSTOM) opt = MTLResourceStorageModeShared;
-        r->buf = [dev newBufferWithLength:(NSUInteger)r->size options:opt];
+        if (mh) r->buf = [mh newBufferWithLength:(NSUInteger)r->size options:mh.resourceOptions offset:(NSUInteger)hoff];
+        if (mh && !r->buf) fprintf(stderr, "[y0 d3d12] placed buffer of %llu bytes at %llu does not fit its heap\n", r->size, hoff);
+        if (!r->buf) r->buf = [dev newBufferWithLength:(NSUInteger)r->size options:opt];
         if (!r->buf) { free(r); *hr = E_OUTOFMEMORY; return NULL; }
         va_add(r);
         r->mips = r->layers = 1;
     } else {
         MTLPixelFormat pf = res_format(d->Format, d->Flags);
         if (pf == MTLPixelFormatInvalid) { fprintf(stderr, "[y0 d3d12] unsupported texture format %u\n", d->Format); r->views = nil; free(r); *hr = E_INVALIDARG_; return NULL; }
-        MTLTextureDescriptor* td = [MTLTextureDescriptor new];
-        td.pixelFormat = pf;
-        td.width = (NSUInteger)d->Width;
-        td.height = d->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D ? 1 : d->Height;
-        uint32_t maxdim = (uint32_t)MAX(td.width, td.height);
-        uint32_t full = 1;
-        while (maxdim > 1) { maxdim >>= 1; full++; }
-        if (d->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D) {
-            td.textureType = MTLTextureType3D;
-            td.depth = d->DepthOrArraySize;
-            uint32_t m = (uint32_t)MAX(td.width, MAX(td.height, td.depth)), f = 1;
-            while (m > 1) { m >>= 1; f++; }
-            full = f;
-        } else if (d->SampleDesc.Count > 1) {
-            td.textureType = d->DepthOrArraySize > 1 ? MTLTextureType2DMultisampleArray : MTLTextureType2DMultisample;
-            td.sampleCount = d->SampleDesc.Count;
-            if (d->DepthOrArraySize > 1) td.arrayLength = d->DepthOrArraySize;
-        } else if (d->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D) {
-            td.textureType = d->DepthOrArraySize > 1 ? MTLTextureType1DArray : MTLTextureType1D;
-            if (d->DepthOrArraySize > 1) td.arrayLength = d->DepthOrArraySize;
-        } else {
-            td.textureType = d->DepthOrArraySize > 1 ? MTLTextureType2DArray : MTLTextureType2D;
-            if (d->DepthOrArraySize > 1) td.arrayLength = d->DepthOrArraySize;
-        }
-        r->mips = d->MipLevels ? d->MipLevels : full;
-        if (r->mips > full) r->mips = full;
+        MTLTextureDescriptor* td = tex_desc(d, pf, &r->mips);
         r->d.MipLevels = (uint16_t)r->mips;
-        td.mipmapLevelCount = td.sampleCount > 1 ? 1 : r->mips;
         r->layers = d->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : d->DepthOrArraySize;
-        td.storageMode = MTLStorageModePrivate;
-        td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
-        if (d->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) td.usage |= MTLTextureUsageRenderTarget;
-        if (d->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) td.usage |= MTLTextureUsageShaderWrite | (pf == MTLPixelFormatR32Uint || pf == MTLPixelFormatR32Sint ? MTLTextureUsageShaderAtomic : 0);
-        if (pf == MTLPixelFormatDepth32Float_Stencil8 || pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth16Unorm) td.usage |= MTLTextureUsageRenderTarget;
-        r->tex = [dev newTextureWithDescriptor:td];
+        if (mh) {
+            td.storageMode = mh.storageMode;
+            td.cpuCacheMode = mh.cpuCacheMode;
+            td.hazardTrackingMode = mh.hazardTrackingMode;
+            r->tex = [mh newTextureWithDescriptor:td offset:(NSUInteger)hoff];
+            if (!r->tex) fprintf(stderr, "[y0 d3d12] placed texture %llux%u at %llu does not fit its heap\n", d->Width, d->Height, hoff);
+            td.storageMode = MTLStorageModePrivate;
+            td.cpuCacheMode = MTLCPUCacheModeDefaultCache;
+            td.hazardTrackingMode = MTLHazardTrackingModeDefault;
+        }
+        if (!r->tex) r->tex = [dev newTextureWithDescriptor:td];
         if (!r->tex) { fprintf(stderr, "[y0 d3d12] texture %llux%u fmt %u failed\n", d->Width, d->Height, d->Format); r->views = nil; free(r); *hr = E_OUTOFMEMORY; return NULL; }
         r->pf = pf;
     }
-    resid_add(r->buf);
-    resid_add(r->tex);
+    if (!r->buf.heap) resid_add(r->buf);
+    if (!r->tex.heap) resid_add(r->tex);
     com_obj* o = com_new(&cls_res, r);
     r->self = o;
     return o;
 }
+static com_obj* make_resource(const D3D12_RESOURCE_DESC* d, uint32_t heap, HRESULT* hr) { return make_resource_in(d, heap, hr, nil, 0); }
 
 M(dh_GetDesc) { dh12* h = com_this(c)->host; memcpy((void*)c->rdx, &h->d, sizeof h->d); RET(c, c->rdx); }
 M(dh_GetCPUDescriptorHandleForHeapStart) { dh12* h = com_this(c)->host; *(uint64_t*)c->rdx = (uint64_t)h->mem; RET(c, c->rdx); }
@@ -1635,7 +1661,8 @@ static void destroy_free(void* p) { free(p); }
 static const com_class cls_csig = { "CommandSignature", "ID3D12CommandSignature", simple_methods, destroy_free };
 M(heap_GetDesc) { heap12* h = com_this(c)->host; memcpy((void*)c->rdx, &h->d, sizeof h->d); RET(c, c->rdx); }
 static const com_method heap_methods[] = { { "GetDesc", heap_GetDesc }, { "GetDevice", child_GetDevice }, { "SetName", obj_SetName }, { NULL, NULL } };
-static const com_class cls_heap = { "Heap", "ID3D12Heap1", heap_methods, destroy_free };
+static void destroy_heap(void* p) { heap12* h = p; resid_del(h->mh); h->mh = nil; free(h); }
+static const com_class cls_heap = { "Heap", "ID3D12Heap1", heap_methods, destroy_heap };
 
 M(blob_GetBufferPointer) { blob12* b = com_this(c)->host; RET(c, b->p); }
 M(blob_GetBufferSize) { blob12* b = com_this(c)->host; RET(c, b->n); }
@@ -2323,11 +2350,24 @@ static uint32_t sub_count(const D3D12_RESOURCE_DESC* d) {
     return mips * layers * planes;
 }
 static void alloc_info(const D3D12_RESOURCE_DESC* d, uint64_t* size, uint64_t* align) {
-    if (d->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) { *size = (d->Width + 0xffff) & ~0xffffull; *align = 0x10000; return; }
+    if (d->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+        MTLSizeAndAlign sa = [dev heapBufferSizeAndAlignWithLength:(NSUInteger)(d->Width ? d->Width : 1) options:MTLResourceStorageModePrivate];
+        uint64_t n = d->Width > sa.size ? d->Width : sa.size;
+        *size = (n + 0xffff) & ~0xffffull;
+        *align = 0x10000;
+        return;
+    }
     uint64_t total;
     copyable_footprints(d, 0, sub_count(d), 0, NULL, NULL, NULL, &total);
     total *= d->SampleDesc.Count ? d->SampleDesc.Count : 1;
     *align = d->SampleDesc.Count > 1 ? 0x400000 : 0x10000;
+    MTLPixelFormat pf = res_format(d->Format, d->Flags);
+    if (pf != MTLPixelFormatInvalid) {
+        uint32_t mips;
+        MTLSizeAndAlign sa = [dev heapTextureSizeAndAlignWithDescriptor:tex_desc(d, pf, &mips)];
+        if (sa.size > total) total = sa.size;
+        if (sa.align > *align) *align = sa.align;
+    }
     *size = (total + *align - 1) & ~(*align - 1);
 }
 
@@ -2646,25 +2686,39 @@ static void committed(y0_ctx* c, const D3D12_HEAP_PROPERTIES* hp, const D3D12_RE
 M(dev_CreateCommittedResource) { committed(c, (const D3D12_HEAP_PROPERTIES*)c->rdx, (const D3D12_RESOURCE_DESC*)c->r9, ARG(c, 7)); }
 M(dev_CreateCommittedResource1) { committed(c, (const D3D12_HEAP_PROPERTIES*)c->rdx, (const D3D12_RESOURCE_DESC*)c->r9, ARG(c, 8)); }
 M(dev_CreateCommittedResource2) { committed(c, (const D3D12_HEAP_PROPERTIES*)c->rdx, (const D3D12_RESOURCE_DESC*)c->r9, ARG(c, 8)); }
-M(dev_CreateHeap) {
+static HRESULT make_heap(const D3D12_HEAP_DESC* d, uint64_t out) {
+    if (!d || !d->SizeInBytes) { com_out(out, NULL); return E_INVALIDARG_; }
     heap12* h = calloc(1, sizeof *h);
-    if (c->rdx) h->d = *(const D3D12_HEAP_DESC*)c->rdx;
-    com_out(c->r9, com_new(&cls_heap, h));
-    RET(c, HR_OK);
+    h->d = *d;
+    if (!h->d.Alignment) h->d.Alignment = 0x10000;
+    uint32_t type = d->Properties.Type;
+    if (type == D3D12_HEAP_TYPE_CUSTOM) type = d->Properties.CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE ? D3D12_HEAP_TYPE_DEFAULT : D3D12_HEAP_TYPE_UPLOAD;
+    MTLHeapDescriptor* hd = [MTLHeapDescriptor new];
+    hd.type = MTLHeapTypePlacement;
+    hd.size = (NSUInteger)((d->SizeInBytes + 0xffff) & ~0xffffull);
+    hd.storageMode = type == D3D12_HEAP_TYPE_DEFAULT ? MTLStorageModePrivate : MTLStorageModeShared;
+    hd.cpuCacheMode = type == D3D12_HEAP_TYPE_UPLOAD ? MTLCPUCacheModeWriteCombined : MTLCPUCacheModeDefaultCache;
+    hd.hazardTrackingMode = MTLHazardTrackingModeTracked;
+    h->mh = [dev newHeapWithDescriptor:hd];
+    if (!h->mh) { free(h); com_out(out, NULL); return E_OUTOFMEMORY; }
+    resid_add(h->mh);
+    com_out(out, com_new(&cls_heap, h));
+    return HR_OK;
 }
-M(dev_CreateHeap1) {
-    heap12* h = calloc(1, sizeof *h);
-    if (c->rdx) h->d = *(const D3D12_HEAP_DESC*)c->rdx;
-    com_out(ARG(c, 4), com_new(&cls_heap, h));
-    RET(c, HR_OK);
-}
+M(dev_CreateHeap) { RET(c, make_heap((const D3D12_HEAP_DESC*)c->rdx, c->r9)); }
+M(dev_CreateHeap1) { RET(c, make_heap((const D3D12_HEAP_DESC*)c->rdx, ARG(c, 4))); }
 static void placed(y0_ctx* c, uint64_t out) {
     com_obj* ho = O(c->rdx);
     heap12* h = ho ? ho->host : NULL;
-    D3D12_HEAP_PROPERTIES hp = { 0 };
-    hp.Type = h ? h->d.Properties.Type : D3D12_HEAP_TYPE_DEFAULT;
-    hp.CPUPageProperty = h ? h->d.Properties.CPUPageProperty : 0;
-    committed(c, &hp, (const D3D12_RESOURCE_DESC*)c->r9, out);
+    const D3D12_RESOURCE_DESC* d = (const D3D12_RESOURCE_DESC*)c->r9;
+    if (!h || !d) { RET(c, E_INVALIDARG_); return; }
+    if (!out) { RET(c, S_FALSE_); return; }
+    uint32_t heap = h->d.Properties.Type;
+    if (heap == D3D12_HEAP_TYPE_CUSTOM) heap = h->d.Properties.CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE ? D3D12_HEAP_TYPE_DEFAULT : D3D12_HEAP_TYPE_UPLOAD;
+    HRESULT hr;
+    com_obj* o = make_resource_in(d, heap, &hr, h->mh, c->r8);
+    com_out(out, o);
+    RET(c, hr);
 }
 M(dev_CreatePlacedResource) { placed(c, ARG(c, 7)); }
 M(dev_CreatePlacedResource1) { placed(c, ARG(c, 7)); }
