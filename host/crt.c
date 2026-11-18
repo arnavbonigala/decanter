@@ -185,6 +185,8 @@ static void h__configure_narrow_argv(y0_ctx* c) { build_argv(); RET(c, 0); }
 static void h__configure_wide_argv(y0_ctx* c) { build_argv(); RET(c, 0); }
 static void h__initialize_narrow_environment(y0_ctx* c) { pthread_mutex_lock(&envlk); build_env(); pthread_mutex_unlock(&envlk); RET(c, 0); }
 static void h__initialize_wide_environment(y0_ctx* c) { h__initialize_narrow_environment(c); }
+static void h__get_initial_narrow_environment(y0_ctx* c) { pthread_mutex_lock(&envlk); build_env(); pthread_mutex_unlock(&envlk); RET(c, environ_v); }
+static void h__get_initial_wide_environment(y0_ctx* c) { pthread_mutex_lock(&envlk); build_env(); pthread_mutex_unlock(&envlk); RET(c, wenviron_v); }
 static const char* skip_prog(const char* s) {
     int q = 0;
     while (*s && (q || (*s != ' ' && *s != '\t'))) { if (*s == '"') q = !q; s++; }
@@ -2465,7 +2467,7 @@ uint64_t y0_crt_data(const char* dll, const char* name) {
 const y0_export y0_crt_exports[] = {
     E(_errno) E(__doserrno) E(_get_errno) E(_set_errno) E(strerror) E(strerror_s) E(_wcserror) E(perror)
     E(__p___argc) E(__p___argv) E(__p___wargv) E(__p__acmdln) E(__p__wcmdln) E(__p__environ) E(__p__wenviron) E(__p__pgmptr)
-    E(_configure_narrow_argv) E(_configure_wide_argv) E(_initialize_narrow_environment) E(_initialize_wide_environment)
+    E(_configure_narrow_argv) E(_configure_wide_argv) E(_initialize_narrow_environment) E(_initialize_wide_environment) E(_get_initial_narrow_environment) E(_get_initial_wide_environment)
     E(_get_narrow_winmain_command_line) E(_get_wide_winmain_command_line)
     E(getenv) E(_wgetenv) E(getenv_s) E(_dupenv_s) E(_putenv) E(_wputenv) E(_putenv_s)
     E(_initialize_onexit_table) E(_register_onexit_function) E(_execute_onexit_table) E(_crt_atexit) E(atexit) E(_onexit)

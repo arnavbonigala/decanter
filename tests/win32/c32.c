@@ -310,6 +310,29 @@ static void test_misc(void) {
     L("argc ok %d", __argc >= 1);
 }
 
+#ifdef _MSC_VER
+__declspec(dllimport) void* __stdcall GetModuleHandleA(const char*);
+__declspec(dllimport) void* __stdcall GetProcAddress(void*, const char*);
+__declspec(dllimport) void __stdcall EnterCriticalSection(void*);
+__declspec(dllimport) void __stdcall LeaveCriticalSection(void*);
+__declspec(dllimport) void __stdcall DeleteCriticalSection(void*);
+static void test_vcrt(void) {
+    void* m = GetModuleHandleA("vcruntime140.dll");
+    int (*ics)(void*, unsigned long, unsigned long) = (int (*)(void*, unsigned long, unsigned long))GetProcAddress(m, "__vcrt_InitializeCriticalSectionEx");
+    void* (*gmh)(const unsigned short*) = (void* (*)(const unsigned short*))GetProcAddress(m, "__vcrt_GetModuleHandleW");
+    unsigned long long cs[8] = { 0 };
+    L("vcrt module %d ics %d gmh %d", m != 0, ics != 0, gmh != 0);
+    if (ics) {
+        int r = ics(cs, 4000, 0);
+        EnterCriticalSection(cs);
+        LeaveCriticalSection(cs);
+        DeleteCriticalSection(cs);
+        L("vcrt ics ret %d", r);
+    }
+    if (gmh) L("vcrt gmh self %d", gmh(L"vcruntime140.dll") == m);
+}
+#endif
+
 int main(void) {
 #ifndef C32_LOG
 #define C32_LOG "c32.log"
@@ -331,6 +354,10 @@ int main(void) {
     test_files();
     L("== misc");
     test_misc();
+#ifdef _MSC_VER
+    L("== vcruntime");
+    test_vcrt();
+#endif
     L("== done");
     fclose(lg);
     return 0;

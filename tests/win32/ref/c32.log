@@ -119,4 +119,8 @@ ltoa '-99'
 ui64toa '12345678901234'
 getpid 1
 argc ok 1
+== vcruntime
+vcrt module 1 ics 1 gmh 1
+vcrt ics ret 1
+vcrt gmh self 1
 == done
