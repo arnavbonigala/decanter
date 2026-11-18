@@ -650,7 +650,7 @@ static com_obj* make_view(const com_class* cls, com_obj* target, const uint32_t*
         uint32_t f = v->desc[0];
         MTLPixelFormat pf = mtl_format(f, cls == &cls_view_dsv);
         v->view_tex = t->tex;
-        if (cls == &cls_view_srv && pf != MTLPixelFormatInvalid && pf != t->tex.pixelFormat && !is_depth_format(t->tex.pixelFormat))
+        if ((cls == &cls_view_srv || cls == &cls_view_rtv) && pf != MTLPixelFormatInvalid && pf != t->tex.pixelFormat && !is_depth_format(t->tex.pixelFormat))
             v->view_tex = [t->tex newTextureViewWithPixelFormat:pf];
         if (cls == &cls_view_srv && desc && t->tex.textureType != MTLTextureType2DMultisample) {
             uint32_t dim = desc[1], most = 0, levels = ~0u, first = 0, count = ~0u;
@@ -677,10 +677,11 @@ static com_obj* make_view(const com_class* cls, com_obj* target, const uint32_t*
             uint32_t dim = desc[1], mip = desc[dsv ? 3 : 2], first = desc[dsv ? 4 : 3];
             int single = dsv ? dim == 3 : dim == 4;
             int arr = dsv ? dim == 4 : dim == 5;
+            MTLPixelFormat vf = v->view_tex.pixelFormat;
             if (single && t->tex.mipmapLevelCount > 1 && t->tex.textureType == MTLTextureType2D)
-                v->view_tex = [t->tex newTextureViewWithPixelFormat:t->tex.pixelFormat textureType:MTLTextureType2D levels:NSMakeRange(mip, 1) slices:NSMakeRange(0, 1)];
+                v->view_tex = [t->tex newTextureViewWithPixelFormat:vf textureType:MTLTextureType2D levels:NSMakeRange(mip, 1) slices:NSMakeRange(0, 1)];
             else if (arr && t->tex.textureType != MTLTextureType2D)
-                v->view_tex = [t->tex newTextureViewWithPixelFormat:t->tex.pixelFormat textureType:MTLTextureType2D levels:NSMakeRange(mip, 1) slices:NSMakeRange(first, 1)];
+                v->view_tex = [t->tex newTextureViewWithPixelFormat:vf textureType:MTLTextureType2D levels:NSMakeRange(mip, 1) slices:NSMakeRange(first, 1)];
         }
     }
     if (cls == &cls_view_uav && desc && t && t->buf && desc[1] == 1 && (desc[4] & 6)) {
