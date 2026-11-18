@@ -7,7 +7,8 @@ extern void* y0_steam_handle;
 
 static bool s_Init(void) {
     bool (*f)(void) = dlsym(y0_steam_handle, "SteamAPI_InitSafe");
-    return f && f();
+    bool r = f && f();
+    return r;
 }
 static int s_false(void) { return 0; }
 static bool s_RequestCurrentStats(void* self) { (void)self; return true; }
@@ -16,7 +17,9 @@ static uint64_t s_SetPersonaName(void* self, const char* n) { (void)self; (void)
 
 static void* s_generic(void* self, int32_t user, int32_t pipe, const char* ver) {
     void* (*f)(void*, int32_t, int32_t, const char*) = dlsym(y0_steam_handle, "SteamAPI_ISteamClient_GetISteamGenericInterface");
-    return f ? f(self, user, pipe, ver) : NULL;
+    static void* dummy[64];
+    void* r = f ? f(self, user, pipe, ver) : NULL;
+    return r ? r : dummy;
 }
 
 static const struct { const char* name; void* fn; } shims[] = {
@@ -30,6 +33,13 @@ static const struct { const char* name; void* fn; } shims[] = {
     { "SteamAPI_ISteamUtils_IsSteamRunningOnSteamDeck", (void*)s_false },
     { "SteamAPI_CheckCallbackRegistered_t", (void*)s_false },
 };
+
+void* y0_steam_override(const char* name) {
+    static const char pre[] = "SteamAPI_ISteamClient_GetISteam";
+    if (strncmp(name, pre, sizeof pre - 1)) return NULL;
+    const char* t = name + sizeof pre - 1;
+    return strcmp(t, "Utils") && strcmp(t, "GenericInterface") ? (void*)s_generic : NULL;
+}
 
 void* y0_steam_shim(const char* name) {
     for (size_t i = 0; i < sizeof shims / sizeof *shims; i++)

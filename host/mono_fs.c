@@ -89,8 +89,10 @@ static void* w_dlopen(const char* p, int mode) {
     return dlopen(p, mode);
 }
 
+void* y0_steam_override(const char* name);
 static void* w_dlsym(void* h, const char* name) {
-    void* r = dlsym(h, name);
+    void* r = h && h == y0_steam_handle ? y0_steam_override(name) : NULL;
+    if (!r) r = dlsym(h, name);
     if (!r && h && h == y0_steam_handle) r = y0_steam_shim(name);
     return r;
 }
