@@ -16,7 +16,7 @@ void* y0_metal_layer(uint64_t hwnd);
 id<MTLDevice> y0_mtl_device(void);
 int y0_dc_window(uint64_t hdc, uint64_t* hwnd);
 extern const char* const y0gl_aliases[][2];
-__attribute__((weak)) void y0_shot(id<MTLTexture> tex, id<MTLCommandBuffer> cmd) {}
+void y0_shot(id<MTLTexture> tex, id<MTLCommandBuffer> cmd);
 
 enum { NFMT = 32 };
 static const int fmt_ds[4][2] = { { 24, 8 }, { 24, 0 }, { 16, 0 }, { 0, 0 } };

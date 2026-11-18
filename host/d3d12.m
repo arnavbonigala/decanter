@@ -3157,7 +3157,7 @@ M(sc_Present) {
             }
             [cb presentDrawable:d];
         }
-        if (b && b->tex) y0_shot(b->tex, cb);
+        y0_shot(b ? b->tex : nil, cb);
         dispatch_semaphore_t sem = s->inflight;
         uint64_t wt = s->waitable;
         [cb addCompletedHandler:^(id<MTLCommandBuffer> x) {

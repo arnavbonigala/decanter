@@ -3116,9 +3116,17 @@ void y0_shot(id<MTLTexture> t, id<MTLCommandBuffer> cb) {
     static const char* path;
     static int init;
     static double last;
-    if (!init) { init = 1; path = getenv("Y0_SHOT"); }
-    if (!path || !t || !cb || t.textureType != MTLTextureType2D || t.sampleCount != 1) return;
+    static double t0;
+    static int frames;
     double now = CACurrentMediaTime();
+    if (!init) { init = 1; path = getenv("Y0_SHOT"); t0 = now; }
+    frames++;
+    if (now - t0 >= 5) {
+        fprintf(stderr, "[y0 present] %.1f fps\n", frames / (now - t0));
+        frames = 0;
+        t0 = now;
+    }
+    if (!path || !t || !cb || t.textureType != MTLTextureType2D || t.sampleCount != 1) return;
     if (now - last < 2) return;
     MTLPixelFormat pf = t.pixelFormat;
     int bpp = pf == MTLPixelFormatRGBA16Float ? 8 : 4;
@@ -3196,7 +3204,7 @@ M(swap_Present) {
             [bl endEncoding];
             [cmd presentDrawable:d];
         }
-        if (b->tex) y0_shot(b->tex, cmd);
+        y0_shot(b->tex, cmd);
         uint64_t fn = ++frame_no, wt = s->waitable;
         [cmd addCompletedHandler:^(id<MTLCommandBuffer> b) {
             pthread_mutex_lock(&frame_lock); frame_done = fn; pthread_cond_broadcast(&frame_cv); pthread_mutex_unlock(&frame_lock);
