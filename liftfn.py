@@ -364,6 +364,8 @@ class FnLifter:
             if e & getattr(X, "X86_EFLAGS_TEST_" + f):
                 r.add(f)
         m = i.mnemonic.split(" ")[-1]
+        if m in ("shl", "sal", "shr", "sar", "rol", "ror", "shld", "shrd") and len(i.operands) >= 2 and i.operands[-1].type != X.X86_OP_IMM:
+            r |= w
         if m in ("pushf", "pushfq", "pushfd", "lahf", "into", "salc") or m.startswith("cmov") or m.startswith("fcmov") or m.startswith("set") or m.startswith("j") or m in ("adc", "sbb", "rcl", "rcr", "loope", "loopne", "loopz", "loopnz"):
             if m.startswith("cmov") or m.startswith("fcmov") or m.startswith("set") or m.startswith("j") or m in ("pushf", "pushfq", "pushfd", "lahf", "into", "salc"):
                 r |= set(self.ALL6)
