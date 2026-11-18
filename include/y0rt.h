@@ -137,7 +137,7 @@ Y0I uint64_t y0_round64(uint64_t u, int mode) {
 Y0I int y0_fcmp32(uint32_t ua, uint32_t ub, int pred) {
     float a = y0_f32(ua), b = y0_f32(ub);
     int un = y0_isnan32(ua) || y0_isnan32(ub);
-    switch (pred & 7) {
+    switch (pred & 15) {
     case 0: return !un && a == b;
     case 1: return !un && a < b;
     case 2: return !un && a <= b;
@@ -145,13 +145,21 @@ Y0I int y0_fcmp32(uint32_t ua, uint32_t ub, int pred) {
     case 4: return un || a != b;
     case 5: return un || !(a < b);
     case 6: return un || !(a <= b);
-    default: return !un;
+    case 7: return !un;
+    case 8: return un || a == b;
+    case 9: return un || !(a >= b);
+    case 10: return un || !(a > b);
+    case 11: return 0;
+    case 12: return !un && a != b;
+    case 13: return !un && a >= b;
+    case 14: return !un && a > b;
+    default: return 1;
     }
 }
 Y0I int y0_fcmp64(uint64_t ua, uint64_t ub, int pred) {
     double a = y0_f64(ua), b = y0_f64(ub);
     int un = y0_isnan64(ua) || y0_isnan64(ub);
-    switch (pred & 7) {
+    switch (pred & 15) {
     case 0: return !un && a == b;
     case 1: return !un && a < b;
     case 2: return !un && a <= b;
@@ -159,7 +167,15 @@ Y0I int y0_fcmp64(uint64_t ua, uint64_t ub, int pred) {
     case 4: return un || a != b;
     case 5: return un || !(a < b);
     case 6: return un || !(a <= b);
-    default: return !un;
+    case 7: return !un;
+    case 8: return un || a == b;
+    case 9: return un || !(a >= b);
+    case 10: return un || !(a > b);
+    case 11: return 0;
+    case 12: return !un && a != b;
+    case 13: return !un && a >= b;
+    case 14: return !un && a > b;
+    default: return 1;
     }
 }
 
@@ -422,5 +438,100 @@ Y0_PMOV(y0_pmovzxwq, y0_u16x8, y0_u64x2, 0, 1)
 Y0_PMOV(y0_pmovsxwq, y0_i16x8, y0_i64x2, 0, 1)
 Y0_PMOV(y0_pmovzxdq, y0_u32x4, y0_u64x2, 0, 1)
 Y0_PMOV(y0_pmovsxdq, y0_i32x4, y0_i64x2, 0, 1)
+
+Y0I int16x8_t y0_s16(y0_xmm x) { return vreinterpretq_s16_u16(y0_v16(x)); }
+Y0I y0_xmm y0_xs16(int16x8_t v) { return y0_x16(vreinterpretq_u16_s16(v)); }
+Y0I y0_xmm y0_pmaddubsw(y0_xmm a, y0_xmm b) {
+    uint8x16_t x = y0_v8(a);
+    int8x16_t y = vreinterpretq_s8_u8(y0_v8(b));
+    int16x8_t lo = vmulq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(x))), vmovl_s8(vget_low_s8(y)));
+    int16x8_t hi = vmulq_s16(vreinterpretq_s16_u16(vmovl_high_u8(x)), vmovl_high_s8(y));
+    return y0_xs16(vqaddq_s16(vuzp1q_s16(lo, hi), vuzp2q_s16(lo, hi)));
+}
+Y0I y0_xmm y0_pmulhrsw(y0_xmm a, y0_xmm b) {
+    int16x8_t x = y0_s16(a), y = y0_s16(b);
+    int32x4_t r = vdupq_n_s32(0x4000);
+    int32x4_t lo = vaddq_s32(vmull_s16(vget_low_s16(x), vget_low_s16(y)), r), hi = vaddq_s32(vmull_high_s16(x, y), r);
+    return y0_xs16(vcombine_s16(vshrn_n_s32(lo, 15), vshrn_n_s32(hi, 15)));
+}
+#define Y0_PSIGN(name, L, S, T, RS, RU, neg, ltz, eqz, bsl, bic) Y0I y0_xmm name(y0_xmm a, y0_xmm b) { \
+    T x = RS(L(a)), y = RS(L(b)); return S(bic(RU(bsl(ltz(y), neg(x), x)), eqz(y))); }
+Y0_PSIGN(y0_psignb, y0_v8, y0_x8, int8x16_t, vreinterpretq_s8_u8, vreinterpretq_u8_s8, vnegq_s8, vcltzq_s8, vceqzq_s8, vbslq_s8, vbicq_u8)
+Y0_PSIGN(y0_psignw, y0_v16, y0_x16, int16x8_t, vreinterpretq_s16_u16, vreinterpretq_u16_s16, vnegq_s16, vcltzq_s16, vceqzq_s16, vbslq_s16, vbicq_u16)
+Y0_PSIGN(y0_psignd, y0_vd, y0_xd, int32x4_t, vreinterpretq_s32_u32, vreinterpretq_u32_s32, vnegq_s32, vcltzq_s32, vceqzq_s32, vbslq_s32, vbicq_u32)
+Y0I y0_xmm y0_phaddw(y0_xmm a, y0_xmm b) { return y0_x16(vpaddq_u16(y0_v16(a), y0_v16(b))); }
+Y0I y0_xmm y0_phaddd(y0_xmm a, y0_xmm b) { return y0_xd(vpaddq_u32(y0_vd(a), y0_vd(b))); }
+Y0I y0_xmm y0_phsubw(y0_xmm a, y0_xmm b) { return y0_x16(vsubq_u16(vuzp1q_u16(y0_v16(a), y0_v16(b)), vuzp2q_u16(y0_v16(a), y0_v16(b)))); }
+Y0I y0_xmm y0_phsubd(y0_xmm a, y0_xmm b) { return y0_xd(vsubq_u32(vuzp1q_u32(y0_vd(a), y0_vd(b)), vuzp2q_u32(y0_vd(a), y0_vd(b)))); }
+Y0I y0_xmm y0_phaddsw(y0_xmm a, y0_xmm b) { int16x8_t x = y0_s16(a), y = y0_s16(b); return y0_xs16(vqaddq_s16(vuzp1q_s16(x, y), vuzp2q_s16(x, y))); }
+Y0I y0_xmm y0_phsubsw(y0_xmm a, y0_xmm b) { int16x8_t x = y0_s16(a), y = y0_s16(b); return y0_xs16(vqsubq_s16(vuzp1q_s16(x, y), vuzp2q_s16(x, y))); }
+
+static __attribute__((noinline, cold)) y0_xmm y0_sqrtpd_slow(y0_xmm b) { y0_xmm x; for (int i = 0; i < 2; i++) x.q[i] = y0_sqrt64(b.q[i]); return x; }
+Y0I y0_xmm y0_sqrtpd(y0_xmm b) {
+    float64x2_t r = vsqrtq_f64(y0_vg(b));
+    uint64x2_t ok = vceqq_f64(r, r);
+    if (__builtin_expect((vgetq_lane_u64(ok, 0) & vgetq_lane_u64(ok, 1)) == 0, 0)) return y0_sqrtpd_slow(b);
+    return y0_xq(vreinterpretq_u64_f64(r));
+}
+Y0I uint32_t y0_movmskpd(y0_xmm x) { return (uint32_t)(x.q[0] >> 63) | (uint32_t)(x.q[1] >> 63) << 1; }
+Y0I y0_xmm y0_haddps(y0_xmm a, y0_xmm b) { return y0_addps(y0_xd(vuzp1q_u32(y0_vd(a), y0_vd(b))), y0_xd(vuzp2q_u32(y0_vd(a), y0_vd(b)))); }
+Y0I y0_xmm y0_hsubps(y0_xmm a, y0_xmm b) { return y0_subps(y0_xd(vuzp1q_u32(y0_vd(a), y0_vd(b))), y0_xd(vuzp2q_u32(y0_vd(a), y0_vd(b)))); }
+Y0I y0_xmm y0_haddpd(y0_xmm a, y0_xmm b) { return y0_addpd(Y0_SHUFQ(a, b, 0, 2), Y0_SHUFQ(a, b, 1, 3)); }
+Y0I y0_xmm y0_hsubpd(y0_xmm a, y0_xmm b) { return y0_subpd(Y0_SHUFQ(a, b, 0, 2), Y0_SHUFQ(a, b, 1, 3)); }
+Y0I y0_xmm y0_addsubps(y0_xmm a, y0_xmm b) { y0_xmm s = y0_subps(a, b), d = y0_addps(a, b); return Y0_SHUF(s, d, 0, 5, 2, 7); }
+Y0I y0_xmm y0_addsubpd(y0_xmm a, y0_xmm b) { y0_xmm s = y0_subpd(a, b), d = y0_addpd(a, b); return Y0_SHUFQ(s, d, 0, 3); }
+
+Y0I y0_xmm y0_mpsadbw(y0_xmm a, y0_xmm b, int imm) {
+    int o1 = (imm >> 2 & 1) * 4, o2 = (imm & 3) * 4;
+    y0_xmm r;
+    for (int i = 0; i < 8; i++) {
+        int t = 0;
+        for (int j = 0; j < 4; j++) t += __builtin_abs((int)a.b[o1 + i + j] - (int)b.b[o2 + j]);
+        r.w[i] = (uint16_t)t;
+    }
+    return r;
+}
+Y0I y0_xmm y0_pmuldq(y0_xmm a, y0_xmm b) { return y0_xq(vreinterpretq_u64_s64(vmull_s32(vmovn_s64(vreinterpretq_s64_u64(y0_vq(a))), vmovn_s64(vreinterpretq_s64_u64(y0_vq(b)))))); }
+Y0I y0_xmm y0_pblendvb(y0_xmm a, y0_xmm b, y0_xmm m) { return y0_x8(vbslq_u8(vcltzq_s8(vreinterpretq_s8_u8(y0_v8(m))), y0_v8(b), y0_v8(a))); }
+
+Y0I y0_xmm y0_aesenc(y0_xmm a, y0_xmm k) { return y0_x8(veorq_u8(vaesmcq_u8(vaeseq_u8(y0_v8(a), vdupq_n_u8(0))), y0_v8(k))); }
+Y0I y0_xmm y0_aesenclast(y0_xmm a, y0_xmm k) { return y0_x8(veorq_u8(vaeseq_u8(y0_v8(a), vdupq_n_u8(0)), y0_v8(k))); }
+Y0I y0_xmm y0_aesdec(y0_xmm a, y0_xmm k) { return y0_x8(veorq_u8(vaesimcq_u8(vaesdq_u8(y0_v8(a), vdupq_n_u8(0))), y0_v8(k))); }
+Y0I y0_xmm y0_aesdeclast(y0_xmm a, y0_xmm k) { return y0_x8(veorq_u8(vaesdq_u8(y0_v8(a), vdupq_n_u8(0)), y0_v8(k))); }
+Y0I y0_xmm y0_aesimc(y0_xmm a) { return y0_x8(vaesimcq_u8(y0_v8(a))); }
+Y0I y0_xmm y0_aeskeygenassist(y0_xmm a, uint32_t rcon) {
+    static const uint8_t inv[16] = { 0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3 };
+    y0_xmm z = y0_x8(vqtbl1q_u8(vaeseq_u8(y0_v8(a), vdupq_n_u8(0)), vld1q_u8(inv))), r;
+    r.d[0] = z.d[1]; r.d[1] = ((z.d[1] >> 8) | (z.d[1] << 24)) ^ rcon;
+    r.d[2] = z.d[3]; r.d[3] = ((z.d[3] >> 8) | (z.d[3] << 24)) ^ rcon;
+    return r;
+}
+Y0I y0_xmm y0_pclmulqdq(y0_xmm a, y0_xmm b, int imm) {
+    poly128_t p = vmull_p64((poly64_t)a.q[imm & 1], (poly64_t)b.q[(imm >> 4) & 1]);
+    y0_xmm r; memcpy(&r, &p, 16); return r;
+}
+
+Y0I uint32_t y0_fma32(uint32_t x, uint32_t y, uint32_t z, int nm, int na, uint32_t n1, uint32_t n2, uint32_t n3) {
+    float fx = y0_f32(x), fz = y0_f32(z);
+    uint32_t r = y0_u32(__builtin_fmaf(nm ? -fx : fx, y0_f32(y), na ? -fz : fz));
+    if (__builtin_expect(y0_isnan32(r), 0)) {
+        if (y0_isnan32(n1)) return n1 | 0x00400000u;
+        if (y0_isnan32(n2)) return n2 | 0x00400000u;
+        if (y0_isnan32(n3)) return n3 | 0x00400000u;
+        return 0xffc00000u;
+    }
+    return r;
+}
+Y0I uint64_t y0_fma64(uint64_t x, uint64_t y, uint64_t z, int nm, int na, uint64_t n1, uint64_t n2, uint64_t n3) {
+    double fx = y0_f64(x), fz = y0_f64(z);
+    uint64_t r = y0_u64(__builtin_fma(nm ? -fx : fx, y0_f64(y), na ? -fz : fz));
+    if (__builtin_expect(y0_isnan64(r), 0)) {
+        if (y0_isnan64(n1)) return n1 | 0x0008000000000000ull;
+        if (y0_isnan64(n2)) return n2 | 0x0008000000000000ull;
+        if (y0_isnan64(n3)) return n3 | 0x0008000000000000ull;
+        return 0xfff8000000000000ull;
+    }
+    return r;
+}
 
 #endif

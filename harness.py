@@ -318,7 +318,8 @@ def run_campaign(img_mem, entries, iters, rng, input_fn=None, tag="gen_test", ex
     per = []
     for e in entries:
         rva = e["rva"]
-        runner = UcRunner(img_mem)
+        native = e.get("ref") == "native"
+        runner = None if native else UcRunner(img_mem)
         states = [input_fn(rng)[:2] for _ in range(iters)]
         inpath = os.path.join(OUT, f"{tag}_in.bin")
         with open(inpath, "wb") as fh:
@@ -329,7 +330,6 @@ def run_campaign(img_mem, entries, iters, rng, input_fn=None, tag="gen_test", ex
         subprocess.run([drv, img_bin, inpath, outpath], capture_output=True)
         rec_sz = 1 + STATE_BYTES + SCRATCH_CMP + 8
         data = open(outpath, "rb").read()
-        native = e.get("ref") == "native"
         if native:
             refrun = refrun or build_refrun()
             refpath = os.path.join(OUT, f"{tag}_ref.bin")
@@ -367,7 +367,7 @@ def run_campaign(img_mem, entries, iters, rng, input_fn=None, tag="gen_test", ex
                     c["nan_payload_only"] += 1
                 else:
                     c["bit_exact"] += 1
-        fresh = UcRunner(img_mem)
+        fresh = UcRunner(img_mem) if uc_cache else None
         for it, prev in enumerate(uc_cache):
             if fresh.run(rva, *states[it])[0] != prev:
                 c["ref_nondeterministic"] += 1

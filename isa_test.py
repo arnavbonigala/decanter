@@ -13,9 +13,10 @@ import harness
 
 OUT = harness.OUT
 SLOT = 256
-KNOWN_REF_DIVERGENCE = {"popfq": "Unicorn emulates at CPL0 so POPF may change IOPL; user mode (CPL3) cannot; lifter implements CPL3 semantics",
+KNOWN_REF_DIVERGENCE = {"rcpss": "RCPSS and RSQRTSS are approximations whose low bits differ between Intel, AMD and Rosetta 2; the lifter returns the exact result", "rsqrtss": "see rcpss", "popfq": "Unicorn emulates at CPL0 so POPF may change IOPL; user mode (CPL3) cannot; lifter implements CPL3 semantics",
                         "cmpxchg dword ptr": "on success Unicorn/QEMU writes EAX (zero-extending RAX); Intel SDM pseudocode writes the accumulator only on failure; lifter follows the SDM; unverified on silicon"}
-KNOWN_REF_BUGS = {"lock neg": "Unicorn 2.1.4 computes different flags for LOCK NEG than for NEG on the same value; LOCK does not change flag semantics on hardware"}
+KNOWN_REF_BUGS = {"lock neg": "Unicorn 2.1.4 computes different flags for LOCK NEG than for NEG on the same value; LOCK does not change flag semantics on hardware",
+                  "vptest": "Rosetta 2 leaves SF, OF, AF and PF unchanged for VEX VPTEST; hardware clears them as for PTEST"}
 
 SZ_REGS = {8: ("rax", "rsi", "rdi", "r10", "r11"), 4: ("eax", "esi", "edi", "r10d", "r11d"),
            2: ("ax", "si", "di", "r10w", "r11w"), 1: ("al", "sil", "dil", "r10b", "r11b")}
@@ -61,6 +62,15 @@ def snippets(target_va):
             s.append(f"{op} {a}, {b}")
             s.append(f"{op} {a}, 13")
             s.append(f"{op} {PTR[sz]} ptr [rcx+56], 5")
+    for op in ("shld", "shrd"):
+        for sz in (2, 4, 8):
+            a, b = SZ_REGS[sz][0], SZ_REGS[sz][1]
+            for cnt in ("1", "3", "8", "15"):
+                s.append(f"{op} {a}, {b}, {cnt}")
+            if sz > 2:
+                s += [f"{op} {a}, {b}, 31", f"{op} {a}, {b}, 0", f"{op} {a}, {b}, cl", f"{op} {PTR[sz]} ptr [rcx+8], {b}, cl"]
+            s += [f"{op} {PTR[sz]} ptr [rcx+8], {b}, 5", f"and ecx, 15\n{op} {a}, {b}, cl"]
+        s.append(f"{op} rax, rsi, 63")
     for op in ("rcl", "rcr"):
         for sz, (a, *_r) in SZ_REGS.items():
             for cnt in ("1", "3", "cl", "8", "9", "16", "17", "31", "0"):
@@ -197,6 +207,27 @@ def snippets(target_va):
     for pred in range(8):
         for op in ("cmpps", "cmpss", "cmppd"):
             s.append(f"{op} xmm0, xmm1, {pred}")
+    s += ["movntps xmmword ptr [rcx+16], xmm1", "movntpd xmmword ptr [rcx+16], xmm1", "movntdq xmmword ptr [rcx+16], xmm1",
+          "movntdqa xmm0, xmmword ptr [rcx+16]", "mov rdi, rcx\nmaskmovdqu xmm0, xmm1", "lea rdi, [rcx+3]\nmaskmovdqu xmm2, xmm3"]
+    for op in ("sqrtpd", "haddps", "hsubps", "haddpd", "hsubpd", "addsubps", "addsubpd", "movshdup", "movsldup",
+               "pmaddubsw", "pmulhrsw", "psignb", "psignw", "psignd", "phaddw", "phaddd", "phsubw", "phsubd", "phaddsw",
+               "phsubsw", "pmuldq", "ptest", "aesenc", "aesenclast", "aesdec", "aesdeclast", "aesimc"):
+        s.append(f"{op} xmm0, xmm1")
+        s.append(f"{op} xmm3, xmmword ptr [rcx+32]")
+    s += ["movmskpd eax, xmm1", "movmskpd rax, xmm2", "rcpss xmm0, xmm1", "rcpss xmm0, dword ptr [rcx+4]",
+          "rsqrtss xmm0, xmm1", "rsqrtss xmm0, dword ptr [rcx+4]", "pblendvb xmm1, xmm2", "pblendvb xmm3, xmmword ptr [rcx+32]",
+          "mpsadbw xmm3, xmmword ptr [rcx+32], 5", "pblendw xmm3, xmmword ptr [rcx+32], 0x5a", "shufpd xmm3, xmmword ptr [rcx+32], 2",
+          "pclmulqdq xmm3, xmmword ptr [rcx+32], 0x11", "aeskeygenassist xmm3, xmmword ptr [rcx+32], 0x1b"]
+    for imm in range(8):
+        s.append(f"mpsadbw xmm0, xmm1, {imm}")
+    for imm in range(4):
+        s.append(f"shufpd xmm0, xmm1, {imm}")
+    for imm in (0x00, 0x01, 0x10, 0x11):
+        s.append(f"pclmulqdq xmm0, xmm1, {imm}")
+    for imm in (0x00, 0x01, 0x36, 0x80):
+        s.append(f"aeskeygenassist xmm0, xmm1, {imm}")
+    for imm in (0x00, 0x0f, 0x81, 0xff):
+        s.append(f"pblendw xmm0, xmm1, {imm}")
     s += [f"movabs rax, {target_va}\nmov qword ptr [rcx], rax\njmp qword ptr [rcx]",
           f"movabs rax, {target_va}\nmov qword ptr [rcx+8], rax\ncall qword ptr [rcx+8]",
           f"movabs rax, {target_va}\nmov qword ptr [rcx+16], rax\nmov rdx, rcx\njmp qword ptr [rdx+16]",
@@ -207,6 +238,134 @@ def snippets(target_va):
 
 def native_snippets():
     s = ["paddw xmm0, xmm1", "addps xmm3, xmmword ptr [rcx+32]", "ucomiss xmm0, xmm1", "pmaddwd xmm0, xmm1"]
+    for op in ("shld", "shrd"):
+        s += [f"and ecx, 15\n{op} {r}, cl" for r in ("ax, si", "eax, esi", "rax, rsi")]
+    for op in ("paddb", "paddw", "paddd", "paddq", "psubb", "psubw", "psubd", "psubq", "paddsb", "paddsw", "paddusb",
+               "paddusw", "psubsb", "psubsw", "psubusb", "psubusw", "pcmpeqb", "pcmpeqw", "pcmpeqd", "pcmpgtb", "pcmpgtw",
+               "pcmpgtd", "pmullw", "pmulhw", "pmulhuw", "pmuludq", "pmaddwd", "psadbw", "pavgb", "pavgw", "pminub",
+               "pmaxub", "pminsw", "pmaxsw", "pand", "pandn", "por", "pxor", "punpckhbw", "punpckhwd", "punpckhdq",
+               "packsswb", "packuswb", "packssdw", "psllw", "pslld", "psllq", "psrlw", "psrld", "psrlq", "psraw", "psrad",
+               "pshufb"):
+        s.append(f"{op} mm0, mm1")
+        s.append(f"{op} mm2, mm2")
+        s.append(f"{op} mm3, qword ptr [rcx+40]")
+    for op in ("punpcklbw", "punpcklwd", "punpckldq"):
+        s.append(f"{op} mm0, mm1")
+        s.append(f"{op} mm3, dword ptr [rcx+40]")
+    for op in ("psllw", "pslld", "psllq", "psrlw", "psrld", "psrlq", "psraw", "psrad"):
+        for imm in (0, 1, 7, 15, 31, 33, 63):
+            s.append(f"{op} mm4, {imm}")
+    for imm in (0, 1, 3, 7, 8, 9, 15, 16, 40):
+        s.append(f"palignr mm0, mm1, {imm}")
+    for imm in (0x00, 0x1b, 0x4e, 0xe4, 0x93):
+        s.append(f"pshufw mm0, mm1, {imm}")
+    s.append("pshufw mm0, qword ptr [rcx+8], 0x39")
+    for imm in (0, 3, 6):
+        s.append(f"pinsrw mm0, esi, {imm}")
+        s.append(f"pextrw eax, mm1, {imm}")
+    s += ["pinsrw mm0, word ptr [rcx+6], 2", "pmovmskb eax, mm1",
+          "movd mm0, esi", "movd mm0, dword ptr [rcx+4]", "movd eax, mm1", "movd dword ptr [rcx+4], mm1",
+          "movq mm0, rsi", "movq mm0, qword ptr [rcx+8]", "movq rax, mm1", "movq qword ptr [rcx+8], mm1",
+          "movq mm0, mm1", "movntq qword ptr [rcx+8], mm2", "movq2dq xmm0, mm1", "movdq2q mm0, xmm1",
+          "mov rdi, rcx\nmaskmovq mm0, mm1", "emms", "movq mm0, mm1\nemms",
+          "movq mm0, qword ptr [rcx]\npaddw mm0, qword ptr [rcx+8]\npsubusb mm0, mm5\nmovq qword ptr [rcx+16], mm0\nemms"]
+    for op in ("pmaddubsw", "pmulhrsw", "psignb", "psignw", "psignd", "phaddw", "phaddd", "phsubw", "phsubd", "phaddsw",
+               "phsubsw", "pabsb", "pabsw", "pabsd"):
+        s.append(f"{op} mm0, mm1")
+        s.append(f"{op} mm3, qword ptr [rcx+40]")
+    for sz in (4, 8):
+        a, b, c_, d, e = SZ_REGS[sz]
+        P = PTR[sz]
+        s += [f"andn {a}, {b}, {c_}", f"andn {a}, {b}, {P} ptr [rcx+8]", f"mulx {a}, {b}, {c_}", f"mulx {a}, {a}, {c_}",
+              f"mulx {d}, {e}, {P} ptr [rcx+8]", f"shlx {a}, {b}, {c_}", f"shrx {a}, {b}, {c_}", f"sarx {a}, {b}, {c_}",
+              f"shlx {a}, {P} ptr [rcx+8], {c_}", f"bzhi {a}, {b}, {c_}", f"bzhi {a}, {P} ptr [rcx+8], {c_}",
+              f"and {c_}, 0x3f\nbzhi {a}, {b}, {c_}"]
+        for imm in (0, 1, 13, 31, 63):
+            s.append(f"rorx {a}, {b}, {imm & (sz * 8 - 1)}")
+    s += vex_snippets()
+    return s
+
+
+def vex_snippets():
+    s = []
+    nds = ("addps", "subps", "mulps", "divps", "minps", "maxps", "addpd", "subpd", "mulpd", "divpd", "minpd", "maxpd",
+           "andps", "andnps", "orps", "xorps", "andpd", "andnpd", "orpd", "xorpd", "pand", "pandn", "por", "pxor",
+           "unpcklps", "unpckhps", "unpcklpd", "unpckhpd", "punpcklbw", "punpckhbw", "punpcklwd", "punpckhwd", "punpckldq",
+           "punpckhdq", "punpcklqdq", "punpckhqdq", "paddb", "paddw", "paddd", "paddq", "psubb", "psubw", "psubd", "psubq",
+           "pcmpeqb", "pcmpeqw", "pcmpeqd", "pcmpeqq", "pcmpgtb", "pcmpgtw", "pcmpgtd", "pcmpgtq", "paddsb", "paddsw",
+           "paddusb", "paddusw", "psubsb", "psubsw", "psubusb", "psubusw", "pavgb", "pavgw", "pminub", "pmaxub", "pminsw",
+           "pmaxsw", "pminsd", "pmaxsd", "pminud", "pmaxud", "pminsb", "pmaxsb", "pminuw", "pmaxuw", "pmullw", "pmulhw",
+           "pmulhuw", "pmulld", "pmuludq", "pmuldq", "pmaddwd", "pmaddubsw", "pmulhrsw", "psadbw", "packsswb", "packuswb",
+           "packssdw", "packusdw", "pshufb", "psignb", "psignw", "psignd", "phaddw", "phaddd", "phsubw", "phsubd", "phaddsw",
+           "phsubsw", "haddps", "hsubps", "haddpd", "hsubpd", "addsubps", "addsubpd", "psllw", "pslld", "psllq", "psrlw",
+           "psrld", "psrlq", "psraw", "psrad", "aesenc", "aesenclast", "aesdec", "aesdeclast", "pmaddwd")
+    for op in nds:
+        s += [f"v{op} xmm0, xmm1, xmm2", f"v{op} xmm3, xmm4, xmmword ptr [rcx+32]", f"v{op} xmm5, xmm6, xmm5", f"v{op} xmm7, xmm7, xmm7"]
+    for op in ("addss", "subss", "mulss", "divss", "minss", "maxss", "sqrtss", "rcpss", "rsqrtss", "cvtss2sd"):
+        s += [f"v{op} xmm0, xmm1, xmm2", f"v{op} xmm3, xmm4, dword ptr [rcx+4]", f"v{op} xmm5, xmm6, xmm5"]
+    for op in ("addsd", "subsd", "mulsd", "divsd", "minsd", "maxsd", "sqrtsd", "cvtsd2ss"):
+        s += [f"v{op} xmm0, xmm1, xmm2", f"v{op} xmm3, xmm4, qword ptr [rcx+8]", f"v{op} xmm5, xmm6, xmm5"]
+    for op in ("sqrtps", "sqrtpd", "rcpps", "rsqrtps", "cvtdq2ps", "cvtps2dq", "cvttps2dq", "cvtps2pd", "cvtpd2ps",
+               "cvtdq2pd", "cvttpd2dq", "cvtpd2dq", "pabsb", "pabsw", "pabsd", "movddup", "movshdup", "movsldup",
+               "pmovzxbw", "pmovzxbd", "pmovzxbq", "pmovzxwd", "pmovzxwq", "pmovzxdq", "pmovsxbw", "pmovsxbd", "pmovsxbq",
+               "pmovsxwd", "pmovsxwq", "pmovsxdq", "aesimc", "movaps", "movups", "movapd", "movupd", "movdqa", "movdqu"):
+        s.append(f"v{op} xmm0, xmm1")
+    s += ["vmovups xmm0, xmmword ptr [rcx+3]", "vmovups xmmword ptr [rcx+5], xmm1", "vmovaps xmmword ptr [rcx+16], xmm2",
+          "vmovdqu xmm0, xmmword ptr [rcx+7]", "vmovdqa xmmword ptr [rcx+16], xmm3", "vmovapd xmm0, xmmword ptr [rcx+16]",
+          "vmovupd xmmword ptr [rcx+1], xmm4", "vlddqu xmm0, xmmword ptr [rcx+1]", "vmovntps xmmword ptr [rcx+16], xmm1",
+          "vmovntpd xmmword ptr [rcx+16], xmm1", "vmovntdq xmmword ptr [rcx+16], xmm1", "vmovntdqa xmm0, xmmword ptr [rcx+16]",
+          "vmovss xmm0, dword ptr [rcx+4]", "vmovss dword ptr [rcx+4], xmm1", "vmovss xmm0, xmm1, xmm2", "vmovss xmm3, xmm4, xmm3",
+          "vmovsd xmm0, qword ptr [rcx+8]", "vmovsd qword ptr [rcx+8], xmm1", "vmovsd xmm0, xmm1, xmm2",
+          "vmovd xmm0, esi", "vmovd eax, xmm1", "vmovd xmm0, dword ptr [rcx+4]", "vmovd dword ptr [rcx+4], xmm1",
+          "vmovq xmm0, rsi", "vmovq rax, xmm1", "vmovq xmm0, xmm1", "vmovq xmm0, qword ptr [rcx+8]", "vmovq qword ptr [rcx+8], xmm1",
+          "vmovlps xmm0, xmm1, qword ptr [rcx+8]", "vmovhps xmm0, xmm1, qword ptr [rcx+8]", "vmovlpd xmm0, xmm1, qword ptr [rcx+8]",
+          "vmovhpd xmm0, xmm1, qword ptr [rcx+8]", "vmovlps qword ptr [rcx+8], xmm1", "vmovhps qword ptr [rcx+8], xmm1",
+          "vmovhlps xmm0, xmm1, xmm2", "vmovlhps xmm0, xmm1, xmm2", "vmovddup xmm0, qword ptr [rcx+8]",
+          "vmovmskps eax, xmm1", "vmovmskpd eax, xmm1", "vpmovmskb eax, xmm1", "vptest xmm0, xmm1", "vptest xmm0, xmmword ptr [rcx+32]",
+          "vtestps xmm0, xmm1", "vtestpd xmm0, xmm1", "vtestps xmm2, xmmword ptr [rcx+32]",
+          "vcomiss xmm0, xmm1", "vucomiss xmm0, dword ptr [rcx+4]", "vcomisd xmm0, xmm1", "vucomisd xmm0, qword ptr [rcx+8]",
+          "vcvtsi2ss xmm0, xmm1, esi", "vcvtsi2ss xmm0, xmm1, rsi", "vcvtsi2sd xmm0, xmm1, esi", "vcvtsi2sd xmm0, xmm1, rsi",
+          "vcvtsi2ss xmm0, xmm1, dword ptr [rcx+4]", "vcvttss2si eax, xmm1", "vcvttss2si rax, xmm1", "vcvtss2si eax, xmm1",
+          "vcvttsd2si eax, xmm1", "vcvtsd2si rax, xmm1", "vcvttss2si eax, dword ptr [rcx+4]",
+          "vblendvps xmm0, xmm1, xmm2, xmm3", "vblendvpd xmm0, xmm1, xmm2, xmm3", "vpblendvb xmm0, xmm1, xmm2, xmm3",
+          "vblendvps xmm0, xmm1, xmmword ptr [rcx+32], xmm0", "vpblendvb xmm4, xmm4, xmmword ptr [rcx+32], xmm5",
+          "vbroadcastss xmm0, dword ptr [rcx+4]", "vbroadcastss xmm0, xmm1", "vpbroadcastb xmm0, xmm1", "vpbroadcastw xmm0, xmm1",
+          "vpbroadcastd xmm0, xmm1", "vpbroadcastq xmm0, xmm1", "vpbroadcastd xmm0, dword ptr [rcx+4]", "vpbroadcastb xmm0, byte ptr [rcx+3]",
+          "vpermilps xmm0, xmm1, xmm2", "vpermilpd xmm0, xmm1, xmm2", "vpermilps xmm0, xmm1, xmmword ptr [rcx+32]",
+          "vmaskmovps xmm0, xmm1, xmmword ptr [rcx+16]", "vmaskmovpd xmm0, xmm1, xmmword ptr [rcx+16]",
+          "vmaskmovps xmmword ptr [rcx+16], xmm1, xmm2", "vmaskmovpd xmmword ptr [rcx+16], xmm1, xmm2",
+          "vpmaskmovd xmm0, xmm1, xmmword ptr [rcx+16]", "vpmaskmovq xmmword ptr [rcx+16], xmm1, xmm2",
+          "vpsllvd xmm0, xmm1, xmm2", "vpsrlvd xmm0, xmm1, xmm2", "vpsravd xmm0, xmm1, xmm2", "vpsllvq xmm0, xmm1, xmm2",
+          "vpsrlvq xmm0, xmm1, xmm2", "vpsllvd xmm0, xmm1, xmmword ptr [rcx+32]",
+          "vzeroupper", "vaddps xmm0, xmm1, xmm2\nvzeroupper", "vzeroall", "vstmxcsr dword ptr [rcx+4]",
+          "vpinsrb xmm0, xmm1, esi, 9", "vpinsrw xmm0, xmm1, esi, 5", "vpinsrd xmm0, xmm1, esi, 2", "vpinsrq xmm0, xmm1, rsi, 1",
+          "vpinsrd xmm0, xmm1, dword ptr [rcx+4], 3", "vpextrb eax, xmm1, 11", "vpextrw eax, xmm1, 6", "vpextrd eax, xmm1, 3",
+          "vpextrq rax, xmm1, 1", "vextractps eax, xmm1, 2", "vextractps dword ptr [rcx+4], xmm1, 1",
+          "vpclmulqdq xmm0, xmm1, xmm2, 0x10", "vaeskeygenassist xmm0, xmm1, 0x36"]
+    for imm in (0x00, 0x1b, 0x4e, 0xe4, 0x93):
+        s += [f"vshufps xmm0, xmm1, xmm2, {imm}", f"vshufps xmm3, xmm4, xmmword ptr [rcx+32], {imm}", f"vpshufd xmm0, xmm1, {imm}",
+              f"vpshuflw xmm0, xmm1, {imm}", f"vpshufhw xmm0, xmm1, {imm}", f"vpermilps xmm0, xmm1, {imm}", f"vpermilpd xmm0, xmm1, {imm & 3}",
+              f"vpblendw xmm0, xmm1, xmm2, {imm}", f"vblendps xmm0, xmm1, xmm2, {imm & 15}", f"vblendpd xmm0, xmm1, xmm2, {imm & 3}",
+              f"vpblendd xmm0, xmm1, xmm2, {imm & 15}", f"vinsertps xmm0, xmm1, xmm2, {imm}", f"vshufpd xmm0, xmm1, xmm2, {imm & 3}"]
+    for imm in (0, 1, 4, 7, 15, 16, 20):
+        s += [f"vpalignr xmm0, xmm1, xmm2, {imm}", f"vpslldq xmm0, xmm1, {imm}", f"vpsrldq xmm0, xmm1, {imm}"]
+    for op in ("psllw", "pslld", "psllq", "psrlw", "psrld", "psrlq", "psraw", "psrad"):
+        for imm in (0, 1, 7, 15, 31, 33):
+            s.append(f"v{op} xmm0, xmm1, {imm}")
+    for imm in range(8):
+        s.append(f"vmpsadbw xmm0, xmm1, xmm2, {imm}")
+    for imm in range(4):
+        s += [f"vroundps xmm0, xmm1, {imm}", f"vroundpd xmm0, xmm1, {imm}", f"vroundss xmm0, xmm1, xmm2, {imm}", f"vroundsd xmm0, xmm1, xmm2, {imm}"]
+    for pred in range(32):
+        s += [f"vcmpps xmm0, xmm1, xmm2, {pred}", f"vcmppd xmm0, xmm1, xmm2, {pred}", f"vcmpss xmm0, xmm1, xmm2, {pred}",
+              f"vcmpsd xmm0, xmm1, xmm2, {pred}"]
+    s += ["vcmpltps xmm0, xmm1, xmmword ptr [rcx+32]", "vcmpnless xmm0, xmm1, dword ptr [rcx+4]", "vcmpunordss xmm0, xmm1, xmm2",
+          "vcmpeqsd xmm0, xmm1, qword ptr [rcx+8]", "vcmpgtps xmm0, xmm1, xmm2", "vcmpneq_oqpd xmm0, xmm1, xmm2"]
+    for kind in ("fmadd", "fmsub", "fnmadd", "fnmsub"):
+        for form in ("132", "213", "231"):
+            for suff, w in (("ps", "xmmword"), ("pd", "xmmword"), ("ss", "dword"), ("sd", "qword")):
+                op = f"v{kind}{form}{suff}"
+                s += [f"{op} xmm0, xmm1, xmm2", f"{op} xmm3, xmm4, {w} ptr [rcx+32]", f"{op} xmm5, xmm5, xmm6"]
     return s
 
 
@@ -243,6 +402,8 @@ def main(iters=400, seed=5):
     target_code = assemble("lea rax, [rax+rsi*2+1]\nxor r11d, r11d")
     texts = [] if os.environ.get("Y0_ISA_SYNTH_ONLY") else snippets(img.base + target_rva)
     native = [] if os.environ.get("Y0_ISA_SYNTH_ONLY") else native_snippets()
+    if os.environ.get("Y0_ISA_NATIVE_ONLY"):
+        texts = []
     blobs = [("<target>", target_code, False)]
     bad_asm = []
     only = os.environ.get("Y0_ISA_ONLY")
