@@ -1209,6 +1209,94 @@ static void t_bc1(void) {
     ID3D12Resource_Release(t);
     ID3D12Resource_Release(up);
 }
+static LRESULT CALLBACK swap_proc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcW(h, m, w, l); }
+static void swap_desc(IDXGISwapChain3* sc, const char* tag) {
+    DXGI_SWAP_CHAIN_DESC1 d;
+    memset(&d, 0, sizeof d);
+    HRESULT hr = IDXGISwapChain3_GetDesc1(sc, &d);
+    I("%s hr %x size %ux%u fmt %u count %u index %u", tag, (UINT)hr, d.Width, d.Height, (UINT)d.Format, d.BufferCount, IDXGISwapChain3_GetCurrentBackBufferIndex(sc));
+}
+static void swap_frame(IDXGISwapChain3* sc, ID3D12Resource** seen, int n, int frame) {
+    UINT i = IDXGISwapChain3_GetCurrentBackBufferIndex(sc);
+    ID3D12Resource* bb = NULL;
+    HRESULT hr = IDXGISwapChain3_GetBuffer(sc, i, &IID_ID3D12Resource, (void**)&bb);
+    int same = -1;
+    for (int k = 0; k < n; k++) if (seen[k] == bb) same = k;
+    D3D12_RESOURCE_DESC d = ID3D12Resource_GetDesc(bb);
+    I("frame %d index %u hr %x same %d desc %ux%u fmt %u", frame, i, (UINT)hr, same, (UINT)d.Width, d.Height, (UINT)d.Format);
+    D3D12_CPU_DESCRIPTOR_HANDLE h = rtv_at(3);
+    ID3D12Device_CreateRenderTargetView(dev, bb, NULL, h);
+    float col[4] = { 0.25f * (float)(i + 1), 0.5f, 1.0f - 0.25f * (float)frame, 1 };
+    barrier(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    ID3D12GraphicsCommandList_ClearRenderTargetView(cl, h, col, 0, NULL);
+    char name[32];
+    wsprintfA(name, "swap_bb%d", frame);
+    dump_tex(name, bb, D3D12_RESOURCE_STATE_RENDER_TARGET, 4);
+    barrier(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+    run();
+    ID3D12Resource_Release(bb);
+    hr = IDXGISwapChain3_Present(sc, 0, 0);
+    I("present hr ok %d", hr == S_OK || hr == DXGI_STATUS_OCCLUDED);
+}
+static void t_swap(void) {
+    info_n = 0;
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = swap_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"d12tswap";
+    RegisterClassW(&wc);
+    HWND hw = CreateWindowExW(0, L"d12tswap", L"d12t", WS_POPUP, 0, 0, 48, 32, NULL, NULL, wc.hInstance, NULL);
+    RECT rc;
+    GetClientRect(hw, &rc);
+    I("window %d client %dx%d", hw != NULL, (int)(rc.right - rc.left), (int)(rc.bottom - rc.top));
+    IDXGIFactory2* f = NULL;
+    CreateDXGIFactory1(&IID_IDXGIFactory2, (void**)&f);
+    DXGI_SWAP_CHAIN_DESC1 sd;
+    memset(&sd, 0, sizeof sd);
+    sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.SampleDesc.Count = 1;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.BufferCount = 3;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    IDXGISwapChain1* sc1 = NULL;
+    HRESULT hr = IDXGIFactory2_CreateSwapChainForHwnd(f, (IUnknown*)q, hw, &sd, NULL, NULL, &sc1);
+    IDXGISwapChain3* sc = NULL;
+    if (sc1) IDXGISwapChain1_QueryInterface(sc1, &IID_IDXGISwapChain3, (void**)&sc);
+    I("swapchain hr %x qi %d", (UINT)hr, sc != NULL);
+    if (!sc) { log_line(hr == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE ? "swap skipped: no interactive desktop" : "swap failed"); info_n = 0; IDXGIFactory2_Release(f); DestroyWindow(hw); return; }
+    swap_desc(sc, "created");
+    ID3D12Resource* seen[3];
+    for (UINT k = 0; k < 3; k++) { IDXGISwapChain3_GetBuffer(sc, k, &IID_ID3D12Resource, (void**)&seen[k]); ID3D12Resource_Release(seen[k]); }
+    I("buffers distinct %d", seen[0] != seen[1] && seen[1] != seen[2] && seen[0] != seen[2]);
+    for (int k = 0; k < 4; k++) swap_frame(sc, seen, 3, k);
+    hr = IDXGISwapChain3_Present(sc, 0, DXGI_PRESENT_TEST);
+    I("present test ok %d index %u", hr == S_OK || hr == DXGI_STATUS_OCCLUDED, IDXGISwapChain3_GetCurrentBackBufferIndex(sc));
+    ID3D12CommandQueue_Signal(q, fence, ++fval);
+    ID3D12Fence_SetEventOnCompletion(fence, fval, fev);
+    WaitForSingleObject(fev, 10000);
+    hr = IDXGISwapChain3_ResizeBuffers(sc, 0, 24, 16, DXGI_FORMAT_UNKNOWN, 0);
+    I("resize hr %x", (UINT)hr);
+    swap_desc(sc, "resized");
+    swap_frame(sc, seen, 0, 4);
+    SetWindowPos(hw, NULL, 0, 0, 40, 20, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    ID3D12CommandQueue_Signal(q, fence, ++fval);
+    ID3D12Fence_SetEventOnCompletion(fence, fval, fev);
+    WaitForSingleObject(fev, 10000);
+    hr = IDXGISwapChain3_ResizeBuffers(sc, 2, 0, 0, DXGI_FORMAT_UNKNOWN, 0);
+    I("resize client hr %x", (UINT)hr);
+    swap_desc(sc, "client");
+    swap_frame(sc, seen, 0, 5);
+    ID3D12CommandQueue_Signal(q, fence, ++fval);
+    ID3D12Fence_SetEventOnCompletion(fence, fval, fev);
+    WaitForSingleObject(fev, 10000);
+    IDXGISwapChain3_Release(sc);
+    IDXGISwapChain1_Release(sc1);
+    IDXGIFactory2_Release(f);
+    DestroyWindow(hw);
+    save("swap_info", info, info_n);
+    info_n = 0;
+}
 static void t_serialize(void) {
     D3D12_DESCRIPTOR_RANGE rg[2] = { { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1, 2, 0 }, { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND } };
     D3D12_ROOT_PARAMETER p[2];
@@ -1750,6 +1838,7 @@ void start(void) {
     t_gs();
     t_tess();
     t_placed();
+    t_swap();
     t_serialize();
     log_line("done");
     ExitProcess(0);

@@ -114,12 +114,7 @@ tests/d3d12/ref.sh            # build with mingw-w64, compile shaders with dxc, 
 tests/d3d12/run_mac.sh --build
 ```
 
-`tests/vulkan` does the same for Vulkan: it clears, draws a triangle with blend constants, checks depth bias set through XMM float arguments, runs a compute dispatch with push constants, presents to a window through VK_KHR_win32_surface and calls a debug messenger callback. Its SPIR-V shaders are assembled on the Mac with `spirv-as` from SPIRV-Tools:
-
-```
-tests/vulkan/ref.sh           # build with mingw-w64, record references on the Windows GPU
-tests/vulkan/run_mac.sh --build
-```
+The Mac runs are headless (`Y0_HEADLESS=1`): windows stay hidden, the app never takes focus and Present skips the drawable. The swap chain test needs an interactive desktop on Windows, since DXGI refuses flip-model swap chains in an ssh session. Run `d12t.exe` once from the console in `Y0_WIN_DIR` and copy the `swap_*.bin` files into `tests/d3d12/ref` to record them.
 
 ## Other games
 

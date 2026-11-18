@@ -2983,7 +2983,7 @@ static const com_class cls_device = { "Device12", "ID3D12Device9", dev_methods, 
 typedef struct sc12 {
     CAMetalLayer* layer;
     uint64_t hwnd, waitable;
-    uint32_t w, h, fmt, count, flags, idx;
+    uint32_t w, h, fmt, count, flags, idx, presents;
     com_obj* bufs[16];
     com_obj* queue;
     dispatch_semaphore_t inflight;
@@ -3020,10 +3020,20 @@ M(sc_GetBuffer) {
     RET(c, HR_OK);
 }
 M(sc_GetCurrentBackBufferIndex) { sc12* s = com_this(c)->host; RET(c, s->idx); }
+static void client_size(uint64_t hwnd, uint32_t* w, uint32_t* h) {
+    int32_t r[4] = { 0, 0, 0, 0 };
+    y0_ctx t = { 0 };
+    t.rcx = hwnd;
+    t.rdx = (uint64_t)r;
+    y0_host_impl("user32", "GetClientRect")(&t);
+    if (r[2] > r[0]) *w = (uint32_t)(r[2] - r[0]);
+    if (r[3] > r[1]) *h = (uint32_t)(r[3] - r[1]);
+}
 M(sc_Present) {
     sc12* s = com_this(c)->host;
     q12* q = s->queue->host;
     uint32_t sync = (uint32_t)c->rdx;
+    if ((uint32_t)c->r8 & 1) { RET(c, HR_OK); return; }
     if (s->layer.displaySyncEnabled != (sync != 0)) s->layer.displaySyncEnabled = sync != 0;
     dispatch_semaphore_wait(s->inflight, DISPATCH_TIME_FOREVER);
     pthread_mutex_lock(&q->lk);
@@ -3073,6 +3083,7 @@ M(sc_Present) {
     }
     pthread_mutex_unlock(&q->lk);
     s->idx = (s->idx + 1) % s->count;
+    s->presents++;
     RET(c, HR_OK);
 }
 M(sc_GetDesc) {
@@ -3107,9 +3118,11 @@ static void sc_resize(sc12* s, uint32_t count, uint32_t w, uint32_t h, uint32_t 
         s->bufs[i] = NULL;
     }
     if (count) s->count = count > 16 ? 16 : count;
+    if (!w || !h) client_size(s->hwnd, &s->w, &s->h);
     if (w) s->w = w;
     if (h) s->h = h;
     if (f) s->fmt = f;
+    s->idx = 0;
     s->layer.drawableSize = CGSizeMake(s->w, s->h);
     s->layer.pixelFormat = layer_format(s->fmt);
     sc_make_buffers(s);
@@ -3159,7 +3172,7 @@ M(sc_SetColorSpace1) { RET(c, (uint32_t)c->rdx == 0 ? HR_OK : E_INVALIDARG_); }
 M(sc_SetHDRMetaData) { RET(c, HR_OK); }
 M(sc_GetDevice) { addref(the_dev); com_out(c->r8, the_dev); RET(c, HR_OK); }
 M(sc_GetFrameStatistics) { RET(c, 0x887A000Bu); }
-M(sc_GetLastPresentCount) { if (c->rdx) *(uint32_t*)c->rdx = 0; RET(c, HR_OK); }
+M(sc_GetLastPresentCount) { sc12* s = com_this(c)->host; if (c->rdx) *(uint32_t*)c->rdx = s->presents; RET(c, HR_OK); }
 static const com_method sc_methods[] = {
     { "GetBuffer", sc_GetBuffer }, { "Present", sc_Present }, { "Present1", sc_Present }, { "GetDesc", sc_GetDesc }, { "GetDesc1", sc_GetDesc1 },
     { "ResizeBuffers", sc_ResizeBuffers }, { "ResizeBuffers1", sc_ResizeBuffers1 }, { "SetFullscreenState", sc_SetFullscreenState },
@@ -3178,6 +3191,7 @@ void y0_d3d12_swapchain(y0_ctx* c, uint64_t queue, uint64_t hwnd, uint32_t w, ui
     s->hwnd = hwnd;
     s->w = w ? w : 1280;
     s->h = h ? h : 720;
+    if (!w || !h) client_size(hwnd, &s->w, &s->h);
     s->fmt = fmt ? fmt : 28;
     s->count = count < 2 ? 2 : count > 16 ? 16 : count;
     s->flags = flags;
