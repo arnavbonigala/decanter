@@ -343,21 +343,29 @@ static int ver_cmp(uint32_t have, uint32_t want, int cond) {
     }
     return 1;
 }
-static void h_VerifyVersionInfoW(y0_ctx* c) {
+static int verify_version(const y0_ctx* c, const uint32_t* have) {
     const uint8_t* v = (const uint8_t*)c->rcx;
     uint32_t type = (uint32_t)c->rdx;
     uint64_t mask = c->r8;
-    const uint32_t* have = os_version();
     uint32_t want[3] = { *(const uint32_t*)(v + 4), *(const uint32_t*)(v + 8), *(const uint32_t*)(v + 12) };
     if ((type & 3) == 3) {
         int cm = (int)((mask >> 3) & 7), cmaj = (int)(mask & 7);
-        if (have[0] != want[0]) { if (!ver_cmp(have[0], want[0], cmaj)) { SETERR(1150); RET(c, 0); return; } }
-        else if (!ver_cmp(have[1], want[1], cm)) { SETERR(1150); RET(c, 0); return; }
-    } else {
-        for (int i = 0; i < 3; i++)
-            if ((type & (1u << i)) && !ver_cmp(have[i], want[i], (int)((mask >> (i * 3)) & 7))) { SETERR(1150); RET(c, 0); return; }
+        if (have[0] != want[0]) { if (!ver_cmp(have[0], want[0], cmaj)) return 0; }
+        else if (!ver_cmp(have[1], want[1], cm)) return 0;
+        if (type & 4 && have[0] == want[0] && have[1] == want[1] && !ver_cmp(have[2], want[2], (int)((mask >> 6) & 7))) return 0;
+        return 1;
     }
+    for (int i = 0; i < 3; i++)
+        if ((type & (1u << i)) && !ver_cmp(have[i], want[i], (int)((mask >> (i * 3)) & 7))) return 0;
+    return 1;
+}
+static void h_VerifyVersionInfoW(y0_ctx* c) {
+    if (!verify_version(c, os_version())) { SETERR(1150); RET(c, 0); return; }
     RET(c, 1);
+}
+static void h_RtlVerifyVersionInfo(y0_ctx* c) {
+    static const uint32_t have[3] = { 10, 0, 19045 };
+    RET(c, verify_version(c, have) ? 0 : 0xC0000059u);
 }
 static void h_VerifyVersionInfoA(y0_ctx* c) { h_VerifyVersionInfoW(c); }
 static void h_GetProductInfo(y0_ctx* c) { *(uint32_t*)ARG(c, 4) = 0x30; RET(c, 1); }
@@ -1198,7 +1206,7 @@ const y0_export y0_k32_exports[] = {
     X(GlobalGetAtomNameA) X(GlobalGetAtomNameW) X(AddAtomA) X(AddAtomW) X(FindAtomA) X(FindAtomW) X(DeleteAtom)
     X(GetPrivateProfileStringA) X(GetProfileStringA) X(GetPrivateProfileStringW) X(GetPrivateProfileIntA) X(GetPrivateProfileIntW)
     X(WritePrivateProfileStringA) X(WritePrivateProfileStringW) X(GetPrivateProfileSectionNamesA)
-    { "ntdll", "RtlGetVersion", h_RtlGetVersion }, { "ntdll", "RtlGetNtVersionNumbers", h_RtlGetNtVersionNumbers },
+    { "ntdll", "RtlGetVersion", h_RtlGetVersion }, { "ntdll", "RtlVerifyVersionInfo", h_RtlVerifyVersionInfo }, { "ntdll", "RtlGetNtVersionNumbers", h_RtlGetNtVersionNumbers },
     { "ntdll", "RtlEncodePointer", h_RtlEncodePointer }, { "ntdll", "RtlDecodePointer", h_RtlDecodePointer },
     X(K32EnumProcessModules) X(K32EnumProcessModulesEx) X(K32GetModuleInformation) X(K32GetModuleBaseNameW) X(K32GetModuleBaseNameA)
     X(K32GetModuleFileNameExW) X(K32GetModuleFileNameExA) X(K32EnumProcesses) X(SetHandleCount)

@@ -354,6 +354,25 @@ static void h_WSAEnumNetworkEvents(y0_ctx* c) { RET(c, SOCKET_ERROR); }
 static void h_WSASendDisconnect(y0_ctx* c) { RET(c, SOCKET_ERROR); }
 
 static void h_DwmSetWindowAttribute(y0_ctx* c) { RET(c, 0); }
+static void h_DwmIsCompositionEnabled(y0_ctx* c) { if (c->rcx) *(uint32_t*)c->rcx = 1; RET(c, 0); }
+static void h_DwmFlush(y0_ctx* c) { RET(c, 0); }
+static void h_DwmEnableBlurBehindWindow(y0_ctx* c) { RET(c, 0); }
+static void h_DwmGetColorizationColor(y0_ctx* c) {
+    if (c->rcx) *(uint32_t*)c->rcx = 0xc40078d7u;
+    if (c->rdx) *(uint32_t*)c->rdx = 0;
+    RET(c, 0);
+}
+static void h_ChangeWindowMessageFilterEx(y0_ctx* c) {
+    if (c->r9) { *(uint32_t*)(c->r9 + 4) = 0; }
+    RET(c, 1);
+}
+static void h_ChangeWindowMessageFilter(y0_ctx* c) { RET(c, 1); }
+static void h_DragAcceptFiles(y0_ctx* c) { RET(c, 0); }
+static void h_DragFinish(y0_ctx* c) { RET(c, 0); }
+static void h_DragQueryFileW(y0_ctx* c) { RET(c, 0); }
+static void h_DragQueryFileA(y0_ctx* c) { RET(c, 0); }
+static void h_DragQueryPoint(y0_ctx* c) { if (c->rdx) memset((void*)c->rdx, 0, 8); RET(c, 0); }
+static void h_GetLayeredWindowAttributes(y0_ctx* c) { SETERR(87); RET(c, 0); }
 static void h_DwmGetWindowAttribute(y0_ctx* c) { RET(c, E_INVALIDARG); }
 
 #define X(d, n) { d, #n, h_##n },
@@ -361,7 +380,7 @@ const y0_export y0_winextra_exports[] = {
     X("kernel32", InitializeProcThreadAttributeList) X("kernel32", UpdateProcThreadAttribute) X("kernel32", DeleteProcThreadAttributeList)
     X("kernel32", CreateToolhelp32Snapshot) X("kernel32", Thread32First) X("kernel32", Thread32Next) X("kernel32", GetThreadContext)
     X("kernel32", K32GetProcessMemoryInfo) X("psapi", K32GetProcessMemoryInfo) { "psapi", "GetProcessMemoryInfo", h_K32GetProcessMemoryInfo }, X("kernel32", FreeLibraryAndExitThread)
-    X("user32", GetRawInputBuffer) X("user32", GetRawInputDeviceList) X("user32", GetRawInputDeviceInfoW) X("user32", SetDlgItemTextW)
+    X("user32", GetRawInputBuffer) X("user32", GetRawInputDeviceList) X("user32", GetRawInputDeviceInfoW) { "user32", "GetRawInputDeviceInfoA", h_GetRawInputDeviceInfoW }, X("user32", SetDlgItemTextW)
     X("user32", SetDlgItemTextA) X("user32", SendDlgItemMessageW) X("user32", GetUserObjectInformationA) X("user32", GetThreadDesktop)
     X("user32", OpenClipboard) X("user32", CloseClipboard) X("user32", EmptyClipboard) X("user32", IsClipboardFormatAvailable)
     X("user32", GetClipboardData) X("user32", SetClipboardData) X("user32", GetDisplayConfigBufferSizes) X("user32", QueryDisplayConfig)
@@ -389,6 +408,9 @@ const y0_export y0_winextra_exports[] = {
     { "ws2_32", "#53", h_getprotobyname }, X("ws2_32", getprotobyname) { "ws2_32", "#103", h_WSAAsyncGetHostByName }, X("ws2_32", WSAAsyncGetHostByName)
     { "ws2_32", "#108", h_WSACancelAsyncRequest }, X("ws2_32", WSACancelAsyncRequest) X("ws2_32", WSAEventSelect) X("ws2_32", WSAEnumNetworkEvents)
     X("ws2_32", WSASendDisconnect)
-    X("dwmapi", DwmSetWindowAttribute) X("dwmapi", DwmGetWindowAttribute)
+    X("dwmapi", DwmSetWindowAttribute) X("dwmapi", DwmGetWindowAttribute) X("dwmapi", DwmIsCompositionEnabled) X("dwmapi", DwmFlush)
+    X("dwmapi", DwmEnableBlurBehindWindow) X("dwmapi", DwmGetColorizationColor) X("user32", ChangeWindowMessageFilterEx) X("user32", ChangeWindowMessageFilter)
+    X("shell32", DragAcceptFiles) X("shell32", DragFinish) X("shell32", DragQueryFileW) X("shell32", DragQueryFileA) X("shell32", DragQueryPoint)
+    X("user32", GetLayeredWindowAttributes)
 };
 const size_t y0_winextra_nexports = sizeof y0_winextra_exports / sizeof y0_winextra_exports[0];
