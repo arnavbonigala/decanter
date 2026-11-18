@@ -3083,6 +3083,7 @@ M(dev_CreateDeferredContext) {
 }
 
 void y0_window_fullscreen(uint64_t hwnd, int on);
+y0_hostfn y0_host_impl(const char* dll, const char* name);
 typedef struct swapc {
     CAMetalLayer* layer;
     com_obj* back;
@@ -3090,6 +3091,7 @@ typedef struct swapc {
     uint64_t hwnd;
     uint32_t desc1[12];
     int fs;
+    uint64_t waitable;
 } swapc;
 
 static com_obj* make_backbuffer(swapc* s) {
@@ -3137,8 +3139,11 @@ M(swap_Present) {
             [bl endEncoding];
             [cmd presentDrawable:d];
         }
-        uint64_t fn = ++frame_no;
-        [cmd addCompletedHandler:^(id<MTLCommandBuffer> b) { pthread_mutex_lock(&frame_lock); frame_done = fn; pthread_cond_broadcast(&frame_cv); pthread_mutex_unlock(&frame_lock); }];
+        uint64_t fn = ++frame_no, wt = s->waitable;
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> b) {
+            pthread_mutex_lock(&frame_lock); frame_done = fn; pthread_cond_broadcast(&frame_cv); pthread_mutex_unlock(&frame_lock);
+            if (wt) { y0_ctx t = { 0 }; t.rcx = wt; t.rdx = 1; y0_host_impl("kernel32", "ReleaseSemaphore")(&t); }
+        }];
         [cmd commit];
         if (getenv("Y0_PASSPROF")) [cmd waitUntilCompleted];
         cmd = nil;
@@ -3237,14 +3242,50 @@ M(front_Present) {
     RET(c, HR_OK);
 }
 M(front_ResizeBuffers) { if (cs_on) cs_sync(); swap_ResizeBuffers(c); }
+M(swap_SetMaximumFrameLatency) { RET(c, HR_OK); }
+M(swap_GetMaximumFrameLatency) { if (c->rdx) *(uint32_t*)c->rdx = 2; RET(c, HR_OK); }
+M(swap_GetFrameLatencyWaitableObject) {
+    swapc* s = com_this(c)->host;
+    if (!s->waitable) {
+        y0_ctx t = { 0 };
+        t.rdx = 2;
+        t.r8 = 64;
+        y0_host_impl("kernel32", "CreateSemaphoreW")(&t);
+        s->waitable = t.rax;
+    }
+    y0_ctx t = { 0 };
+    uint64_t out = 0;
+    t.rcx = (uint64_t)-1;
+    t.rdx = s->waitable;
+    t.r8 = (uint64_t)-1;
+    t.r9 = (uint64_t)&out;
+    uint64_t stack[8] = { 0, 0, 0, 0, 0, 0, 0, 0x2 };
+    t.rsp = (uint64_t)stack;
+    y0_host_impl("kernel32", "DuplicateHandle")(&t);
+    RET(c, out ? out : s->waitable);
+}
+M(swap_GetCurrentBackBufferIndex) { RET(c, 0); }
+M(swap_GetSourceSize) {
+    swapc* s = com_this(c)->host;
+    if (c->rdx) *(uint32_t*)c->rdx = s->w;
+    if (c->r8) *(uint32_t*)c->r8 = s->h;
+    RET(c, HR_OK);
+}
+M(swap_CheckColorSpaceSupport) { if (c->r8) *(uint32_t*)c->r8 = (uint32_t)c->rdx == 0 ? 1 : 0; RET(c, HR_OK); }
+M(swap_SetColorSpace1) { RET(c, (uint32_t)c->rdx == 0 ? HR_OK : E_INVALIDARG_); }
+M(swap_Ok) { RET(c, HR_OK); }
 static const com_method swap_methods[] = {
     { "GetBuffer", swap_GetBuffer }, { "Present", front_Present }, { "GetDesc", swap_GetDesc }, { "ResizeBuffers", front_ResizeBuffers },
     { "SetFullscreenState", swap_SetFullscreenState }, { "GetFullscreenState", swap_GetFullscreenState },
     { "ResizeTarget", swap_ResizeTarget }, { "GetContainingOutput", swap_GetContainingOutput },
     { "GetDesc1", swap_GetDesc1 }, { "GetFullscreenDesc", swap_GetFullscreenDesc }, { "GetHwnd", swap_GetHwnd },
-    { "Present1", front_Present },
+    { "Present1", front_Present }, { "ResizeBuffers1", front_ResizeBuffers },
+    { "SetMaximumFrameLatency", swap_SetMaximumFrameLatency }, { "GetMaximumFrameLatency", swap_GetMaximumFrameLatency },
+    { "GetFrameLatencyWaitableObject", swap_GetFrameLatencyWaitableObject }, { "GetCurrentBackBufferIndex", swap_GetCurrentBackBufferIndex },
+    { "SetSourceSize", swap_Ok }, { "GetSourceSize", swap_GetSourceSize }, { "CheckColorSpaceSupport", swap_CheckColorSpaceSupport },
+    { "SetColorSpace1", swap_SetColorSpace1 }, { "SetHDRMetaData", swap_Ok }, { "SetBackgroundColor", swap_Ok }, { "SetRotation", swap_Ok },
     { NULL, NULL } };
-static const com_class cls_swap = { "SwapChain", "IDXGISwapChain1", swap_methods, NULL, NULL, 2 };
+static const com_class cls_swap = { "SwapChain", "IDXGISwapChain4", swap_methods, NULL, NULL, 2 };
 
 static void swap_create(y0_ctx* c, swapc* s, uint64_t out);
 int y0_d3d12_is_queue(uint64_t obj);
