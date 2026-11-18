@@ -739,6 +739,7 @@ static void h_DuplicateHandle(y0_ctx* c) {
     uint64_t src = c->rdx;
     uint64_t* out = (uint64_t*)c->r9;
     uint32_t opts = (uint32_t)ARG(c, 6);
+    if (src >= 0xfffffffffffffff4ull && src <= 0xfffffffffffffff6ull) { if (out) *out = src; RET(c, 1); return; }
     pthread_mutex_lock(&k32_dlk);
     hobj* o = resolve(src);
     if (!o) { pthread_mutex_unlock(&k32_dlk); SETERR(6); RET(c, 0); return; }
