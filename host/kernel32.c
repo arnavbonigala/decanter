@@ -288,10 +288,20 @@ static void h_GetLogicalProcessorInformationEx(y0_ctx* c) {
     RET(c, 1);
 }
 
+static const uint32_t* os_version(void) {
+    static const uint32_t win10[3] = { 10, 0, 19045 }, win8[3] = { 6, 2, 9200 };
+    static int known = -1;
+    if (known < 0) {
+        static const char guid[] = "8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a";
+        known = y0_main.base && memmem(y0_main.base, y0_main.size, guid, sizeof guid - 1) != NULL;
+    }
+    return known ? win10 : win8;
+}
 static void fill_version(uint8_t* v, int wide) {
-    *(uint32_t*)(v + 4) = 6;
-    *(uint32_t*)(v + 8) = 2;
-    *(uint32_t*)(v + 12) = 9200;
+    const uint32_t* ov = os_version();
+    *(uint32_t*)(v + 4) = ov[0];
+    *(uint32_t*)(v + 8) = ov[1];
+    *(uint32_t*)(v + 12) = ov[2];
     *(uint32_t*)(v + 16) = 2;
     memset(v + 20, 0, wide ? 256 : 128);
     uint32_t sz = *(uint32_t*)v;
@@ -302,7 +312,7 @@ static void fill_version(uint8_t* v, int wide) {
 }
 static void h_GetVersionExA(y0_ctx* c) { fill_version((uint8_t*)c->rcx, 0); RET(c, 1); }
 static void h_GetVersionExW(y0_ctx* c) { fill_version((uint8_t*)c->rcx, 1); RET(c, 1); }
-static void h_GetVersion(y0_ctx* c) { RET(c, 6u | 2u << 8 | 9200u << 16); }
+static void h_GetVersion(y0_ctx* c) { const uint32_t* ov = os_version(); RET(c, ov[0] | ov[1] << 8 | ov[2] << 16); }
 static void h_RtlGetVersion(y0_ctx* c) {
     uint8_t* v = (uint8_t*)c->rcx;
     fill_version(v, 1);
@@ -337,7 +347,7 @@ static void h_VerifyVersionInfoW(y0_ctx* c) {
     const uint8_t* v = (const uint8_t*)c->rcx;
     uint32_t type = (uint32_t)c->rdx;
     uint64_t mask = c->r8;
-    uint32_t have[3] = { 6, 2, 9200 };
+    const uint32_t* have = os_version();
     uint32_t want[3] = { *(const uint32_t*)(v + 4), *(const uint32_t*)(v + 8), *(const uint32_t*)(v + 12) };
     if ((type & 3) == 3) {
         int cm = (int)((mask >> 3) & 7), cmaj = (int)(mask & 7);
