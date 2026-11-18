@@ -197,6 +197,15 @@ static void crash(int sig, siginfo_t* si, void* uc) {
     if ((sig == SIGSEGV || sig == SIGBUS) && y0_tls_ctx && y0_eh_active(y0_tls_ctx)) {
         av_info[0] = (uu->uc_mcontext->__es.__esr >> 6) & 1;
         av_info[1] = (uint64_t)si->si_addr;
+        static int trace = -1;
+        if (trace < 0) trace = getenv("Y0_AV_TRACE") != NULL;
+        if (trace) {
+            char b[96];
+            int k = snprintf(b, sizeof b, "[y0 av] %s of %p\n", av_info[0] ? "write" : "read", si->si_addr);
+            write(2, b, (size_t)k);
+            void* fr[24];
+            backtrace_symbols_fd(fr, backtrace(fr, 24), 2);
+        }
         uu->uc_mcontext->__ss.__sp = (uu->uc_mcontext->__ss.__sp - 256) & ~15ull;
         uu->uc_mcontext->__ss.__x[0] = (uint64_t)y0_tls_ctx;
         uu->uc_mcontext->__ss.__lr = 0;
