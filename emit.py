@@ -38,12 +38,12 @@ def call_targets(insns, base, text_lo, text_hi):
     return out
 
 
-def reloc_code_targets(img, lo, hi):
+def reloc_code_targets(img, lo, hi, in_text=False):
     import struct
     out = set()
     for blk in getattr(img.pe, "DIRECTORY_ENTRY_BASERELOC", []):
         for e in blk.entries:
-            if e.type == 10 and not (lo <= e.rva < hi):
+            if e.type == 10 and (in_text or not (lo <= e.rva < hi)):
                 v = struct.unpack_from("<Q", img.mem, e.rva)[0] - img.base
                 if lo <= v < hi:
                     out.add(v)
@@ -107,6 +107,8 @@ def plan_module(img):
         k = bisect.bisect_right(starts_sorted, rva) - 1
         return k >= 0 and ranges[k][0] <= rva < ranges[k][1]
 
+    if getattr(img.pe, "DIRECTORY_ENTRY_BASERELOC", None):
+        fl.addr_taken = {base + r for r in lea_seen | reloc_code_targets(img, text_lo - base, text_hi - base, True)}
     reloc_seeds = 0
     for rva in reloc_code_targets(img, text_lo - base, text_hi - base):
         if rva not in pdata_starts and not inside_known(rva):

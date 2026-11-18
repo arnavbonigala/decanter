@@ -103,6 +103,7 @@ class FnLifter:
         self.icache = True
         self.private_mem = not os.environ.get('Y0_NOPM')
         self.flag_global = not os.environ.get('Y0_NOFG')
+        self.addr_taken = None
         self.md = self.lift.md
 
     def disasm_range(self, b, e):
@@ -220,49 +221,140 @@ class FnLifter:
             return self._rng[k][2]
         return None
 
+    def ptr_jump(self, insns, i):
+        op = i.operands[0]
+        if op.type == X.X86_OP_MEM:
+            return op.size == 8
+        r = self.canon(op.reg)
+        k = insns.index(i)
+        for p in reversed(insns[max(0, k - 16):k]):
+            if p.mnemonic == "call":
+                return False
+            if not any(self.canon(w) == r for w in p.regs_access()[1]):
+                continue
+            if p.mnemonic == "mov" and len(p.operands) == 2 and p.operands[0].type == X.X86_OP_REG and p.operands[0].size == 8:
+                src = p.operands[1]
+                if src.type == X.X86_OP_MEM:
+                    return True
+                if src.type == X.X86_OP_REG:
+                    r = self.canon(src.reg)
+                    continue
+            return False
+        return False
+
     def jt_targets(self, insns, lo, hi, owner=None):
         out = set()
+        self._jt = {}
+        self._jt_cand = set()
+        self._jt_all = set()
+        self._jt_scan = {}
         base = self.img.base
+        dt = {i.operands[0].imm for i in insns if i.mnemonic in CFLOW and i.operands and i.operands[0].type == X.X86_OP_IMM}
         for k, i in enumerate(insns):
             if i.mnemonic != "jmp" or not i.operands or i.operands[0].type != X.X86_OP_REG:
                 continue
             n = None
             tab = None
             idx = None
+            rel = None
             bytetab = None
-            for p in reversed(insns[max(0, k - 16):k]):
-                if tab is None and p.mnemonic in ("mov", "movsxd") and len(p.operands) == 2 and p.operands[1].type == X.X86_OP_MEM:
+            bidx = None
+            bound = False
+            dirty = False
+            live = set()
+            window = insns[max(0, k - 16):k]
+            for q, p in enumerate(reversed(window)):
+                if tab is None and rel is None and p.mnemonic in ("mov", "movsxd") and len(p.operands) == 2 and p.operands[1].type == X.X86_OP_MEM:
                     m = p.operands[1].mem
                     if m.index and m.scale == 4 and 0 < m.disp < self.img.size and m.base != X.X86_REG_RIP:
                         tab = base + m.disp
-                        idx = m.index
+                        idx = {self.canon(m.index)}
+                        live = set(idx)
+                        continue
+                    if p.mnemonic == "movsxd" and m.index and m.scale == 4 and m.disp == 0 and m.base not in (0, X.X86_REG_RIP):
+                        b = self.canon(m.base)
+                        for r in reversed(insns[max(0, k - 64):k - 1 - q]):
+                            if r.mnemonic == "lea" and len(r.operands) == 2 and r.operands[0].type == X.X86_OP_REG and self.canon(r.operands[0].reg) == b:
+                                rm = r.operands[1].mem
+                                if rm.base == X.X86_REG_RIP and not rm.index:
+                                    rel = r.address + r.size + rm.disp
+                                break
+                            if r.operands and r.operands[0].type == X.X86_OP_REG and self.canon(r.operands[0].reg) == b:
+                                break
+                        if rel is not None:
+                            idx = {self.canon(m.index)}
+                            live = set(idx)
+                        continue
+                if (tab is not None or rel is not None) and n is None:
+                    if p.mnemonic == "cdqe" and "rax" in live:
+                        continue
+                    if p.mnemonic in ("mov", "movsxd", "movzx") and len(p.operands) == 2 and p.operands[0].type == X.X86_OP_REG and p.operands[1].type == X.X86_OP_REG and self.canon(p.operands[0].reg) in idx:
+                        idx.add(self.canon(p.operands[1].reg))
+                        live.discard(self.canon(p.operands[0].reg))
+                        live.add(self.canon(p.operands[1].reg))
                         continue
                 if tab is not None and bytetab is None and p.mnemonic == "movzx" and len(p.operands) == 2 and p.operands[1].type == X.X86_OP_MEM and p.operands[1].size == 1:
                     m = p.operands[1].mem
                     dst = p.operands[0].reg
-                    if m.index and m.scale == 1 and 0 < m.disp < self.img.size and self.canon(dst) == self.canon(idx):
+                    if m.index and m.scale == 1 and 0 < m.disp < self.img.size and self.canon(dst) in idx:
                         bytetab = base + m.disp
+                        bidx = self.canon(m.index)
+                        live = {bidx}
+                        continue
+                if (n is None and idx and p.mnemonic == "and" and len(p.operands) == 2 and p.operands[0].type == X.X86_OP_REG and
+                        p.operands[0].size >= 4 and p.operands[1].type == X.X86_OP_IMM and 0 < p.operands[1].imm < 4096 and
+                        not p.operands[1].imm & (p.operands[1].imm + 1) and self.canon(p.operands[0].reg) in live):
+                    n = p.operands[1].imm + 1
+                    bound = not any(p.address < t <= i.address for t in dt)
                 if n is None and p.mnemonic == "cmp" and len(p.operands) == 2 and p.operands[1].type == X.X86_OP_IMM:
                     n = p.operands[1].imm + 1
-            if tab is None:
+                    nxt = window[len(window) - q] if q else i
+                    r0 = p.operands[0]
+                    bound = (r0.type == X.X86_OP_REG and nxt.mnemonic == "ja" and self.canon(r0.reg) in live and
+                             not any(nxt.address < t <= i.address for t in dt))
+                    continue
+                if n is None and live and any(self.canon(r) in live for r in p.regs_access()[1]):
+                    dirty = True
+            if tab is None and rel is None:
                 continue
+            self._jt_cand.add(i.address)
             if bytetab is not None:
                 if not n or not 0 < n <= 4096:
                     continue
                 n = max(self.img.code(bytetab, n)) + 1
             cap = n if n and 0 < n <= 4096 else 256
+            mine = set()
+            full = bound and not dirty and n and 0 < n <= 4096
             for j in range(cap):
                 try:
-                    e = int.from_bytes(self.img.code(tab + 4 * j, 4), "little")
+                    e = int.from_bytes(self.img.code((tab if rel is None else rel) + 4 * j, 4), "little", signed=rel is not None)
                 except Exception:
+                    full = False
                     break
-                t = base + e
+                t = base + e if rel is None else rel + e
                 ok = lo <= t < hi and self.owner_of(t) in (None, owner)
                 if not ok:
+                    full = False
                     if n:
                         continue
                     break
-                out.add(t)
+                mine.add(t)
+            out |= mine
+            self._jt_all |= mine
+            if full and mine:
+                self._jt[i.address] = mine
+            elif bytetab is None:
+                scan = set()
+                for j in range(4096):
+                    try:
+                        e = int.from_bytes(self.img.code((tab if rel is None else rel) + 4 * j, 4), "little", signed=rel is not None)
+                    except Exception:
+                        break
+                    t = base + e if rel is None else rel + e
+                    if not (lo <= t < hi and self.owner_of(t) in (None, owner)):
+                        break
+                    scan.add(t)
+                self._jt_scan[i.address] = scan
         return out
 
     def add_jt(self, insns, addrs, known_starts, owner=None):
@@ -557,7 +649,21 @@ class FnLifter:
     def _emit(self, name, insns, addrs, known_starts, eh=False, ranges=None, entry=None):
         has_ijmp = any(i.mnemonic == "jmp" and i.operands and i.operands[0].type != X.X86_OP_IMM for i in insns)
         eh = eh or self.calls_rtlunwind(insns)
-        targets = set(addrs) if (has_ijmp or eh) else set()
+        jt = getattr(self, "_jt", {})
+        self._ij_cases = {}
+        for i in insns:
+            if i.mnemonic == "jmp" and i.operands and i.operands[0].type != X.X86_OP_IMM:
+                if i.address in jt and jt[i.address] <= addrs:
+                    self._ij_cases[i.address] = jt[i.address]
+                elif getattr(self, "_jt_scan", {}).get(i.address):
+                    self._ij_cases[i.address] = (self._jt_scan[i.address] | self._jt_all) & addrs
+                elif self.addr_taken is not None and i.address not in getattr(self, "_jt_cand", ()) and self.ptr_jump(insns, i):
+                    self._ij_cases[i.address] = (self.addr_taken & addrs) | (getattr(self, "_jt_all", set()) & addrs)
+                else:
+                    self._ij_cases[i.address] = addrs
+        targets = set(addrs) if eh else set()
+        for v in self._ij_cases.values():
+            targets |= v
         for i in insns:
             if i.mnemonic in CFLOW and i.operands and i.operands[0].type == X.X86_OP_IMM:
                 targets.add(i.operands[0].imm)
@@ -588,7 +694,7 @@ class FnLifter:
                     if op.type != X.X86_OP_IMM:
                         if m == "jmp":
                             tgt = f"Y0_LD(uint64_t,{self.lift.addr(op, i)})" if op.type == X.X86_OP_MEM else self.lift.rd_reg(op.reg)
-                            cases = "".join(f"case 0x{a:x}ULL:goto L_{a:x};" for a in sorted(addrs))
+                            cases = "".join(f"case 0x{a:x}ULL:goto L_{a:x};" for a in sorted(self._ij_cases.get(i.address, addrs)))
                             lines.append(f"{{uint64_t _t={tgt};switch(_t){{{cases}default:y0_dispatch(c,_t);return;}}}}")
                             continue
                         raise Unsupported(f"indirect {m}")
