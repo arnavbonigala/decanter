@@ -20,7 +20,7 @@ This repository contains only tooling. You need your own copy of the game (the G
 | Analysis | Parses the PE, the `.pdata` function table and unwind info, and finds every function including ones reached only through pointers |
 | Lifting | Translates all 54,784 functions to C over a guest CPU state, with promoted registers, per-flag liveness, NEON implementations of SSE, and x86 memory ordering (TSO) on loads and stores |
 | Verification | A differential harness runs each lifted function and the original x86-64 code (in Unicorn) on the same random inputs and compares registers, flags, vector state and memory |
-| Host | Maps the executable at its preferred base and implements its 244 imports natively: kernel, files, threads, windows and input on Cocoa, D3D11, D3D12 and DXGI on Metal, DXBC and DXIL shaders through vkd3d-shader and SPIRV-Cross, XAudio2 on CoreAudio, and Win64 structured exception handling over the game's own unwind data |
+| Host | Maps the executable at its preferred base and implements its 244 imports natively: kernel, files, threads, windows and input on Cocoa, D3D11, D3D12 and DXGI on Metal, OpenGL on the macOS OpenGL framework, DXBC and DXIL shaders through vkd3d-shader and SPIRV-Cross, XAudio2 on CoreAudio, and Win64 structured exception handling over the game's own unwind data |
 | App | Packages the build as a double-clickable `.app` with the icon taken from your executable |
 
 More detail on the analysis and verification results is in [REPORT.md](REPORT.md), and on the runtime in [host/README.md](host/README.md).
@@ -104,15 +104,18 @@ tests/win32/run_mac.sh --build c32 m32  # just the C runtime and DLL tests
 | h32 | setupapi, cfgmgr32 and hid.dll device enumeration, paths, properties, preparsed data and error codes |
 | t32 | WinHTTP against an in-process server: URLs, headers, redirects, POST and streamed uploads, chunked and large bodies, timeouts, errors, async callbacks |
 | w32 | WASAPI: device enumeration, properties, shared-mode event and timer streams, format conversion, clock, volume, sessions |
+| tests/gl | OpenGL and WGL: pixel formats, legacy and 3.3 core contexts, extension strings, swap interval, immediate mode, GLSL 330 shaders and uniforms, depth testing, texture upload and sampling, FBOs, blits and copies to and from the default framebuffer, compared pixel for pixel with a Windows driver |
 
 `tests/win32/build_mingw.sh` builds every test except k32 on the Mac with mingw-w64 and clang (`brew install mingw-w64`); k32 uses `__try` and needs MSVC.
 
-The graphics layers are checked the same way, pixel for pixel. `tests/d3d11`, `tests/d3d12` and `tests/vulkan` render and compute into small targets, read the results back and compare them byte for byte with outputs recorded on a Windows GPU. The D3D12 shaders are compiled to DXIL with dxc on the Windows machine, and the references run on the D3D12 Agility SDK runtime (`ref.sh` downloads it from NuGet) so shader model 6.6 works on Windows 10. `Y0_WIN_DIR` picks the folder used on the Windows machine:
+The graphics layers are checked the same way, pixel for pixel. `tests/d3d11`, `tests/d3d12`, `tests/vulkan` and `tests/gl` render and compute into small targets, read the results back and compare them byte for byte with outputs recorded on a Windows GPU. The D3D12 shaders are compiled to DXIL with dxc on the Windows machine, and the references run on the D3D12 Agility SDK runtime (`ref.sh` downloads it from NuGet) so shader model 6.6 works on Windows 10. `Y0_WIN_DIR` picks the folder used on the Windows machine:
 
 ```
 tests/d3d12/ref.sh            # build with mingw-w64, compile shaders with dxc, record references
 tests/d3d12/run_mac.sh --build
 ```
+
+OpenGL contexts work over ssh with the reference machine's driver, so `tests/gl/ref.sh` records its references directly.
 
 The Mac runs are headless (`Y0_HEADLESS=1`): windows stay hidden, the app never takes focus and Present skips the drawable. The swap chain test needs an interactive desktop on Windows, since DXGI refuses flip-model swap chains in an ssh session. Run `d12t.exe` once from the console in `Y0_WIN_DIR` and copy the `swap_*.bin` files into `tests/d3d12/ref` to record them.
 

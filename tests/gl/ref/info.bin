@@ -1,0 +1,30 @@
+pixel format ok 1 color 32 depth 24 stencil 8 double 1
+create before set 0
+set 1 get 1
+proc before context 0
+legacy 1 current 1
+current matches 1 1
+wgl ext create_context 1 profile 1 pixel_format 1 swap_control 1
+procs 1 1 1 unknown 0
+legacy viewport 0 0 64 48
+legacy bits rgba 8 8 8 0 depth 24 stencil 8 doublebuffer 1
+legacy draw buffer 405
+legacy error 0
+swap 1
+choose arb 1 count 1 depth 24 stencil 8 accel 2027
+core 1 current 1
+delete legacy 1
+core viewport 0 0 64 48
+core framebuffer 0 draw buffer 405
+default attachment type 8218 depth 24 stencil 8
+extensions listed 1
+link 1
+link 1
+fbo status 8cd5
+draw framebuffer after rebind 0
+core error 0
+copy error 0
+swap interval set 1 get 0
+swap 1
+release 1 current 1
+delete core 1
