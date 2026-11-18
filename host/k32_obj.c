@@ -1,5 +1,6 @@
 #include "k32.h"
 #include <errno.h>
+#include <signal.h>
 #include <setjmp.h>
 #include <string.h>
 #include <strings.h>
@@ -112,6 +113,8 @@ static k32_thread* thread_new(void) {
 k32_thread* k32_self(void) {
     if (!me) {
         me = thread_new();
+        me->pt = pthread_self();
+        me->started = 1;
         if (y0_tls_ctx && y0_tls_ctx->gs_base) { me->teb = y0_tls_ctx->gs_base; *(uint64_t*)(me->teb + 0x48) = me->tid; }
     }
     return me;
@@ -594,6 +597,8 @@ static void* thread_main(void* arg) {
     c->rcx = ts.param;
     pthread_mutex_lock(&k32_dlk);
     while (t->obj->suspended) pthread_cond_wait(&t->cv, &k32_dlk);
+    t->pt = pthread_self();
+    t->started = 1;
     pthread_mutex_unlock(&k32_dlk);
     thread_pool = objc_autoreleasePoolPush();
     jmp_buf jb;
@@ -643,22 +648,62 @@ static hobj* thread_obj(uint64_t h) {
     hobj* o = resolve(h);
     return o && o->type == H_THREAD ? o : NULL;
 }
+static void park(int sig) {
+    (void)sig;
+    k32_thread* t = me;
+    if (!t) return;
+    t->ctx = y0_tls_ctx;
+    __atomic_store_n(&t->parked, 1, __ATOMIC_RELEASE);
+    struct timespec ts = { 0, 20000 };
+    while (__atomic_load_n(&t->obj->suspended, __ATOMIC_ACQUIRE) > 0) nanosleep(&ts, NULL);
+    __atomic_store_n(&t->parked, 0, __ATOMIC_RELEASE);
+}
+static void park_init(void) {
+    struct sigaction sa = { 0 };
+    sa.sa_handler = park;
+    sa.sa_flags = SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGUSR2, &sa, NULL);
+}
 static void h_ResumeThread(y0_ctx* c) {
-    pthread_mutex_lock(&k32_dlk);
     hobj* o = thread_obj(c->rcx);
-    if (!o) { pthread_mutex_unlock(&k32_dlk); SETERR(6); RET(c, 0xffffffffu); return; }
-    int prev = o->suspended;
-    if (prev) o->suspended--;
-    if (o->thr) pthread_cond_broadcast(&o->thr->cv);
-    pthread_mutex_unlock(&k32_dlk);
-    RET(c, (uint32_t)prev);
+    if (!o) { SETERR(6); RET(c, 0xffffffffu); return; }
+    int prev = __atomic_load_n(&o->suspended, __ATOMIC_ACQUIRE);
+    while (prev > 0 && !__atomic_compare_exchange_n(&o->suspended, &prev, prev - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
+    if (o->thr && !o->thr->started) {
+        pthread_mutex_lock(&k32_dlk);
+        pthread_cond_broadcast(&o->thr->cv);
+        pthread_mutex_unlock(&k32_dlk);
+    }
+    RET(c, (uint32_t)(prev > 0 ? prev : 0));
 }
 static void h_SuspendThread(y0_ctx* c) {
-    pthread_mutex_lock(&k32_dlk);
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, park_init);
     hobj* o = thread_obj(c->rcx);
-    if (!o) { pthread_mutex_unlock(&k32_dlk); SETERR(6); RET(c, 0xffffffffu); return; }
-    RET(c, (uint32_t)o->suspended++);
-    pthread_mutex_unlock(&k32_dlk);
+    if (!o) { SETERR(6); RET(c, 0xffffffffu); return; }
+    int prev = __atomic_fetch_add(&o->suspended, 1, __ATOMIC_ACQ_REL);
+    k32_thread* t = o->thr;
+    if (!prev && t && t->started && t != me && !o->signaled) {
+        if (pthread_kill(t->pt, SIGUSR2)) { RET(c, (uint32_t)prev); return; }
+        struct timespec ts = { 0, 10000 };
+        for (int i = 0; i < 200000 && !__atomic_load_n(&t->parked, __ATOMIC_ACQUIRE); i++) nanosleep(&ts, NULL);
+    }
+    RET(c, (uint32_t)prev);
+}
+static void h_GetThreadContext(y0_ctx* c) {
+    hobj* o = thread_obj(c->rcx);
+    k32_thread* t = o ? o->thr : NULL;
+    y0_ctx* g = t == me ? y0_tls_ctx : t && __atomic_load_n(&t->parked, __ATOMIC_ACQUIRE) ? t->ctx : NULL;
+    uint8_t* p = (uint8_t*)c->rdx;
+    if (!g || !p) { SETERR(t ? 5 : 6); RET(c, 0); return; }
+    memcpy(p + 0x78, &g->rax, 16 * 8);
+    *(uint64_t*)(p + 0xf8) = g->rip;
+    *(uint32_t*)(p + 0x44) = (uint32_t)g->rflags;
+    *(uint32_t*)(p + 0x34) = g->mxcsr;
+    *(uint32_t*)(p + 0x118) = g->mxcsr;
+    memcpy(p + 0x1a0, g->xmm, 16 * 16);
+    RET(c, 1);
 }
 static void h_GetExitCodeThread(y0_ctx* c) {
     hobj* o = thread_obj(c->rcx);
@@ -1446,7 +1491,7 @@ const y0_export y0_k32obj_exports[] = {
     X(OpenEventA) X(OpenEventW) X(SetEvent) X(ResetEvent) X(PulseEvent) X(CreateSemaphoreA) X(CreateSemaphoreW) X(CreateSemaphoreExW)
     X(OpenSemaphoreW) X(ReleaseSemaphore) X(CreateMutexA) X(CreateMutexW) X(CreateMutexExW) X(OpenMutexW) X(ReleaseMutex)
     X(CreateWaitableTimerA) X(CreateWaitableTimerW) X(CreateWaitableTimerExW) X(SetWaitableTimer) X(SetWaitableTimerEx)
-    X(CancelWaitableTimer) X(CreateThread) X(ExitThread) X(ResumeThread) X(SuspendThread) X(GetExitCodeThread)
+    X(CancelWaitableTimer) X(CreateThread) X(ExitThread) X(ResumeThread) X(SuspendThread) X(GetThreadContext) X(GetExitCodeThread)
     X(GetThreadId) X(OpenThread) X(GetCurrentThreadId) X(GetCurrentThread) X(GetCurrentProcess) X(GetCurrentProcessId) X(GetProcessId)
     X(GetCurrentProcessorNumber) X(SetThreadPriority) X(GetThreadPriority) X(SetThreadPriorityBoost) X(SetThreadDescription)
     X(GetThreadDescription) X(SetThreadIdealProcessor) X(SetThreadAffinityMask) X(SetThreadGroupAffinity) X(GetThreadGroupAffinity)

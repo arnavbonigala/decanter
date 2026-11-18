@@ -23,7 +23,6 @@ static void h_DeleteProcThreadAttributeList(y0_ctx* c) { (void)c; }
 static void h_CreateToolhelp32Snapshot(y0_ctx* c) { SETERR(50); RET(c, (uint64_t)-1); }
 static void h_Thread32First(y0_ctx* c) { SETERR(18); RET(c, 0); }
 static void h_Thread32Next(y0_ctx* c) { SETERR(18); RET(c, 0); }
-static void h_GetThreadContext(y0_ctx* c) { SETERR(50); RET(c, 0); }
 static void h_K32GetProcessMemoryInfo(y0_ctx* c) {
     uint8_t* p = (uint8_t*)c->rdx;
     uint32_t cb = (uint32_t)c->r8;
@@ -375,7 +374,7 @@ static void h_InitCommonControls(y0_ctx* c) { RET(c, 0); }
 #define X(d, n) { d, #n, h_##n },
 const y0_export y0_winextra_exports[] = {
     X("kernel32", InitializeProcThreadAttributeList) X("kernel32", UpdateProcThreadAttribute) X("kernel32", DeleteProcThreadAttributeList)
-    X("kernel32", CreateToolhelp32Snapshot) X("kernel32", Thread32First) X("kernel32", Thread32Next) X("kernel32", GetThreadContext)
+    X("kernel32", CreateToolhelp32Snapshot) X("kernel32", Thread32First) X("kernel32", Thread32Next)
     X("kernel32", K32GetProcessMemoryInfo) X("psapi", K32GetProcessMemoryInfo) { "psapi", "GetProcessMemoryInfo", h_K32GetProcessMemoryInfo }, X("kernel32", FreeLibraryAndExitThread)
     X("user32", GetRawInputBuffer) X("user32", GetRawInputDeviceList) X("user32", GetRawInputDeviceInfoW) { "user32", "GetRawInputDeviceInfoA", h_GetRawInputDeviceInfoW }, X("user32", SetDlgItemTextW)
     X("user32", SetDlgItemTextA) X("user32", SendDlgItemMessageW) X("user32", GetUserObjectInformationA) X("user32", GetThreadDesktop)

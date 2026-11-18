@@ -65,6 +65,9 @@ typedef struct k32_thread {
     int priority;
     struct k32_thread* next;
     void* exit_jb;
+    pthread_t pt;
+    y0_ctx* ctx;
+    volatile int started, parked;
 } k32_thread;
 
 extern pthread_mutex_t k32_dlk;

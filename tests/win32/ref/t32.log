@@ -53,4 +53,8 @@ async send 1
 async finished 1
 sequence data headers sent eof read
 async body 'hello world'
+== suspend
+suspend 0 1 frozen 1 ctx 1 rsp committed 1
+resume 2 1 runs 1
+suspend thread exit 7
 == done

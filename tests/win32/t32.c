@@ -154,6 +154,39 @@ static void CALLBACK cb(HINTERNET h, DWORD_PTR ctx, DWORD code, void* info, DWOR
     seq[i] = 0;
 }
 
+static volatile LONG spin_count, spin_stop;
+static DWORD WINAPI spin_thread(void* p) {
+    (void)p;
+    while (!spin_stop) InterlockedIncrement(&spin_count);
+    return 7;
+}
+static void test_suspend(void) {
+    HANDLE t = CreateThread(NULL, 0, spin_thread, NULL, 0, NULL);
+    while (spin_count < 1000) Sleep(1);
+    DWORD s0 = SuspendThread(t);
+    DWORD s1 = SuspendThread(t);
+    LONG a = spin_count;
+    Sleep(60);
+    LONG b = spin_count;
+    CONTEXT ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL;
+    BOOL g = GetThreadContext(t, &ctx);
+    MEMORY_BASIC_INFORMATION mi;
+    int onstack = g && VirtualQuery((void*)ctx.Rsp, &mi, sizeof mi) && mi.State == MEM_COMMIT;
+    L("suspend %lu %lu frozen %d ctx %d rsp committed %d", s0, s1, a == b, g != 0, onstack);
+    DWORD r0 = ResumeThread(t);
+    DWORD r1 = ResumeThread(t);
+    LONG c0 = spin_count;
+    Sleep(60);
+    L("resume %lu %lu runs %d", r0, r1, spin_count != c0);
+    spin_stop = 1;
+    WaitForSingleObject(t, 5000);
+    DWORD code = 0;
+    GetExitCodeThread(t, &code);
+    L("suspend thread exit %lu", code);
+    CloseHandle(t);
+}
 int main(void) {
     lg = CreateFileA("t32.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     for (int i = 0; i < (int)sizeof big; i++) big[i] = (char)('a' + i % 26);
@@ -334,6 +367,8 @@ int main(void) {
     WinHttpCloseHandle(con);
     WinHttpCloseHandle(ses);
     closesocket(ls);
+    L("== suspend");
+    test_suspend();
     L("== done");
     CloseHandle(lg);
     return 0;
