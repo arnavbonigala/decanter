@@ -77,12 +77,12 @@ static uint64_t dispatch(int i, const uint64_t* a) {
     int n = (int)strlen(cbs[i].sig) - 1;
     return y0_guest_call(c, cbs[i].fn, n > 8 ? 8 : n, a);
 }
-#define S(i) static uint64_t s##i(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) { uint64_t v[8] = { a, b, c, d, e, f, g, h }; return dispatch(i, v); }
-#define S4(i) S(i##0) S(i##1) S(i##2) S(i##3)
-#define S16(i) S4(i##0) S4(i##1) S4(i##2) S4(i##3)
-#define S64(i) S16(i##0) S16(i##1) S16(i##2) S16(i##3)
-#define S256(i) S64(i##0) S64(i##1) S64(i##2) S64(i##3)
-S256(0) S256(1) S256(2) S256(3)
+#define S(i, v) static uint64_t s##i(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) { uint64_t r[8] = { a, b, c, d, e, f, g, h }; return dispatch(v, r); }
+#define S4(i, v) S(i##0, 4 * (v)) S(i##1, 4 * (v) + 1) S(i##2, 4 * (v) + 2) S(i##3, 4 * (v) + 3)
+#define S16(i, v) S4(i##0, 4 * (v)) S4(i##1, 4 * (v) + 1) S4(i##2, 4 * (v) + 2) S4(i##3, 4 * (v) + 3)
+#define S64(i, v) S16(i##0, 4 * (v)) S16(i##1, 4 * (v) + 1) S16(i##2, 4 * (v) + 2) S16(i##3, 4 * (v) + 3)
+#define S256(i, v) S64(i##0, 4 * (v)) S64(i##1, 4 * (v) + 1) S64(i##2, 4 * (v) + 2) S64(i##3, 4 * (v) + 3)
+S256(0, 0) S256(1, 1) S256(2, 2) S256(3, 3)
 #define R(i) (void*)s##i,
 #define R4(i) R(i##0) R(i##1) R(i##2) R(i##3)
 #define R16(i) R4(i##0) R4(i##1) R4(i##2) R4(i##3)
