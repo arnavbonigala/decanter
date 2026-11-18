@@ -187,18 +187,19 @@ def smoke(p, out, secs, log, shot):
         return {"result": "runtime setup failed"}
     env = dict(os.environ, **renv)
     env["Y0_EXE_NAME"] = p["exe"].replace("\\", "/")
+    env.setdefault("Y0_HEADLESS", "1")
+    env.setdefault("Y0_NO_DISCORD", "1")
+    env["Y0_SHOT"] = shot
+    if os.path.exists(shot):
+        os.remove(shot)
     args = ["-screen-fullscreen", "0", "-screen-width", "1280", "-screen-height", "720"] if p["engine"].startswith("unity") else ["-windowed", "-ResX=1280", "-ResY=720"] if p["engine"] == "unreal" else []
     env["Y0_ARGS"] = " ".join(args + (["-logFile", "-"] if p["engine"].startswith("unity") else []))
     run_log = os.path.join(os.path.dirname(log), "run.log")
     with open(run_log, "w") as fh:
         proc = subprocess.Popen([os.path.join(out, "build", "y0game"), p["game_dir"]], stdout=fh, stderr=subprocess.STDOUT, env=env)
         t0 = time.time()
-        took = False
         while proc.poll() is None and time.time() - t0 < secs:
             time.sleep(1)
-            if not took and time.time() - t0 > secs - 8:
-                subprocess.run(["screencapture", "-x", shot])
-                took = True
         alive = proc.poll() is None
         if alive:
             proc.kill()
@@ -216,7 +217,7 @@ def smoke(p, out, secs, log, shot):
     else:
         result = "crashed" if fatal else f"exited ({proc.returncode})"
     return {"result": result, "seconds": round(time.time() - t0), "fps_median": sorted(fps)[len(fps) // 2] if fps else None,
-            "first_fatal": fatal[0] if fatal else None, "missing_imports": missing, "lifter_traps": traps, "missing_com": com[:20]}
+            "first_fatal": fatal[0] if fatal else None, "missing_imports": missing, "lifter_traps": traps, "missing_com": com[:20], "screenshot": os.path.exists(shot)}
 
 
 def main():

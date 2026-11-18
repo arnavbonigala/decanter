@@ -2,6 +2,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include "com.h"
 #include "shader12.h"
+void y0_shot(id<MTLTexture> t, id<MTLCommandBuffer> cb);
 #include <pthread.h>
 #include <string.h>
 #include <mach/mach_time.h>
@@ -3156,6 +3157,7 @@ M(sc_Present) {
             }
             [cb presentDrawable:d];
         }
+        if (b && b->tex) y0_shot(b->tex, cb);
         dispatch_semaphore_t sem = s->inflight;
         uint64_t wt = s->waitable;
         [cb addCompletedHandler:^(id<MTLCommandBuffer> x) {

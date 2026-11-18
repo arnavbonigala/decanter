@@ -2,6 +2,7 @@
 #include <pthread.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <ImageIO/ImageIO.h>
 #include "com.h"
 #include <string.h>
 #include <mach/mach_time.h>
@@ -3111,6 +3112,56 @@ M(swap_GetBuffer) {
     com_out(ARG(c, 3), s->back);
     RET(c, HR_OK);
 }
+void y0_shot(id<MTLTexture> t, id<MTLCommandBuffer> cb) {
+    static const char* path;
+    static int init;
+    static double last;
+    if (!init) { init = 1; path = getenv("Y0_SHOT"); }
+    if (!path || !t || !cb || t.textureType != MTLTextureType2D || t.sampleCount != 1) return;
+    double now = CACurrentMediaTime();
+    if (now - last < 2) return;
+    MTLPixelFormat pf = t.pixelFormat;
+    int bpp = pf == MTLPixelFormatRGBA16Float ? 8 : 4;
+    if (bpp == 4 && pf != MTLPixelFormatBGRA8Unorm && pf != MTLPixelFormatBGRA8Unorm_sRGB && pf != MTLPixelFormatRGBA8Unorm &&
+        pf != MTLPixelFormatRGBA8Unorm_sRGB && pf != MTLPixelFormatRGB10A2Unorm) return;
+    last = now;
+    NSUInteger w = t.width, h = t.height;
+    id<MTLBuffer> buf = [t.device newBufferWithLength:w * h * bpp options:MTLResourceStorageModeShared];
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    [bl copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:buf destinationOffset:0 destinationBytesPerRow:w * bpp destinationBytesPerImage:w * h * bpp];
+    [bl endEncoding];
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
+        uint8_t* px = malloc(w * h * 4);
+        const uint8_t* src = [buf contents];
+        for (NSUInteger i = 0; i < w * h; i++) {
+            uint8_t* o = px + i * 4;
+            if (pf == MTLPixelFormatRGBA16Float) {
+                const __fp16* f = (const __fp16*)(src + i * 8);
+                for (int k = 0; k < 3; k++) { float v = f[k]; o[k] = v <= 0 ? 0 : v >= 1 ? 255 : (uint8_t)(v * 255 + 0.5f); }
+            } else if (pf == MTLPixelFormatRGB10A2Unorm) {
+                uint32_t v; memcpy(&v, src + i * 4, 4);
+                o[0] = (v >> 2) & 255; o[1] = (v >> 12) & 255; o[2] = (v >> 22) & 255;
+            } else if (pf == MTLPixelFormatBGRA8Unorm || pf == MTLPixelFormatBGRA8Unorm_sRGB) {
+                o[0] = src[i * 4 + 2]; o[1] = src[i * 4 + 1]; o[2] = src[i * 4];
+            } else memcpy(o, src + i * 4, 3);
+            o[3] = 255;
+        }
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(px, w, h, 8, w * 4, cs, kCGImageAlphaNoneSkipLast);
+        CGImageRef img = CGBitmapContextCreateImage(ctx);
+        NSString* tmp = [NSString stringWithFormat:@"%s.tmp.png", path];
+        CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:tmp], CFSTR("public.png"), 1, NULL);
+        if (dst) {
+            CGImageDestinationAddImage(dst, img, NULL);
+            if (CGImageDestinationFinalize(dst)) rename(tmp.UTF8String, path);
+            CFRelease(dst);
+        }
+        CGImageRelease(img);
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(cs);
+        free(px);
+    }];
+}
 M(swap_Present) {
     swapc* s = com_this(c)->host;
     BOOL sync = (uint32_t)c->rdx != 0;
@@ -3145,6 +3196,7 @@ M(swap_Present) {
             [bl endEncoding];
             [cmd presentDrawable:d];
         }
+        if (b->tex) y0_shot(b->tex, cmd);
         uint64_t fn = ++frame_no, wt = s->waitable;
         [cmd addCompletedHandler:^(id<MTLCommandBuffer> b) {
             pthread_mutex_lock(&frame_lock); frame_done = fn; pthread_cond_broadcast(&frame_cv); pthread_mutex_unlock(&frame_lock);
