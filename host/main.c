@@ -149,6 +149,20 @@ static void (*find_func(uint64_t va))(y0_ctx*) {
 }
 
 #ifndef Y0_HAVE_DISPATCH
+#include <dlfcn.h>
+static void y0_describe_object(uint64_t o) {
+    if (o < 0x10000 || (o & 7)) return;
+    uint64_t* vt = *(uint64_t**)o;
+    if ((uint64_t)vt < 0x10000 || ((uint64_t)vt & 7)) return;
+    Dl_info di;
+    const char* n = dladdr(vt, &di) && di.dli_sname ? di.dli_sname : "?";
+    const char* m = dladdr((void*)vt[0], &di) && di.dli_sname ? di.dli_sname : "?";
+    fprintf(stderr, "[y0] object vtable %p (%s) slot0 %s", (void*)vt, n, m);
+    const char** cls = ((const char***)o)[1];
+    if (dladdr(cls, &di) && di.dli_sname) fprintf(stderr, " com %s iface %s", cls[0], cls[1]);
+    for (int i = 0; i < 40; i++) fprintf(stderr, " %llx", (unsigned long long)vt[i]);
+    fprintf(stderr, "\n");
+}
 void y0_dispatch(y0_ctx* c, uint64_t va) {
     if (y0_is_thunk(va)) { y0_call_thunk(c, va); return; }
     void (*f)(y0_ctx*) = find_func(va);
@@ -162,7 +176,7 @@ void y0_dispatch(y0_ctx* c, uint64_t va) {
         y0_resume_at(c, va);
     }
     if (!f) { int y0_mono_native_target(y0_ctx* c, uint64_t va); if (y0_mono_native_target(c, va)) return; }
-    if (!f) { void y0_backtrace(void); y0_backtrace(); fprintf(stderr, "[y0] guest ret 0x%llx rcx 0x%llx rdx 0x%llx\n", (unsigned long long)*(uint64_t*)c->rsp, (unsigned long long)c->rcx, (unsigned long long)c->rdx); }
+    if (!f) { void y0_backtrace(void); y0_backtrace(); fprintf(stderr, "[y0] guest ret 0x%llx rcx 0x%llx rdx 0x%llx\n", (unsigned long long)*(uint64_t*)c->rsp, (unsigned long long)c->rcx, (unsigned long long)c->rdx); y0_describe_object(c->rcx); }
     if (!f) y0_fatal("dispatch to unknown target 0x%llx (rva 0x%llx)", (unsigned long long)va,
                      (unsigned long long)(va - y0_main.image_base));
     f(c);
