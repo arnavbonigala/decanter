@@ -10,6 +10,8 @@ static void co_init(y0_ctx* c, uint32_t flags) {
     com_model = model;
     RET(c, com_count++ ? 1 : 0);
 }
+static void h_CoGetContextToken(y0_ctx* c) { if (c->rcx) *(uint64_t*)c->rcx = 0; RET(c, 0x800401f0u); }
+static void h_CoGetApartmentType(y0_ctx* c) { if (c->rcx) *(uint32_t*)c->rcx = 1; if (c->rdx) *(uint32_t*)c->rdx = 0; RET(c, 0); }
 static void h_CoInitializeEx(y0_ctx* c) { co_init(c, (uint32_t)c->rdx); }
 static void h_CoInitialize(y0_ctx* c) { co_init(c, 2); }
 static void h_OleInitialize(y0_ctx* c) { co_init(c, 2); }
@@ -786,7 +788,7 @@ static void h_StrDupW(y0_ctx* c) {
 
 #define E(d, n) { #d, #n, h_##n },
 const y0_export y0_ole_exports[] = {
-    E(ole32, CoInitializeEx) E(ole32, CoInitialize) E(ole32, OleInitialize) E(ole32, CoUninitialize) E(ole32, OleUninitialize)
+    E(ole32, CoInitializeEx) E(ole32, CoGetContextToken) E(ole32, CoGetApartmentType) E(ole32, CoInitialize) E(ole32, OleInitialize) E(ole32, CoUninitialize) E(ole32, OleUninitialize)
     E(ole32, CoSetProxyBlanket) E(ole32, CoInitializeSecurity) E(ole32, CoTaskMemAlloc) E(ole32, CoTaskMemRealloc) E(ole32, CoTaskMemFree)
     E(ole32, CoCreateInstance) E(ole32, CoGetClassObject) E(ole32, CoWaitForMultipleHandles) E(ole32, CoCreateGuid) E(rpcrt4, UuidCreate)
     E(ole32, StringFromGUID2) E(ole32, StringFromCLSID) E(ole32, StringFromIID) E(ole32, CLSIDFromString) E(ole32, IIDFromString)
