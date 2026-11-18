@@ -83,8 +83,17 @@ def detect_engine(game, exes, dlls):
         return "unity-mono", data
     if any(x["path"].replace("\\", "/").lower().find("/binaries/win64/") >= 0 and x["path"].lower().endswith("-shipping.exe") for x in exes):
         return "unreal", data
-    if any(t.lower().endswith(".pck") for t in top):
+    low = {t.lower() for t in top}
+    if any(t.endswith(".pck") for t in low):
         return "godot", data
+    if "data.win" in low:
+        return "gamemaker", data
+    if "love.dll" in names:
+        return "love2d", data
+    if "nw.dll" in names or "package.nw" in low:
+        return "nwjs", data
+    if "sdl2.dll" in names or "sdl3.dll" in names:
+        return "sdl", data
     return "custom", data
 
 
