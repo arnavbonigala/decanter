@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <wincrypt.h>
+#include <commctrl.h>
 
 #ifdef __MINGW32__
 void* memset(void* d, int v, size_t n) { volatile unsigned char* p = d; while (n--) *p++ = (unsigned char)v; return d; }
@@ -354,6 +355,11 @@ int main(void) {
     test_registry();
     L("== advapi");
     test_advapi();
+    L("== comctl32");
+    INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_WIN95_CLASSES };
+    L("init common controls ex %d", InitCommonControlsEx(&icc));
+    INITCOMMONCONTROLSEX bad = { 0, ICC_WIN95_CLASSES };
+    L("init common controls ex bad size %d", InitCommonControlsEx(&bad));
     L("== done");
     CloseHandle(lg);
     return 0;

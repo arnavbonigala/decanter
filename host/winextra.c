@@ -369,6 +369,9 @@ static void h_DragQueryPoint(y0_ctx* c) { if (c->rdx) memset((void*)c->rdx, 0, 8
 static void h_GetLayeredWindowAttributes(y0_ctx* c) { SETERR(87); RET(c, 0); }
 static void h_DwmGetWindowAttribute(y0_ctx* c) { RET(c, E_INVALIDARG); }
 
+static void h_InitCommonControlsEx(y0_ctx* c) { RET(c, c->rcx && *(const uint32_t*)c->rcx == 8); }
+static void h_InitCommonControls(y0_ctx* c) { RET(c, 0); }
+
 #define X(d, n) { d, #n, h_##n },
 const y0_export y0_winextra_exports[] = {
     X("kernel32", InitializeProcThreadAttributeList) X("kernel32", UpdateProcThreadAttribute) X("kernel32", DeleteProcThreadAttributeList)
@@ -400,6 +403,7 @@ const y0_export y0_winextra_exports[] = {
     { "ws2_32", "#53", h_getprotobyname }, X("ws2_32", getprotobyname) { "ws2_32", "#103", h_WSAAsyncGetHostByName }, X("ws2_32", WSAAsyncGetHostByName)
     { "ws2_32", "#108", h_WSACancelAsyncRequest }, X("ws2_32", WSACancelAsyncRequest) X("ws2_32", WSAEventSelect) X("ws2_32", WSAEnumNetworkEvents)
     X("ws2_32", WSASendDisconnect)
+    X("comctl32", InitCommonControlsEx) X("comctl32", InitCommonControls)
     X("dwmapi", DwmSetWindowAttribute) X("dwmapi", DwmGetWindowAttribute) X("dwmapi", DwmIsCompositionEnabled) X("dwmapi", DwmFlush)
     X("dwmapi", DwmEnableBlurBehindWindow) X("dwmapi", DwmGetColorizationColor) X("user32", ChangeWindowMessageFilterEx) X("user32", ChangeWindowMessageFilter)
     X("shell32", DragAcceptFiles) X("shell32", DragFinish) X("shell32", DragQueryFileW) X("shell32", DragQueryFileA) X("shell32", DragQueryPoint)

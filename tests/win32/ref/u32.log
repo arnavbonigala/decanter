@@ -145,4 +145,7 @@ sha256 1 1 size 32 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f2001
 release 1
 open token 1
 token elevation 1
+== comctl32
+init common controls ex 1
+init common controls ex bad size 0
 == done

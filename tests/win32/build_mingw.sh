@@ -5,7 +5,7 @@ mkdir -p build gen
 for f in *.c *.cpp; do python3 order_args.py "$f" > "gen/$f"; done
 cp *.def gen/
 cc=(x86_64-w64-mingw32-gcc -O2 -s -fno-builtin -ffreestanding -nostdlib -nostartfiles -e mainCRTStartup)
-"${cc[@]}" -o build/u32.exe gen/u32.c -lkernel32 -luser32 -ladvapi32
+"${cc[@]}" -o build/u32.exe gen/u32.c -lkernel32 -luser32 -ladvapi32 -lcomctl32
 "${cc[@]}" -o build/a32.exe gen/a32.c -lkernel32 -luser32 -lwinmm -lxinput -lxaudio2_9 -ldxgi -lole32 -ldxguid
 "${cc[@]}" -o build/n32.exe gen/n32.c -lkernel32 -luser32 -lws2_32 -lbcrypt -lole32 -loleaut32 -lshell32 -lshlwapi -luuid
 dll=(x86_64-w64-mingw32-gcc -O2 -s -shared -fno-builtin -ffreestanding -nostdlib -e DllMainCRTStartup)
