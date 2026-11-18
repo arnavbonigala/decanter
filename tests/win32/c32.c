@@ -331,6 +331,23 @@ static void test_vcrt(void) {
     if (gmh) L("vcrt gmh self %d", gmh(L"vcruntime140.dll") == m);
 }
 
+#ifndef _MSC_VER
+static void test_x87(void) {
+    double v[4][2] = { { 1, 2 }, { 2, 1 }, { 2, 2 }, { 0, 1 } };
+    v[3][0] = v[3][0] / v[3][0];
+    for (int i = 0; i < 4; i++) {
+        unsigned short sw1, sw2, sw3, sw4;
+        unsigned long long fl;
+        int k = 2;
+        __asm__ volatile("fldl %2; fldl %1; fcomp %%st(1); fnstsw %%ax; fstp %%st(0); mov %%ax, %0" : "=m"(sw1) : "m"(v[i][0]), "m"(v[i][1]) : "ax");
+        __asm__ volatile("fldl %2; fldl %1; fucompp; fnstsw %0" : "=m"(sw2) : "m"(v[i][0]), "m"(v[i][1]));
+        __asm__ volatile("fldl %1; ftst; fnstsw %0; fstp %%st(0)" : "=m"(sw3) : "m"(v[i][0]));
+        __asm__ volatile("fldl %1; ficoml %2; fnstsw %0; fstp %%st(0)" : "=m"(sw4) : "m"(v[i][0]), "m"(k));
+        __asm__ volatile("fldl %2; fldl %1; fcomip %%st(1), %%st; fstp %%st(0); pushfq; popq %0" : "=r"(fl) : "m"(v[i][0]), "m"(v[i][1]));
+        L("x87 %d com %04x ucompp %04x tst %04x icom %04x comi %03llx", i, sw1 & 0x4500, sw2 & 0x4500, sw3 & 0x4500, sw4 & 0x4500, fl & 0x8d5);
+    }
+}
+#endif
 int main(void) {
 #ifndef C32_LOG
 #define C32_LOG "c32.log"
@@ -354,6 +371,9 @@ int main(void) {
     test_misc();
     L("== vcruntime");
     test_vcrt();
+#ifndef _MSC_VER
+    test_x87();
+#endif
     L("== done");
     fclose(lg);
     return 0;

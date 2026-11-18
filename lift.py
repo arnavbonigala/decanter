@@ -85,7 +85,8 @@ ST = {1: "int8_t", 2: "int16_t", 4: "int32_t", 8: "int64_t"}
 X87_OPS = {"fld", "fild", "fst", "fstp", "fist", "fistp", "fisttp", "fxch", "fchs", "fabs", "fsqrt", "frndint", "fsin", "fcos",
            "fscale", "fincstp", "fdecstp", "ffree", "ffreep", "fldz", "fld1", "fldpi", "fldl2e", "fldln2", "fldlg2", "fldl2t",
            "fadd", "faddp", "fiadd", "fsub", "fsubp", "fisub", "fsubr", "fsubrp", "fisubr", "fmul", "fmulp", "fimul",
-           "fdiv", "fdivp", "fidiv", "fdivr", "fdivrp", "fidivr"}
+           "fdiv", "fdivp", "fidiv", "fdivr", "fdivrp", "fidivr", "fcom", "fcomp", "fcompp", "fucom", "fucomp",
+           "fucompp", "ficom", "ficomp", "ftst", "fcomi", "fcomip", "fucomi", "fucomip", "fcompi", "fucompi", "fnstsw", "fstsw"}
 
 
 class Unsupported(Exception):
@@ -227,6 +228,22 @@ class Lifter:
             return [f"{st(0)}={un[m].format(st(0))};"]
         if m == "fscale":
             return [f"{st(0)}=__builtin_ldexp({st(0)},(int)__builtin_trunc({st(1)}));"]
+        if m in ("fnstsw", "fstsw"):
+            return [self.wr(ops[0], insn, "(((*(uint16_t*)(c->x87+68))&~0x3800)|(Y0_FTOP(c)<<11))", 2)]
+        if m in ("fcomi", "fcomip", "fucomi", "fucomip", "fcompi", "fucompi"):
+            j = regs[-1] if regs and regs[-1] else 1
+            pop = "y0_fpop(c);" if "p" in m[3:] else ""
+            return [f"{{double _a={st(0)},_b={st(j)};c->rflags&=~(Y0_ZF|Y0_PF|Y0_CF|Y0_SF|Y0_OF|Y0_AF);"
+                    f"if(_a!=_a||_b!=_b)c->rflags|=(Y0_ZF|Y0_PF|Y0_CF);else if(_a<_b)c->rflags|=Y0_CF;else if(_a==_b)c->rflags|=Y0_ZF;c->fundef=0;}}{pop}"]
+        if m in ("fcom", "fcomp", "fcompp", "fucom", "fucomp", "fucompp", "ficom", "ficomp", "ftst"):
+            if m == "ftst":
+                b = "0.0"
+            elif mems:
+                b = load(mems[0], m.startswith("fi"))
+            else:
+                b = st(regs[-1] if regs and regs[-1] else 1)
+            n = 2 if m.endswith("pp") else 1 if m.endswith("p") else 0
+            return [f"{{double _a={st(0)},_b={b};(*(uint16_t*)(c->x87+68))=((*(uint16_t*)(c->x87+68))&~0x4500)|(_a!=_a||_b!=_b?0x4500:_a<_b?0x100:_a==_b?0x4000:0);}}" + "y0_fpop(c);" * n]
         if m in ("fincstp", "fdecstp"):
             return [f"Y0_FTOP(c)=(Y0_FTOP(c){'+' if m == 'fincstp' else '-'}1)&7;"]
         if m in ("ffree", "ffreep"):
