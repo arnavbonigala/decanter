@@ -38,7 +38,7 @@ LIFT_CFLAGS ?= -std=gnu11 -O2 -gline-tables-only -mcpu=apple-m1 -DY0_TSO -w -fno
 LIFT_SRCS = $(wildcard $(LIFTED)/*.c)
 LIFT_OBJS = $(patsubst $(LIFTED)/%.c,$(LIFT_OBJ)/%.o,$(LIFT_SRCS))
 
-$(LIFT_OBJ)/%.o: $(LIFTED)/%.c
+$(LIFT_OBJ)/%.o: $(LIFTED)/%.c $(wildcard ../include/*.h)
 	@mkdir -p $(LIFT_OBJ)
 	@clang $(LIFT_CFLAGS) -c $< -o $@
 

@@ -1,5 +1,6 @@
 import argparse
 import fcntl
+import filecmp
 import json
 import os
 import re
@@ -168,11 +169,21 @@ def build(p, out, log):
     env["Y0_OUT"] = out
     os.makedirs(out, exist_ok=True)
     t = time.time()
+    ld, prev = os.path.join(out, "lifted"), os.path.join(out, "lifted.prev")
+    shutil.rmtree(prev, ignore_errors=True)
+    if os.path.isdir(ld):
+        os.replace(ld, prev)
     if sh(["nice", "-n", "10", PY, "emit.py"], log, env, ROOT):
         return "lift failed", 0
-    lifted = sorted(f for f in os.listdir(os.path.join(out, "lifted")) if f.startswith("shard_"))
-    if sh([PY, "tools/fix_labels.py"] + [os.path.join(out, "lifted", f) for f in lifted], log, None, ROOT):
+    lifted = sorted(f for f in os.listdir(ld) if f.startswith("shard_"))
+    if sh([PY, "tools/fix_labels.py"] + [os.path.join(ld, f) for f in lifted], log, None, ROOT):
         return "label fix failed", 0
+    for f in os.listdir(ld):
+        a, b = os.path.join(ld, f), os.path.join(prev, f)
+        if os.path.exists(b) and filecmp.cmp(a, b, shallow=False):
+            st = os.stat(b)
+            os.utime(a, ns=(st.st_atime_ns, st.st_mtime_ns))
+    shutil.rmtree(prev, ignore_errors=True)
     jobs = os.environ.get("Y0_JOBS", "4")
     lock = open(os.path.join(ROOT, "out", ".host-build.lock"), "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
