@@ -42,7 +42,10 @@ uint64_t y0_guest_call(y0_ctx* c, uint64_t va, int n, const uint64_t* args) {
     if (n > 1) s.rdx = args[1];
     if (n > 2) s.r8 = args[2];
     if (n > 3) s.r9 = args[3];
+    y0_ctx* prev = y0_tls_ctx;
+    if (prev == c) y0_tls_ctx = &s;
     y0_dispatch(&s, va);
+    if (prev == c) y0_tls_ctx = prev;
     return s.rax;
 }
 
