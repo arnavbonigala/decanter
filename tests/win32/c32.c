@@ -288,6 +288,30 @@ static void test_files(void) {
     L("setvbuf ok 1");
 }
 
+#ifndef _MSC_VER
+static void test_dirs(void) {
+    char cwd[512], cwd2[512], full[512];
+    _getcwd(cwd, sizeof cwd);
+    int m = _mkdir("c32_dir");
+    FILE* f = fopen("c32_dir/a.bin", "wb");
+    fwrite("12345", 1, 5, f);
+    fclose(f);
+    int r = _chdir("c32_dir");
+    _getcwd(cwd2, sizeof cwd2);
+    size_t n = strlen(cwd);
+    L("chdir %d mkdir %d sub '%s'", r, m, strncmp(cwd, cwd2, n) ? "?" : cwd2 + n);
+    char* p = _fullpath(full, "x\\..\\b.txt", sizeof full);
+    L("fullpath %d tail '%s'", p == full, p && !strncmp(full, cwd2, strlen(cwd2)) ? full + strlen(cwd2) : "?");
+    struct __finddata64_t fd;
+    intptr_t h = _findfirst64("*.bin", &fd);
+    L("findfirst %d name '%s' size %lld attr %x", h != -1, h != -1 ? fd.name : "", h != -1 ? (long long)fd.size : -1, h != -1 ? fd.attrib & 0x30 : 0);
+    if (h != -1) L("findnext %d close %d", _findnext64(h, &fd), _findclose(h));
+    L("findfirst miss %d", _findfirst64("*.none", &fd) == -1);
+    _chdir("..");
+    remove("c32_dir/a.bin");
+    L("rmdir %d", _rmdir("c32_dir"));
+}
+#endif
 static void test_misc(void) {
     L("getenv path %d missing %d", getenv("PATH") != NULL, getenv("NO_SUCH_VAR_XYZ") == NULL);
     L("putenv %d", _putenv("C32_VAR=val"));
@@ -370,6 +394,9 @@ int main(void) {
     L("== misc");
     test_misc();
     L("== vcruntime");
+#ifndef _MSC_VER
+    test_dirs();
+#endif
     test_vcrt();
 #ifndef _MSC_VER
     test_x87();

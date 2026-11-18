@@ -120,6 +120,12 @@ ui64toa '12345678901234'
 getpid 1
 argc ok 1
 == vcruntime
+chdir 0 mkdir 0 sub '\c32_dir'
+fullpath 1 tail '\b.txt'
+findfirst 1 name 'a.bin' size 5 attr 20
+findnext -1 close 0
+findfirst miss 1
+rmdir 0
 vcrt module 1 ics 1 gmh 1
 vcrt ics ret 1
 vcrt gmh self 1

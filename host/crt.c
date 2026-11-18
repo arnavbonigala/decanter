@@ -2018,6 +2018,69 @@ static void h__wmkdir(y0_ctx* c) { wpath_op(c, 1); }
 static void h__wrmdir(y0_ctx* c) { wpath_op(c, 2); }
 static void h__wrename(y0_ctx* c) { wpath_op(c, 3); }
 static void h__wchmod(y0_ctx* c) { wpath_op(c, 4); }
+static uint64_t k32call(y0_ctx* c, const char* fn, uint64_t a, uint64_t b, uint64_t d, uint64_t e) {
+    y0_ctx t = *c;
+    t.rcx = a; t.rdx = b; t.r8 = d; t.r9 = e;
+    y0_host_impl("kernel32", fn)(&t);
+    return t.rax;
+}
+static void h__chdir(y0_ctx* c) { RET(c, k32call(c, "SetCurrentDirectoryA", c->rcx, 0, 0, 0) ? 0 : (uint64_t)-1); }
+static void h__wchdir(y0_ctx* c) { RET(c, k32call(c, "SetCurrentDirectoryW", c->rcx, 0, 0, 0) ? 0 : (uint64_t)-1); }
+static void fullpath(y0_ctx* c, int w) {
+    uint64_t buf = c->rcx, n = c->r8 ? c->r8 : 260;
+    if (!buf) buf = (uint64_t)calloc(n, w ? 2 : 1);
+    uint32_t r = (uint32_t)k32call(c, w ? "GetFullPathNameW" : "GetFullPathNameA", c->rdx, n, buf, 0);
+    RET(c, r && r < n ? buf : 0);
+}
+static void h__fullpath(y0_ctx* c) { fullpath(c, 0); }
+static void h__wfullpath(y0_ctx* c) { fullpath(c, 1); }
+static void h__assert(y0_ctx* c) {
+    fprintf(stderr, "[y0 crt] assertion failed: %s (%s:%u)\n", (const char*)c->rcx, (const char*)c->rdx, (unsigned)c->r8);
+    abort();
+}
+static void h__wassert(y0_ctx* c) {
+    char m[512], f[512];
+    w2n((const wch*)c->rcx, m, sizeof m);
+    w2n((const wch*)c->rdx, f, sizeof f);
+    fprintf(stderr, "[y0 crt] assertion failed: %s (%s:%u)\n", m, f, (unsigned)c->r8);
+    abort();
+}
+static void find_conv(const uint8_t* fd, uint8_t* o, int tb, int sb, int w) {
+    int so = tb == 8 ? 32 : 16, no = so + sb;
+    *(uint32_t*)o = *(const uint32_t*)fd;
+    for (int i = 0; i < 3; i++) {
+        int64_t t = (int64_t)((*(const uint64_t*)(fd + 4 + 8 * i) - 116444736000000000ull) / 10000000ull);
+        if (tb == 8) *(int64_t*)(o + 8 + 8 * i) = t; else *(int32_t*)(o + 4 + 4 * i) = (int32_t)t;
+    }
+    uint64_t sz = ((uint64_t)*(const uint32_t*)(fd + 28) << 32) | *(const uint32_t*)(fd + 32);
+    if (sb == 8) *(uint64_t*)(o + so) = sz; else *(uint32_t*)(o + so) = (uint32_t)sz;
+    memcpy(o + no, fd + 44, w ? 520 : 260);
+}
+static void findfirst(y0_ctx* c, int tb, int sb, int w) {
+    uint8_t fd[600];
+    uint64_t h = k32call(c, w ? "FindFirstFileW" : "FindFirstFileA", c->rcx, (uint64_t)fd, 0, 0);
+    if (h == INVALID_HANDLE) { t_errno = 2; RET(c, (uint64_t)-1); return; }
+    find_conv(fd, (uint8_t*)c->rdx, tb, sb, w);
+    RET(c, h);
+}
+static void findnext(y0_ctx* c, int tb, int sb, int w) {
+    uint8_t fd[600];
+    if (!k32call(c, w ? "FindNextFileW" : "FindNextFileA", c->rcx, (uint64_t)fd, 0, 0)) { t_errno = 2; RET(c, (uint64_t)-1); return; }
+    find_conv(fd, (uint8_t*)c->rdx, tb, sb, w);
+    RET(c, 0);
+}
+#define FINDS(sfx, tb, sb) \
+    static void h__findfirst##sfx(y0_ctx* c) { findfirst(c, tb, sb, 0); } \
+    static void h__findnext##sfx(y0_ctx* c) { findnext(c, tb, sb, 0); } \
+    static void h__wfindfirst##sfx(y0_ctx* c) { findfirst(c, tb, sb, 1); } \
+    static void h__wfindnext##sfx(y0_ctx* c) { findnext(c, tb, sb, 1); }
+FINDS(32, 4, 4)
+FINDS(32i64, 4, 8)
+FINDS(64i32, 8, 4)
+FINDS(64, 8, 8)
+FINDS(, 8, 4)
+FINDS(i64, 8, 8)
+static void h__findclose(y0_ctx* c) { RET(c, k32call(c, "FindClose", c->rcx, 0, 0, 0) ? 0 : (uint64_t)-1); }
 static void h__getcwd(y0_ctx* c) {
     const char* w = k32_cwd();
     size_t n = strlen(w) + 1;
@@ -2526,6 +2589,11 @@ const y0_export y0_crt_exports[] = {
     E(_stat64i32) E(_stat64) E(_stat32) E(_stat32i64) E(_wstat64i32) E(_wstat64) E(_wstat32) E(_fstat64i32) E(_fstat64)
     E(_fstat32) E(_access) E(_access_s) E(_waccess) E(_waccess_s) E(remove) E(_unlink) E(_mkdir) E(_rmdir) E(rename) E(_chmod)
     E(_wremove) E(_wunlink) E(_wmkdir) E(_wrmdir) E(_wrename) E(_wchmod) E(_getcwd) E(_wgetcwd) E(_getdrive)
+    E(_chdir) E(_wchdir) E(_fullpath) E(_wfullpath) E(_assert) E(_wassert) E(_findclose)
+    E(_findfirst32) E(_findnext32) E(_wfindfirst32) E(_wfindnext32) E(_findfirst32i64) E(_findnext32i64) E(_wfindfirst32i64)
+    E(_wfindnext32i64) E(_findfirst64i32) E(_findnext64i32) E(_wfindfirst64i32) E(_wfindnext64i32) E(_findfirst64)
+    E(_findnext64) E(_wfindfirst64) E(_wfindnext64) E(_findfirst) E(_findnext) E(_wfindfirst) E(_wfindnext)
+    E(_findfirsti64) E(_findnexti64) E(_wfindfirsti64) E(_wfindnexti64)
     E(_setjmp) E(__intrinsic_setjmp) E(_setjmpex) E(__intrinsic_setjmpex) E(setjmp) E(longjmp)
     E(__C_specific_handler) E(__current_exception) E(__current_exception_context) E(__processing_throw)
     E(__std_type_info_destroy_list) E(__std_type_info_compare) E(__std_type_info_hash) E(__std_type_info_name)
