@@ -1959,27 +1959,31 @@ M(ctx_DrawInstanced) {
     if (drawlog) dump_after_draw();
 }
 static void dump_after_draw(void) {
-    static int every = -1, k;
-    if (every < 0) { const char* e = getenv("Y0_DUMP_EVERY"); every = e ? atoi(e) : 0; }
+    static int every = -1, from, to, k;
+    if (every < 0) { const char* e = getenv("Y0_DUMP_EVERY"); every = e ? atoi(e) : 0; e = getenv("Y0_DUMP_FROM"); from = e ? atoi(e) : 0; e = getenv("Y0_DUMP_TO"); to = e ? atoi(e) : 1 << 30; }
     if (!drawlog || !every) return;
     k++;
-    id<MTLTexture> t = enc_rt[0];
-    if (k % every || !t || t.pixelFormat != MTLPixelFormatBGRA8Unorm || t.sampleCount != 1) return;
-    end_enc();
-    st.dirty_targets = 1;
-    if (cmd) { [cmd commit]; cmd = nil; }
-    NSUInteger w = t.width, h = t.height;
-    id<MTLBuffer> tmp = [dev newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-    [bl copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:tmp destinationOffset:0 destinationBytesPerRow:w * 4 destinationBytesPerImage:w * h * 4];
-    [bl endEncoding];
-    [cb commit];
-    [cb waitUntilCompleted];
-    char path[256];
-    snprintf(path, sizeof path, "/tmp/y0dump/d%04d_%lux%lu.bgra", k, (unsigned long)w, (unsigned long)h);
-    FILE* f = fopen(path, "wb");
-    if (f) { fwrite([tmp contents], 1, w * h * 4, f); fclose(f); }
+    if (k < from || k > to || k % every) return;
+    for (int r = 0; r < 8; r++) {
+        id<MTLTexture> t = enc_rt[r];
+        if (!t || t.sampleCount != 1) continue;
+        NSUInteger bpp = t.pixelFormat == MTLPixelFormatR8Unorm ? 1 : t.pixelFormat == MTLPixelFormatRGBA16Float ? 8 : 4;
+        end_enc();
+        st.dirty_targets = 1;
+        if (cmd) { [cmd commit]; cmd = nil; }
+        NSUInteger w = t.width, h = t.height;
+        id<MTLBuffer> tmp = [dev newBufferWithLength:w * h * bpp options:MTLResourceStorageModeShared];
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+        [bl copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:tmp destinationOffset:0 destinationBytesPerRow:w * bpp destinationBytesPerImage:w * h * bpp];
+        [bl endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        char path[256];
+        snprintf(path, sizeof path, "/tmp/y0dump/d%05d_rt%d_f%lu_%lux%lu.raw", k, r, (unsigned long)t.pixelFormat, (unsigned long)w, (unsigned long)h);
+        FILE* f = fopen(path, "wb");
+        if (f) { fwrite([tmp contents], 1, w * h * bpp, f); fclose(f); }
+    }
 }
 static void draw_indexed(uint32_t count, uint32_t first, int32_t base, uint32_t inst, uint32_t first_inst) {
     if (st.hs && !st.gs) { draw_count++; tess_draw(1, count, first, base, inst, first_inst); return; }
