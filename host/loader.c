@@ -102,7 +102,6 @@ static int map_image(const char* path, y0_image* img, uint64_t at) {
     void* want = (void*)(at ? at : img->image_base);
     uint8_t* base = mmap(want, img->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (base == MAP_FAILED) return -6;
-    if (base != want && at) { munmap(base, img->size); munmap(file, st.st_size); return -7; }
     if (base != want) {
         munmap(base, img->size);
         const char* tries = getenv("Y0_REEXEC");
