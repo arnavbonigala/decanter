@@ -1430,6 +1430,40 @@ static void t_swap(void) {
     save("swap_info", info, info_n);
     info_n = 0;
 }
+static void t_device_extra(void) {
+    info_n = 0;
+    ID3D12Device9* d9 = NULL;
+    ID3D12Device_QueryInterface(dev, &IID_ID3D12Device9, (void**)&d9);
+    I("device9 %d", d9 != NULL);
+    if (!d9) { save("device_extra", info, info_n); info_n = 0; return; }
+    D3D12_RESOURCE_DESC d[2] = { { D3D12_RESOURCE_DIMENSION_BUFFER, 0, 1000, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, 0 },
+                                 { D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 256, 256, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, { 1, 0 }, D3D12_TEXTURE_LAYOUT_UNKNOWN, 0 } };
+    D3D12_RESOURCE_DESC1 d1[2];
+    memset(d1, 0, sizeof d1);
+    for (int i = 0; i < 2; i++) memcpy(&d1[i], &d[i], sizeof d[i]);
+    D3D12_RESOURCE_ALLOCATION_INFO1 a1[2], a2[2];
+    D3D12_RESOURCE_ALLOCATION_INFO r1 = ID3D12Device9_GetResourceAllocationInfo1(d9, 0, 2, d, a1);
+    D3D12_RESOURCE_ALLOCATION_INFO r2 = ID3D12Device9_GetResourceAllocationInfo2(d9, 0, 2, d1, a2);
+    I("info2 matches info1 %d", r1.SizeInBytes == r2.SizeInBytes && r1.Alignment == r2.Alignment && a1[1].Offset == a2[1].Offset && a1[1].SizeInBytes == a2[1].SizeInBytes);
+    HRESULT hr = ID3D12Device9_SetBackgroundProcessingMode(d9, D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, NULL, NULL);
+    I("background hr %x", (UINT)hr);
+    D3D12_COMMAND_QUEUE_DESC qd = { D3D12_COMMAND_LIST_TYPE_DIRECT, 0, D3D12_COMMAND_QUEUE_FLAG_NONE, 0 };
+    ID3D12CommandQueue* q1 = NULL;
+    hr = ID3D12Device9_CreateCommandQueue1(d9, &qd, &IID_ID3D12CommandQueue, &IID_ID3D12CommandQueue, (void**)&q1);
+    int sig = 0;
+    if (q1) {
+        ID3D12CommandQueue_Signal(q1, fence, ++fval);
+        ID3D12Fence_SetEventOnCompletion(fence, fval, fev);
+        sig = WaitForSingleObject(fev, 5000) == WAIT_OBJECT_0;
+        D3D12_COMMAND_QUEUE_DESC g = ID3D12CommandQueue_GetDesc(q1);
+        sig += g.Type == D3D12_COMMAND_LIST_TYPE_DIRECT;
+        ID3D12CommandQueue_Release(q1);
+    }
+    I("queue1 hr %x works %d", (UINT)hr, sig);
+    ID3D12Device9_Release(d9);
+    save("device_extra", info, info_n);
+    info_n = 0;
+}
 static void t_serialize(void) {
     D3D12_DESCRIPTOR_RANGE rg[2] = { { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1, 2, 0 }, { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND } };
     D3D12_ROOT_PARAMETER p[2];
@@ -1973,6 +2007,7 @@ void start(void) {
     t_tess();
     t_placed();
     t_swap();
+    t_device_extra();
     t_serialize();
     log_line("done");
     ExitProcess(0);

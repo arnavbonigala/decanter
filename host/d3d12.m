@@ -2821,15 +2821,15 @@ M(dev_GetResourceAllocationInfo) {
     out->Alignment = align;
     RET(c, c->rdx);
 }
-M(dev_GetResourceAllocationInfo1) {
+static void alloc_info_n(y0_ctx* c, size_t stride) {
     D3D12_RESOURCE_ALLOCATION_INFO* out = (D3D12_RESOURCE_ALLOCATION_INFO*)c->rdx;
     uint32_t n = (uint32_t)c->r9;
-    const D3D12_RESOURCE_DESC* d = (const D3D12_RESOURCE_DESC*)ARG(c, 4);
+    const uint8_t* d = (const uint8_t*)ARG(c, 4);
     D3D12_RESOURCE_ALLOCATION_INFO1* info = (D3D12_RESOURCE_ALLOCATION_INFO1*)ARG(c, 5);
     uint64_t total = 0, align = 0x10000;
     for (uint32_t i = 0; i < n; i++) {
         uint64_t s, a;
-        alloc_info(&d[i], &s, &a);
+        alloc_info((const D3D12_RESOURCE_DESC*)(d + i * stride), &s, &a);
         if (a > align) align = a;
         total = (total + a - 1) & ~(a - 1);
         if (info) { info[i].Offset = total; info[i].Alignment = a; info[i].SizeInBytes = s; }
@@ -2839,6 +2839,15 @@ M(dev_GetResourceAllocationInfo1) {
     out->Alignment = align;
     RET(c, c->rdx);
 }
+M(dev_GetResourceAllocationInfo1) { alloc_info_n(c, sizeof(D3D12_RESOURCE_DESC)); }
+M(dev_GetResourceAllocationInfo2) { alloc_info_n(c, sizeof(D3D12_RESOURCE_DESC1)); }
+M(dev_CreateCommandQueue1) { y0_ctx t = *c; t.r8 = c->r9; t.r9 = ARG(c, 4); dev_CreateCommandQueue(&t); c->rax = t.rax; }
+M(dev_SetBackgroundProcessingMode) {
+    if (c->r9) { y0_ctx t = { 0 }; t.rcx = c->r9; y0_host_impl("kernel32", "SetEvent")(&t); }
+    if (ARG(c, 4)) *(uint32_t*)ARG(c, 4) = 0;
+    RET(c, HR_OK);
+}
+M(dev_CheckDriverMatchingIdentifier) { RET(c, D3D12_DRIVER_MATCHING_IDENTIFIER_UNSUPPORTED_TYPE); }
 M(dev_GetCustomHeapProperties) {
     D3D12_HEAP_PROPERTIES* out = (D3D12_HEAP_PROPERTIES*)c->rdx;
     uint32_t type = (uint32_t)c->r9;
@@ -3038,7 +3047,9 @@ static const com_method dev_methods[] = {
     { "CreateUnorderedAccessView", dev_CreateUnorderedAccessView }, { "CreateRenderTargetView", dev_CreateRenderTargetView },
     { "CreateDepthStencilView", dev_CreateDepthStencilView }, { "CreateSampler", dev_CreateSampler }, { "CopyDescriptors", dev_CopyDescriptors },
     { "CopyDescriptorsSimple", dev_CopyDescriptorsSimple }, { "GetResourceAllocationInfo", dev_GetResourceAllocationInfo },
-    { "GetResourceAllocationInfo1", dev_GetResourceAllocationInfo1 }, { "GetCustomHeapProperties", dev_GetCustomHeapProperties },
+    { "GetResourceAllocationInfo1", dev_GetResourceAllocationInfo1 },
+    { "GetResourceAllocationInfo2", dev_GetResourceAllocationInfo2 }, { "CreateCommandQueue1", dev_CreateCommandQueue1 },
+    { "SetBackgroundProcessingMode", dev_SetBackgroundProcessingMode }, { "CheckDriverMatchingIdentifier", dev_CheckDriverMatchingIdentifier }, { "GetCustomHeapProperties", dev_GetCustomHeapProperties },
     { "CreateCommittedResource", dev_CreateCommittedResource }, { "CreateCommittedResource1", dev_CreateCommittedResource1 },
     { "CreateCommittedResource2", dev_CreateCommittedResource2 }, { "CreateHeap", dev_CreateHeap }, { "CreateHeap1", dev_CreateHeap1 },
     { "CreatePlacedResource", dev_CreatePlacedResource }, { "CreatePlacedResource1", dev_CreatePlacedResource1 },
@@ -3055,7 +3066,7 @@ static const com_class cls_device = { "Device12", "ID3D12Device9", dev_methods, 
 typedef struct sc12 {
     CAMetalLayer* layer;
     uint64_t hwnd, waitable;
-    uint32_t w, h, fmt, count, flags, idx, presents;
+    uint32_t w, h, fmt, count, flags, idx, presents, sw, sh;
     com_obj* bufs[16];
     com_obj* queue;
     dispatch_semaphore_t inflight;
@@ -3195,6 +3206,7 @@ static void sc_resize(sc12* s, uint32_t count, uint32_t w, uint32_t h, uint32_t 
     if (h) s->h = h;
     if (f) s->fmt = f;
     s->idx = 0;
+    s->sw = s->sh = 0;
     s->layer.drawableSize = CGSizeMake(s->w, s->h);
     s->layer.pixelFormat = layer_format(s->fmt);
     sc_make_buffers(s);
@@ -3244,6 +3256,27 @@ M(sc_SetColorSpace1) { RET(c, (uint32_t)c->rdx == 0 ? HR_OK : E_INVALIDARG_); }
 M(sc_SetHDRMetaData) { RET(c, HR_OK); }
 M(sc_GetDevice) { addref(the_dev); com_out(c->r8, the_dev); RET(c, HR_OK); }
 M(sc_GetFrameStatistics) { RET(c, 0x887A000Bu); }
+M(sc_GetParent) { y0_ctx t = { 0 }; t.rcx = c->rdx; t.rdx = c->r8; y0_host_impl("dxgi", "CreateDXGIFactory1")(&t); RET(c, t.rax); }
+M(sc_SetSourceSize) {
+    sc12* s = com_this(c)->host;
+    uint32_t w = (uint32_t)c->rdx, h = (uint32_t)c->r8;
+    if (!w || !h || w > s->w || h > s->h) { RET(c, E_INVALIDARG_); return; }
+    s->sw = w;
+    s->sh = h;
+    RET(c, HR_OK);
+}
+M(sc_GetSourceSize) {
+    sc12* s = com_this(c)->host;
+    if (c->rdx) *(uint32_t*)c->rdx = s->sw ? s->sw : s->w;
+    if (c->r8) *(uint32_t*)c->r8 = s->sh ? s->sh : s->h;
+    RET(c, HR_OK);
+}
+M(sc_SetBackgroundColor) { RET(c, HR_OK); }
+M(sc_GetBackgroundColor) { if (c->rdx) memset((void*)c->rdx, 0, 16); RET(c, HR_OK); }
+M(sc_SetRotation) { RET(c, (uint32_t)c->rdx <= 1 ? HR_OK : 0x887A0004u); }
+M(sc_GetRotation) { if (c->rdx) *(uint32_t*)c->rdx = 1; RET(c, HR_OK); }
+M(sc_IsTemporaryMonoSupported) { RET(c, 0); }
+M(sc_GetRestrictToOutput) { com_out(c->rdx, NULL); RET(c, HR_OK); }
 M(sc_GetLastPresentCount) { sc12* s = com_this(c)->host; if (c->rdx) *(uint32_t*)c->rdx = s->presents; RET(c, HR_OK); }
 static const com_method sc_methods[] = {
     { "GetBuffer", sc_GetBuffer }, { "Present", sc_Present }, { "Present1", sc_Present }, { "GetDesc", sc_GetDesc }, { "GetDesc1", sc_GetDesc1 },
@@ -3253,7 +3286,10 @@ static const com_method sc_methods[] = {
     { "SetMaximumFrameLatency", sc_SetMaximumFrameLatency }, { "GetMaximumFrameLatency", sc_GetMaximumFrameLatency },
     { "GetFrameLatencyWaitableObject", sc_GetFrameLatencyWaitableObject }, { "CheckColorSpaceSupport", sc_CheckColorSpaceSupport },
     { "SetColorSpace1", sc_SetColorSpace1 }, { "SetHDRMetaData", sc_SetHDRMetaData }, { "GetDevice", sc_GetDevice },
-    { "GetFrameStatistics", sc_GetFrameStatistics }, { "GetLastPresentCount", sc_GetLastPresentCount }, { NULL, NULL } };
+    { "GetFrameStatistics", sc_GetFrameStatistics }, { "GetLastPresentCount", sc_GetLastPresentCount }, { "GetParent", sc_GetParent },
+    { "SetSourceSize", sc_SetSourceSize }, { "GetSourceSize", sc_GetSourceSize }, { "SetBackgroundColor", sc_SetBackgroundColor },
+    { "GetBackgroundColor", sc_GetBackgroundColor }, { "SetRotation", sc_SetRotation }, { "GetRotation", sc_GetRotation },
+    { "IsTemporaryMonoSupported", sc_IsTemporaryMonoSupported }, { "GetRestrictToOutput", sc_GetRestrictToOutput }, { NULL, NULL } };
 static const com_class cls_swap = { "SwapChain12", "IDXGISwapChain4", sc_methods, NULL, NULL, 2 };
 
 void y0_d3d12_swapchain(y0_ctx* c, uint64_t queue, uint64_t hwnd, uint32_t w, uint32_t h, uint32_t fmt, uint32_t count, uint32_t flags, int fs, uint64_t out) {
