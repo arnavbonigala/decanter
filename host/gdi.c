@@ -1551,47 +1551,11 @@ static void h_SetDeviceGammaRamp(y0_ctx* c) {
     RET(c, 1);
 }
 
-static struct { uint64_t hwnd; int pf; } pfs[256];
-static pthread_mutex_t pf_lk = PTHREAD_MUTEX_INITIALIZER;
-static void describe(uint8_t* p) {
-    memset(p, 0, 40);
-    *(uint16_t*)p = 40;
-    *(uint16_t*)(p + 2) = 1;
-    *(uint32_t*)(p + 4) = 0x4 | 0x20 | 0x1;
-    p[8] = 0;
-    p[9] = 32;
-    p[10] = 8; p[11] = 16; p[12] = 8; p[13] = 8; p[14] = 8; p[15] = 0;
-    p[16] = 8; p[17] = 24;
-    p[23] = 24;
-    p[24] = 8;
+int y0_dc_window(uint64_t hdc, uint64_t* hwnd) {
+    gobj* d = DC(hdc);
+    if (d && hwnd) *hwnd = d->hwnd;
+    return d != NULL;
 }
-static void h_ChoosePixelFormat(y0_ctx* c) { RET(c, DC(c->rcx) && c->rdx ? 1 : 0); }
-static void h_DescribePixelFormat(y0_ctx* c) {
-    if (!DC(c->rcx)) { RET(c, 0); return; }
-    int i = (int)c->rdx;
-    if (c->r9 && (uint32_t)c->r8 >= 40) { if (i != 1) { SETERR(2000); RET(c, 0); return; } describe((uint8_t*)c->r9); }
-    RET(c, 1);
-}
-static int pf_get(uint64_t hwnd) {
-    int r = 0;
-    pthread_mutex_lock(&pf_lk);
-    for (int i = 0; i < 256; i++) if (pfs[i].hwnd == hwnd && hwnd) r = pfs[i].pf;
-    pthread_mutex_unlock(&pf_lk);
-    return r;
-}
-static void h_GetPixelFormat(y0_ctx* c) { gobj* d = DC(c->rcx); RET(c, d ? pf_get(d->hwnd) : 0); }
-static void h_SetPixelFormat(y0_ctx* c) {
-    gobj* d = DC(c->rcx);
-    int f = (int)c->rdx;
-    if (!d || f != 1) { SETERR(2000); RET(c, 0); return; }
-    int cur = pf_get(d->hwnd);
-    if (cur) { RET(c, cur == f); return; }
-    pthread_mutex_lock(&pf_lk);
-    for (int i = 0; i < 256; i++) if (!pfs[i].hwnd) { pfs[i].hwnd = d->hwnd; pfs[i].pf = f; break; }
-    pthread_mutex_unlock(&pf_lk);
-    RET(c, 1);
-}
-static void h_SwapBuffers(y0_ctx* c) { RET(c, DC(c->rcx) ? 1 : 0); }
 
 static void h_CreateRectRgn(y0_ctx* c) {
     S();
@@ -1816,8 +1780,8 @@ const y0_export y0_gdi_exports[] = {
     GD(CreateFontIndirectExW) GD(CreateFontW) GD(CreateFontA) GD(GetTextMetricsW) GD(GetTextMetricsA) GD(GetTextExtentPoint32W) GD(GetTextExtentPoint32A)
     GD(GetTextExtentPointW) GD(GetTextExtentPointA) GD(GetTextExtentExPointW) GD(GetTextFaceW) GD(GetTextFaceA) GD(GetCharABCWidthsW)
     GD(GetCharWidth32W) GD(GetCharWidthW) GD(GetCharWidth32A) GD(GetGlyphIndicesW) GD(TextOutW) GD(TextOutA) GD(ExtTextOutW) GD(ExtTextOutA)
-    GD(GetDeviceCaps) GD(GetDeviceGammaRamp) GD(SetDeviceGammaRamp) GD(ChoosePixelFormat) GD(DescribePixelFormat) GD(GetPixelFormat)
-    GD(SetPixelFormat) GD(SwapBuffers) GD(CreateRectRgn) GD(CreateRectRgnIndirect) GD(SetRectRgn) GD(GetRgnBox) GD(CombineRgn) GD(SelectClipRgn)
+    GD(GetDeviceCaps) GD(GetDeviceGammaRamp) GD(SetDeviceGammaRamp)
+    GD(CreateRectRgn) GD(CreateRectRgnIndirect) GD(SetRectRgn) GD(GetRgnBox) GD(CombineRgn) GD(SelectClipRgn)
     GD(ExtSelectClipRgn) GD(IntersectClipRect) GD(GetClipBox) GD(GetClipRgn) GD(StartDocW) GD(StartDocA) GD(StartPage) GD(EndPage) GD(EndDoc)
     GD(AbortDoc) GD(GetFontData) GD(EnumFontFamiliesExW) GD(EnumFontFamiliesExA) GD(AddFontResourceExW) GD(AddFontResourceExA) GD(AddFontResourceW)
     GD(RemoveFontResourceExW) GD(AddFontMemResourceEx) GD(RemoveFontMemResourceEx)

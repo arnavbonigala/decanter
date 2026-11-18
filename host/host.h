@@ -18,7 +18,7 @@ void y0_dispatch(y0_ctx* c, uint64_t va);
 #endif
 
 #define Y0_THUNK_BASE 0x7f0000000000ull
-#define Y0_THUNK_MAX 4096
+#define Y0_THUNK_MAX 16384
 
 typedef void (*y0_hostfn)(y0_ctx* c);
 

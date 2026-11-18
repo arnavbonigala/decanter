@@ -230,12 +230,6 @@ static void h_DllGetVersion(y0_ctx* c) {
 static void h_SHDeleteKeyW(y0_ctx* c) { RET(c, 2); }
 static void h_SHFileOperationW(y0_ctx* c) { RET(c, 1); }
 
-static void h_wglGetProcAddress(y0_ctx* c) { RET(c, 0); }
-static void h_wglDeleteContext(y0_ctx* c) { RET(c, 0); }
-static void h_wglMakeCurrent(y0_ctx* c) { RET(c, 0); }
-static void h_wglGetCurrentDC(y0_ctx* c) { RET(c, 0); }
-static void h_wglCreateContext(y0_ctx* c) { SETERR(2000); RET(c, 0); }
-static void h_wglGetCurrentContext(y0_ctx* c) { RET(c, 0); }
 
 #define MMSYSERR_NODRIVER 6
 #define MMSYSERR_BADDEVICEID 2
@@ -391,8 +385,6 @@ const y0_export y0_winextra_exports[] = {
     X("version", GetFileVersionInfoExA)
     X("ole32", PropVariantCopy) X("ole32", RoGetAgileReference) X("ole32", CoCreateFreeThreadedMarshaler)
     X("shlwapi", SHDeleteKeyW) X("shell32", SHFileOperationW) X("shell32", DllGetVersion)
-    X("opengl32", wglGetProcAddress) X("opengl32", wglDeleteContext) X("opengl32", wglMakeCurrent) X("opengl32", wglGetCurrentDC)
-    X("opengl32", wglCreateContext) X("opengl32", wglGetCurrentContext)
     X("winmm", waveInOpen) X("winmm", waveInGetDevCapsW) X("winmm", waveInGetDevCapsA) X("winmm", waveInClose) X("winmm", waveInPrepareHeader)
     X("winmm", waveInUnprepareHeader) X("winmm", waveInAddBuffer) X("winmm", waveInStart) X("winmm", waveInReset)
     { "oleaut32", "#12", h_VariantChangeType }, X("oleaut32", VariantChangeType)
