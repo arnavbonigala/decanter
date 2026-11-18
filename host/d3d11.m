@@ -3294,9 +3294,12 @@ M(swap_GetContainingOutput) { addref(the_output); com_out(c->rdx, the_output); R
 void* objc_autoreleasePoolPush(void);
 void objc_autoreleasePoolPop(void* pool);
 static __thread void* frame_pool;
+uint32_t k32_drain_pool(void);
 M(front_Present) {
-    if (frame_pool) objc_autoreleasePoolPop(frame_pool);
-    frame_pool = objc_autoreleasePoolPush();
+    if (!k32_drain_pool()) {
+        if (frame_pool) objc_autoreleasePoolPop(frame_pool);
+        frame_pool = objc_autoreleasePoolPush();
+    }
     if (!cs_on) { swap_Present(c); return; }
     dcmd* d = dcmd_new(&front_dc.cur, swap_Present, 0);
     for (int i = 0; i < 12; i++) d->a[i] = ARG(c, i);
