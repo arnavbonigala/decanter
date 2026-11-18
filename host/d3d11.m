@@ -717,6 +717,10 @@ static void parse_isgn(res* r) {
     }
 }
 
+static id<MTLFunction> y0_mkfn(id<MTLLibrary> lib, NSString* name) {
+    id<MTLFunction> f = [lib newFunctionWithName:name constantValues:[MTLFunctionConstantValues new] error:nil];
+    return f ? f : [lib newFunctionWithName:name];
+}
 static id<MTLFunction> make_gs_pass(const y0_spvx_info* xi, int* writes_layer) {
     NSMutableString* m = [NSMutableString stringWithString:@"#include <metal_stdlib>\nusing namespace metal;\nstruct O {\n"];
     NSMutableString* body = [NSMutableString string];
@@ -764,7 +768,7 @@ static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len
             MTLCompileOptions* o = [MTLCompileOptions new];
             o.languageVersion = MTLLanguageVersion2_3;
             id<MTLLibrary> lib = [dev newLibraryWithSource:src options:o error:&err];
-            if (lib) r->fn = [lib newFunctionWithName:@(so.entry)];
+            if (lib) r->fn = y0_mkfn(lib, @(so.entry));
             else fprintf(stderr, "[y0 d3d] %s compile error: %s\n", hs ? "HS" : "DS", [[err localizedDescription] UTF8String]);
             r->cb_mask = so.cb_mask; r->srv_mask = so.srv_mask; r->sampler_mask = so.sampler_mask; r->srv_buf_mask = so.srv_buf_mask;
             r->xinfo = malloc(sizeof *r->xinfo);
@@ -780,7 +784,7 @@ static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len
             MTLCompileOptions* o = [MTLCompileOptions new];
             o.languageVersion = MTLLanguageVersion2_3;
             id<MTLLibrary> lib = [dev newLibraryWithSource:@(so.msl) options:o error:&err];
-            if (lib) r->fn = [lib newFunctionWithName:@(so.entry)];
+            if (lib) r->fn = y0_mkfn(lib, @(so.entry));
             else fprintf(stderr, "[y0 d3d] GS kernel compile error: %s\n", [[err localizedDescription] UTF8String]);
             r->cb_mask = so.cb_mask; r->srv_mask = so.srv_mask; r->sampler_mask = so.sampler_mask; r->srv_buf_mask = so.srv_buf_mask;
             r->xinfo = malloc(sizeof *r->xinfo);
@@ -817,7 +821,7 @@ static com_obj* make_shader(const com_class* cls, const void* code, uint64_t len
             dispatch_group_enter(g);
             NSString* entry = @(so.entry);
             [dev newLibraryWithSource:@(so.msl) options:o completionHandler:^(id<MTLLibrary> lib, NSError* err) {
-                if (lib) r->fn = [lib newFunctionWithName:entry];
+                if (lib) r->fn = y0_mkfn(lib, entry);
                 else fprintf(stderr, "[y0 d3d] MSL compile error: %s\n", [[err localizedDescription] UTF8String]);
                 dispatch_group_leave(g);
             }];
@@ -1238,7 +1242,7 @@ static id<MTLFunction> compile_fn(NSString* src, const char* entry) {
     NSError* err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:o error:&err];
     if (!lib) { fprintf(stderr, "[y0 d3d] linked shader compile error: %s\n", [[err localizedDescription] UTF8String]); return nil; }
-    return [lib newFunctionWithName:@(entry)];
+    return y0_mkfn(lib, @(entry));
 }
 static NSRange struct_range(NSString* src, NSString* name) {
     NSRange r = [src rangeOfString:name];
@@ -1357,7 +1361,7 @@ static id<MTLRenderPipelineState> get_pso(void) {
                 o.languageVersion = MTLLanguageVersion2_3;
                 NSError* err = nil;
                 id<MTLLibrary> lib = [dev newLibraryWithSource:@(so.msl) options:o error:&err];
-                if (lib) st.ps->fn_dual = [lib newFunctionWithName:@(so.entry)];
+                if (lib) st.ps->fn_dual = y0_mkfn(lib, @(so.entry));
                 free(so.msl);
             }
         }
@@ -1745,7 +1749,7 @@ static int vs_capture_ready(res* vs) {
     NSError* err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:@(so.msl) options:o error:&err];
     if (!lib) { fprintf(stderr, "[y0 d3d] VS capture compile error: %s\n", [[err localizedDescription] UTF8String]); free(so.msl); return 0; }
-    vs->fn_cap = [lib newFunctionWithName:@(so.entry)];
+    vs->fn_cap = y0_mkfn(lib, @(so.entry));
     vs->xinfo = malloc(sizeof *vs->xinfo);
     *vs->xinfo = so.xi;
     free(so.msl);
