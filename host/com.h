@@ -1,4 +1,5 @@
 #pragma once
+#include <pthread.h>
 #include "host.h"
 
 enum { COM_HR, COM_VOID, COM_VAL };
@@ -20,6 +21,8 @@ typedef struct com_class {
     void (*destroy)(void* host);
     void (*fallback)(y0_ctx* c, const char* meth, int kind);
     int nopool;
+    pthread_mutex_t* lock;
+    _Atomic int* lock_on;
 } com_class;
 
 typedef struct com_obj {

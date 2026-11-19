@@ -170,10 +170,15 @@ void objc_autoreleasePoolPop(void* pool);
 static void com_call_inner(y0_ctx* c, const char* iface, const char* meth, int kind);
 void com_call(y0_ctx* c, const char* iface, const char* meth, int kind) {
     com_obj* o = com_this(c);
-    if (o && o->cls && (o->cls->nopool == 1 || (o->cls->nopool == 2 && !strncmp(meth, "Present", 7)))) { com_call_inner(c, iface, meth, kind); return; }
-    void* pool = objc_autoreleasePoolPush();
-    com_call_inner(c, iface, meth, kind);
-    objc_autoreleasePoolPop(pool);
+    pthread_mutex_t* l = o && o->cls && o->cls->lock && *o->cls->lock_on ? o->cls->lock : NULL;
+    if (l) pthread_mutex_lock(l);
+    if (o && o->cls && (o->cls->nopool == 1 || (o->cls->nopool == 2 && !strncmp(meth, "Present", 7)))) com_call_inner(c, iface, meth, kind);
+    else {
+        void* pool = objc_autoreleasePoolPush();
+        com_call_inner(c, iface, meth, kind);
+        objc_autoreleasePoolPop(pool);
+    }
+    if (l) pthread_mutex_unlock(l);
 }
 static void com_call_inner(y0_ctx* c, const char* iface, const char* meth, int kind) {
     com_obj* o = com_this(c);

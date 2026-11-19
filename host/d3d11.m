@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include "spvx.h"
 #include <pthread.h>
 #import <Metal/Metal.h>
@@ -499,6 +500,7 @@ static const com_class cls_buffer, cls_tex2d, cls_tex3d, cls_view_srv, cls_view_
 
 static com_obj* the_device;
 static com_obj* the_ctx;
+static int mt_query(com_obj* ctx, y0_ctx* c);
 static com_obj* the_dxgidev;
 static com_obj* the_factory;
 static com_obj* the_adapter;
@@ -1294,6 +1296,7 @@ M(dev_GetImmediateContext) { addref(the_ctx); com_out(c->rdx, the_ctx); }
 M(dev_QueryInterface) {
     uint32_t g = iid0(c->rdx);
     com_obj* r = g == 0x54ec77fa || g == 0x77db970f || g == 0x05008617 ? the_dxgidev : com_is_a(the_device->cls, (const void*)c->rdx) ? the_device : NULL;
+    if (!r && the_ctx && mt_query(the_ctx, c)) return;
     if (!r) { y0_log("Device QI %08x unsupported", g); com_out(c->r8, NULL); RET(c, E_NOINTERFACE_); return; }
     addref(r);
     com_out(c->r8, r);
@@ -3404,7 +3407,18 @@ M(ctx_ResizeTilePool) { RET(c, E_INVALIDARG_); }
 M(ctx_TiledResourceBarrier) { }
 
 static void ctx_ExecuteCommandList(y0_ctx* c);
+static int mt_query(com_obj* ctx, y0_ctx* c);
+M(ctx_QueryInterface) {
+    com_obj* o = com_this(c);
+    if (o->primary) o = o->primary;
+    if (!c->r8) { RET(c, 0x80004003u); return; }
+    if (com_is_a(o->cls, (const void*)c->rdx)) { addref(o); com_out(c->r8, o); RET(c, HR_OK); return; }
+    if (mt_query(o, c)) return;
+    com_out(c->r8, NULL);
+    RET(c, E_NOINTERFACE_);
+}
 static const com_method ctx_methods[] = {
+    { "QueryInterface", ctx_QueryInterface },
     { "VSSetConstantBuffers1", ctx_VSSetConstantBuffers1 }, { "PSSetConstantBuffers1", ctx_PSSetConstantBuffers1 }, { "CSSetConstantBuffers1", ctx_CSSetConstantBuffers1 },
     { "GSSetConstantBuffers1", ctx_GSSetConstantBuffers1 }, { "DSSetConstantBuffers1", ctx_DSSetConstantBuffers1 }, { "HSSetConstantBuffers1", ctx_HSSetConstantBuffers1 },
     { "VSGetConstantBuffers1", ctx_VSGetConstantBuffers1 }, { "PSGetConstantBuffers1", ctx_PSGetConstantBuffers1 }, { "CSGetConstantBuffers1", ctx_CSGetConstantBuffers1 },
@@ -3455,7 +3469,25 @@ static const com_method ctx_methods[] = {
     { "RSGetState", ctx_RSGetState }, { "RSGetViewports", ctx_RSGetViewports }, { "RSGetScissorRects", ctx_RSGetScissorRects },
     { "ClearUnorderedAccessViewUint", ctx_ClearUnorderedAccessViewUint }, { "ClearUnorderedAccessViewFloat", ctx_ClearUnorderedAccessViewFloat },
     { "DrawInstancedIndirect", ctx_DrawInstancedIndirect }, { "DrawIndexedInstancedIndirect", ctx_DrawIndexedInstancedIndirect }, { "DispatchIndirect", ctx_DispatchIndirect }, { "CopyStructureCount", ctx_CopyStructureCount }, { NULL, NULL } };
-static const com_class cls_ctx = { "Context", "ID3D11DeviceContext4", ctx_methods, NULL, NULL, 1 };
+static pthread_mutex_t mt_lock;
+static _Atomic int mt_on;
+static void mt_make(void) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); pthread_mutex_init(&mt_lock, &a); }
+static void mt_init(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, mt_make); }
+M(mt_Enter) { mt_init(); pthread_mutex_lock(&mt_lock); }
+M(mt_Leave) { pthread_mutex_unlock(&mt_lock); }
+M(mt_SetMultithreadProtected) { mt_init(); RET(c, (uint32_t)atomic_exchange(&mt_on, (int)((uint32_t)c->rdx != 0))); }
+M(mt_GetMultithreadProtected) { RET(c, (uint32_t)mt_on); }
+static const com_method mt_methods[] = { { "Enter", mt_Enter }, { "Leave", mt_Leave }, { "SetMultithreadProtected", mt_SetMultithreadProtected },
+    { "GetMultithreadProtected", mt_GetMultithreadProtected }, { NULL, NULL } };
+static const com_class cls_mt = { "Multithread", "ID3D11Multithread", mt_methods };
+static const com_class cls_ctx = { "Context", "ID3D11DeviceContext4", ctx_methods, NULL, NULL, 1, &mt_lock, &mt_on };
+static int mt_query(com_obj* ctx, y0_ctx* c) {
+    if (iid0(c->rdx) != 0x9b7e4e00 || !com_is_a(&cls_mt, (const void*)c->rdx)) return 0;
+    mt_init();
+    com_out(c->r8, com_tearoff(ctx, cls_mt.iface, &cls_mt));
+    RET(c, HR_OK);
+    return 1;
+}
 
 typedef struct dcmd {
     struct dcmd* next;
