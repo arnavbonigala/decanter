@@ -695,6 +695,11 @@ static com_obj* make_view(const com_class* cls, com_obj* target, const uint32_t*
                 v->view_tex = [t->tex newTextureViewWithPixelFormat:vf textureType:MTLTextureType2D levels:NSMakeRange(mip, 1) slices:NSMakeRange(first, 1)];
         }
     }
+    if (cls == &cls_view_srv && t && t->tex && (v->desc[0] == 47 || v->desc[0] == 22) && t->tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
+        id<MTLTexture> b = v->view_tex;
+        NSUInteger sl = b.textureType == MTLTextureTypeCube ? 6 : b.textureType == MTLTextureTypeCubeArray ? b.arrayLength * 6 : b.arrayLength;
+        v->view_tex = [b newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8 textureType:b.textureType levels:NSMakeRange(0, b.mipmapLevelCount) slices:NSMakeRange(0, sl) swizzle:MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleRed, MTLTextureSwizzleZero, MTLTextureSwizzleOne)];
+    }
     if (cls == &cls_view_uav && desc && t && t->buf && desc[1] == 1 && (desc[4] & 6)) {
         v->counter = [dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
         v->counter_tex = [v->counter newTextureWithDescriptor:[MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:MTLPixelFormatR32Uint width:1 resourceOptions:MTLResourceStorageModeShared usage:MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite] offset:0 bytesPerRow:16];
