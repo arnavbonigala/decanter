@@ -1633,7 +1633,7 @@ static MTLTextureDescriptor* tex_desc(const D3D12_RESOURCE_DESC* d, MTLPixelForm
         td.sampleCount = d->SampleDesc.Count;
         if (d->DepthOrArraySize > 1) td.arrayLength = d->DepthOrArraySize;
     } else if (d->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D) {
-        td.textureType = d->DepthOrArraySize > 1 ? MTLTextureType1DArray : MTLTextureType1D;
+        td.textureType = d->DepthOrArraySize > 1 ? MTLTextureType2DArray : MTLTextureType2D;
         if (d->DepthOrArraySize > 1) td.arrayLength = d->DepthOrArraySize;
     } else {
         td.textureType = d->DepthOrArraySize > 1 ? MTLTextureType2DArray : MTLTextureType2D;
@@ -1749,6 +1749,7 @@ static com_obj* make_blob(const void* data, size_t n) {
     b->n = n;
     return com_new(&cls_blob, b);
 }
+com_obj* y0_make_blob(const void* data, size_t n) { return make_blob(data, n); }
 
 static id<MTLSamplerState> make_sampler(uint32_t filter, uint32_t au, uint32_t av, uint32_t aw, uint32_t aniso, uint32_t cmp, const float* border, float minlod, float maxlod) {
     uint32_t key_bits[12] = { filter, au, av, aw, aniso, cmp };
@@ -2517,8 +2518,8 @@ static void srv_make(y0_ctx* c) {
         pf = view_format(r, d->Format);
         map = d->Shader4ComponentMapping;
         switch (d->ViewDimension) {
-        case D3D12_SRV_DIMENSION_TEXTURE1D: type = MTLTextureType1D; mip0 = d->Texture1D.MostDetailedMip; nm = d->Texture1D.MipLevels; ns = 1; break;
-        case D3D12_SRV_DIMENSION_TEXTURE1DARRAY: type = MTLTextureType1DArray; mip0 = d->Texture1DArray.MostDetailedMip; nm = d->Texture1DArray.MipLevels; s0 = d->Texture1DArray.FirstArraySlice; ns = d->Texture1DArray.ArraySize; break;
+        case D3D12_SRV_DIMENSION_TEXTURE1D: type = MTLTextureType2D; mip0 = d->Texture1D.MostDetailedMip; nm = d->Texture1D.MipLevels; ns = 1; break;
+        case D3D12_SRV_DIMENSION_TEXTURE1DARRAY: type = MTLTextureType2DArray; mip0 = d->Texture1DArray.MostDetailedMip; nm = d->Texture1DArray.MipLevels; s0 = d->Texture1DArray.FirstArraySlice; ns = d->Texture1DArray.ArraySize; break;
         case D3D12_SRV_DIMENSION_TEXTURE2D: type = MTLTextureType2D; mip0 = d->Texture2D.MostDetailedMip; nm = d->Texture2D.MipLevels; ns = 1; break;
         case D3D12_SRV_DIMENSION_TEXTURE2DARRAY: type = MTLTextureType2DArray; mip0 = d->Texture2DArray.MostDetailedMip; nm = d->Texture2DArray.MipLevels; s0 = d->Texture2DArray.FirstArraySlice; ns = d->Texture2DArray.ArraySize; break;
         case D3D12_SRV_DIMENSION_TEXTURE2DMS: type = MTLTextureType2DMultisample; ns = 1; break;
@@ -2566,8 +2567,8 @@ static void uav_make(y0_ctx* c) {
     if (d) {
         pf = view_format(r, d->Format);
         switch (d->ViewDimension) {
-        case D3D12_UAV_DIMENSION_TEXTURE1D: type = MTLTextureType1D; mip0 = d->Texture1D.MipSlice; ns = 1; break;
-        case D3D12_UAV_DIMENSION_TEXTURE1DARRAY: type = MTLTextureType1DArray; mip0 = d->Texture1DArray.MipSlice; s0 = d->Texture1DArray.FirstArraySlice; ns = d->Texture1DArray.ArraySize; break;
+        case D3D12_UAV_DIMENSION_TEXTURE1D: type = MTLTextureType2D; mip0 = d->Texture1D.MipSlice; ns = 1; break;
+        case D3D12_UAV_DIMENSION_TEXTURE1DARRAY: type = MTLTextureType2DArray; mip0 = d->Texture1DArray.MipSlice; s0 = d->Texture1DArray.FirstArraySlice; ns = d->Texture1DArray.ArraySize; break;
         case D3D12_UAV_DIMENSION_TEXTURE2D: type = MTLTextureType2D; mip0 = d->Texture2D.MipSlice; ns = 1; break;
         case D3D12_UAV_DIMENSION_TEXTURE2DARRAY: type = MTLTextureType2DArray; mip0 = d->Texture2DArray.MipSlice; s0 = d->Texture2DArray.FirstArraySlice; ns = d->Texture2DArray.ArraySize; break;
         case D3D12_UAV_DIMENSION_TEXTURE3D: type = MTLTextureType3D; mip0 = d->Texture3D.MipSlice; break;
@@ -3345,8 +3346,8 @@ static void init12(void) {
     sh_cache = [NSMutableDictionary dictionary];
     listener = [[MTLSharedEventListener alloc] initWithDispatchQueue:dispatch_queue_create("y0.d3d12.fence", DISPATCH_QUEUE_SERIAL)];
     zero_buf = [dev newBufferWithLength:65536 options:MTLResourceStorageModePrivate];
-    static const struct { int i; MTLTextureType t; } types[] = { { 2, MTLTextureType1D }, { 3, MTLTextureType2D }, { 4, MTLTextureType2DMultisample }, { 5, MTLTextureType3D },
-                                                                  { 6, MTLTextureTypeCube }, { 7, MTLTextureType1DArray }, { 8, MTLTextureType2DArray }, { 10, MTLTextureTypeCubeArray } };
+    static const struct { int i; MTLTextureType t; } types[] = { { 2, MTLTextureType2D }, { 3, MTLTextureType2D }, { 4, MTLTextureType2DMultisample }, { 5, MTLTextureType3D },
+                                                                  { 6, MTLTextureTypeCube }, { 7, MTLTextureType2DArray }, { 8, MTLTextureType2DArray }, { 10, MTLTextureTypeCubeArray } };
     for (size_t k = 0; k < sizeof types / sizeof types[0]; k++) {
         MTLTextureDescriptor* td = [MTLTextureDescriptor new];
         td.textureType = types[k].t;
@@ -3436,6 +3437,10 @@ static void h_D3D12CreateVersionedRootSignatureDeserializer(y0_ctx* c) { rsd_cre
 const y0_export y0_d3d12_exports[] = {
     { "d3d12", "D3D12CreateDevice", h_D3D12CreateDevice },
     { "d3d12", "D3D12GetDebugInterface", h_D3D12GetDebugInterface },
+    { "d3d12", "#101", h_D3D12CreateDevice }, { "d3d12", "#102", h_D3D12GetDebugInterface },
+    { "d3d12", "#107", h_D3D12CreateRootSignatureDeserializer }, { "d3d12", "#108", h_D3D12CreateVersionedRootSignatureDeserializer },
+    { "d3d12", "#110", h_D3D12EnableExperimentalFeatures }, { "d3d12", "#111", h_D3D12GetInterface },
+    { "d3d12", "#116", h_D3D12SerializeRootSignature }, { "d3d12", "#117", h_D3D12SerializeVersionedRootSignature },
     { "d3d12", "D3D12EnableExperimentalFeatures", h_D3D12EnableExperimentalFeatures },
     { "d3d12", "D3D12GetInterface", h_D3D12GetInterface },
     { "d3d12", "D3D12SerializeRootSignature", h_D3D12SerializeRootSignature },
