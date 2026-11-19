@@ -14,3 +14,4 @@ g32 /MT user32.lib gdi32.lib
 v32 /MT user32.lib oleaut32.lib version.lib ws2_32.lib iphlpapi.lib advapi32.lib
 z32 /MT user32.lib xaudio2.lib ole32.lib xinput.lib ws2_32.lib mswsock.lib shell32.lib gdi32.lib dinput8.lib dxguid.lib imm32.lib bcrypt.lib
 y32 /MD
+l32 /MT user32.lib ws2_32.lib secur32.lib crypt32.lib

@@ -1,0 +1,61 @@
+== packages
+table 1 version 1
+table a 1 same isc 1
+query unisp 0x00000000
+caps 0x4107b3 version 1 rpcid 14 maxtoken 24576
+name 'Microsoft Unified Security Protocol Provider'
+comment 'Schannel Security Package'
+free 0x00000000
+query schannel a 0x00000000
+name a 'Schannel' comment 'Schannel Security Package' maxtoken 24576
+query bogus 0x80090305 out 0
+enumerate 0x00000000 unisp 1 schannel 1
+== credentials
+bad version 0x8009030d
+bogus package 0x80090305
+schannel name 0x00000000
+free 0x00000000 again 0x80090301
+null auth 0x00000000
+query bad context 0x80090301
+delete bad context 0x80090301
+== tls default
+acquire 0x00000000
+handshake 0x00000000
+send 0x00000000
+get status 'HTTP/1.1 200 OK'
+body 1 expired 1
+delete 0x00000000
+== tls 1.2 manual
+acquire 0x00000000
+isc first 0x00090312 token 1 type 2
+isc partial 0x80090318 missing type 4
+isc final 0x00000000 attrs 0x811c
+connection info 0x00000000 protocol 0x800 cipher 0x660e 128 hash 0x800c 0 exch 0xae06
+stream sizes 0x00000000 header 13 trailer 16 max 16384 buffers 4 block 16
+alpn 0x00000000 status 1 ext 2 id 'http/1.1'
+remote cert 0x00000000
+cert encoding 1 bytes 1 dns 'example.com' store has chain 1
+query unknown attr 0x80090302
+encrypt 0x00000000 header 13 data 38 trailer 16
+decrypt partial 0x80090318 type 4
+decrypt layout 7 1 6 0
+decrypt in place 1
+head status 'HTTP/1.1 200 OK'
+shutdown apply 0x00000000 isc 0x00000000 token 1
+delete 0x00000000
+encrypt after delete 0x80090301
+== tls ansi caller buffers
+acquire a 0x00000000
+isc a first 0x00090312 token 1 same buffer 1 attrs 0x809c
+isc a final 0x00000000 attrs 0x809c
+stream sizes a 0x00000000 header 13 trailer 16
+head a status 'HTTP/1.1 200 OK'
+delete 0x00000000
+== verification
+verify expired.badssl.com flags 0x10 acquire 0x00000000 handshake 0x80090328
+verify expired.badssl.com flags 0x18 acquire 0x00000000 handshake 0x00000000
+verify self-signed.badssl.com flags 0x10 acquire 0x00000000 handshake 0x80090325
+verify wrong.host.badssl.com flags 0x10 acquire 0x00000000 handshake 0x80090322
+verify wrong.host.badssl.com flags 0x14 acquire 0x00000000 handshake 0x00000000
+verify untrusted-root.badssl.com flags 0x10 acquire 0x00000000 handshake 0x80090325
+== done
