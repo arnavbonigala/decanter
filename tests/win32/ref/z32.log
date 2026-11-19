@@ -149,4 +149,28 @@ copy 1 distinct 1
 destroy 1 1 1
 destroy again 0 err 1402
 destroy shared 1
+== rawinput
+devlist count 0
+devlist has mouse and keyboard 1
+devlist small -1 err 122 grew 1
+devlist bad size -1 err 87
+devlist got all 1 kbd 1
+info first 32 type 1 size 32
+name query 0 nonzero 1
+name ret matches 1 prefix 1
+name small -1 err 122
+info bad cbsize 32 err 0
+info kbd 32 type 1
+info bad handle -1 err 6
+register sink without hwnd 0 err 87
+register bad size 0 err 87
+register 1
+registered 1 page 1 usage 2 target 1
+remove with hwnd 0 err 87
+remove 1
+registered after 0
+data bad handle -1 err 6
+data bad header -1 err 87
+buffer empty 0 size 0
+sizes header 24 mouse 48 kbd 40
 == done

@@ -54,14 +54,20 @@ static pthread_mutex_t qlk = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t keystate[256], keytoggle[256];
 static int vcur, vcx, vcy;
 static int raw_mouse, raw_kbd;
-typedef struct { uint16_t flags, data; int32_t dx, dy; } raw_ev;
+typedef struct { uint16_t kind, flags, data, make, kflags, vkey; int32_t dx, dy; uint32_t msg; } raw_ev;
 static raw_ev raw_q[256];
 static uint32_t raw_seq;
 static void post(uint64_t h, uint32_t msg, uint64_t wp, uint64_t lp);
 static void raw_post(uint64_t h, uint16_t flags, uint16_t data, int32_t dx, int32_t dy) {
     if (!raw_mouse) return;
     uint32_t i = raw_seq++;
-    raw_q[i & 255] = (raw_ev){ flags, data, dx, dy };
+    raw_q[i & 255] = (raw_ev){ 0, flags, data, 0, 0, 0, dx, dy, 0 };
+    post(h, 0xff, 0, 0x7000000ull + i);
+}
+static void raw_kpost(uint64_t h, uint16_t sc, int down, uint8_t vk) {
+    if (!raw_kbd) return;
+    uint32_t i = raw_seq++;
+    raw_q[i & 255] = (raw_ev){ 1, 0, 0, (uint16_t)(sc & 0xff), (uint16_t)((down ? 0 : 1) | (sc & 0x100 ? 2 : 0)), vk, 0, 0, down ? 0x100u : 0x101u };
     post(h, 0xff, 0, 0x7000000ull + i);
 }
 static int quit_posted;
@@ -373,6 +379,12 @@ static void update_rel(void* wp) {
     }
 }
 
+static int raw_mouse_nolegacy, raw_kbd_nolegacy;
+static void ipost(uint64_t h, uint32_t msg, uint64_t wp, uint64_t lp) {
+    if (raw_kbd_nolegacy && msg >= 0x100 && msg <= 0x109) return;
+    if (raw_mouse_nolegacy && msg >= 0x200 && msg <= 0x20e) return;
+    post(h, msg, wp, lp);
+}
 static void translate(NSEvent* e) {
     wnd* w = front_window();
     update_rel(w);
@@ -388,10 +400,11 @@ static void translate(NSEvent* e) {
         if (down && ![e isARepeat]) keytoggle[vk] ^= 1;
         keystate[vk] = (uint8_t)down;
         y0_di_key(dik_of(sc), down);
-        post(h, down ? WM_KEYDOWN : WM_KEYUP, vk, lp);
+        raw_kpost(h, sc, down, vk);
+        ipost(h, down ? WM_KEYDOWN : WM_KEYUP, vk, lp);
         if (down) {
             NSString* s = [e characters];
-            for (NSUInteger i = 0; i < [s length]; i++) post(h, WM_CHAR, [s characterAtIndex:i], lp);
+            for (NSUInteger i = 0; i < [s length]; i++) ipost(h, WM_CHAR, [s characterAtIndex:i], lp);
         }
         break;
     }
@@ -404,7 +417,8 @@ static void translate(NSEvent* e) {
                 uint16_t sc = vk_scan(mods[i].vk);
                 keystate[mods[i].vk] = (uint8_t)down;
                 y0_di_key(dik_of(sc), down);
-                post(h, down ? WM_KEYDOWN : WM_KEYUP, mods[i].vk, key_lparam(sc) | (down ? 0 : 3ull << 30));
+                raw_kpost(h, sc, down, mods[i].vk);
+                ipost(h, down ? WM_KEYDOWN : WM_KEYUP, mods[i].vk, key_lparam(sc) | (down ? 0 : 3ull << 30));
             }
         }
         break;
@@ -418,13 +432,13 @@ static void translate(NSEvent* e) {
         if ((int32_t)[e deltaX] || (int32_t)[e deltaY]) raw_post(h, 0, 0, (int32_t)[e deltaX], (int32_t)[e deltaY]);
         if ((int32_t)[e deltaX]) y0_di_mouse(0, (int32_t)[e deltaX]);
         if ((int32_t)[e deltaY]) y0_di_mouse(4, (int32_t)[e deltaY]);
-        post(h, WM_MOUSEMOVE, 0, mouse_lparam(w, e));
+        ipost(h, WM_MOUSEMOVE, 0, mouse_lparam(w, e));
         confine_cursor(w);
         break;
-    case NSEventTypeLeftMouseDown: raw_post(h, 0x1, 0, 0, 0); keystate[1] = 1; y0_di_mouse(12, 0x80); post(h, WM_LBUTTONDOWN, 1, mouse_lparam(w, e)); break;
-    case NSEventTypeLeftMouseUp: raw_post(h, 0x2, 0, 0, 0); keystate[1] = 0; y0_di_mouse(12, 0); post(h, WM_LBUTTONUP, 0, mouse_lparam(w, e)); break;
-    case NSEventTypeRightMouseDown: raw_post(h, 0x4, 0, 0, 0); keystate[2] = 1; y0_di_mouse(13, 0x80); post(h, WM_RBUTTONDOWN, 2, mouse_lparam(w, e)); break;
-    case NSEventTypeRightMouseUp: raw_post(h, 0x8, 0, 0, 0); keystate[2] = 0; y0_di_mouse(13, 0); post(h, WM_RBUTTONUP, 0, mouse_lparam(w, e)); break;
+    case NSEventTypeLeftMouseDown: raw_post(h, 0x1, 0, 0, 0); keystate[1] = 1; y0_di_mouse(12, 0x80); ipost(h, WM_LBUTTONDOWN, 1, mouse_lparam(w, e)); break;
+    case NSEventTypeLeftMouseUp: raw_post(h, 0x2, 0, 0, 0); keystate[1] = 0; y0_di_mouse(12, 0); ipost(h, WM_LBUTTONUP, 0, mouse_lparam(w, e)); break;
+    case NSEventTypeRightMouseDown: raw_post(h, 0x4, 0, 0, 0); keystate[2] = 1; y0_di_mouse(13, 0x80); ipost(h, WM_RBUTTONDOWN, 2, mouse_lparam(w, e)); break;
+    case NSEventTypeRightMouseUp: raw_post(h, 0x8, 0, 0, 0); keystate[2] = 0; y0_di_mouse(13, 0); ipost(h, WM_RBUTTONUP, 0, mouse_lparam(w, e)); break;
     case NSEventTypeOtherMouseDown: case NSEventTypeOtherMouseUp: {
         int down = [e type] == NSEventTypeOtherMouseDown;
         NSInteger b = [e buttonNumber];
@@ -433,16 +447,16 @@ static void translate(NSEvent* e) {
             raw_post(h, (x == 1 ? 0x40 : 0x100) << (down ? 0 : 1), 0, 0, 0);
             keystate[4 + x] = down;
             y0_di_mouse(12 + (uint32_t)b, down ? 0x80 : 0);
-            post(h, down ? 0x020B : 0x020C, (uint64_t)x << 16 | (down ? (x == 1 ? 0x20 : 0x40) : 0), mouse_lparam(w, e));
+            ipost(h, down ? 0x020B : 0x020C, (uint64_t)x << 16 | (down ? (x == 1 ? 0x20 : 0x40) : 0), mouse_lparam(w, e));
         } else if (b == 2) {
             raw_post(h, down ? 0x10 : 0x20, 0, 0, 0);
             keystate[4] = down;
             y0_di_mouse(14, down ? 0x80 : 0);
-            post(h, down ? WM_MBUTTONDOWN : WM_MBUTTONUP, down ? 0x10 : 0, mouse_lparam(w, e));
+            ipost(h, down ? WM_MBUTTONDOWN : WM_MBUTTONUP, down ? 0x10 : 0, mouse_lparam(w, e));
         }
         break;
     }
-    case NSEventTypeScrollWheel: raw_post(h, 0x400, (uint16_t)(int16_t)([e scrollingDeltaY] * 40), 0, 0); y0_di_mouse(8, (int32_t)([e scrollingDeltaY] * 40)); post(h, WM_MOUSEWHEEL, (uint64_t)(uint16_t)(int16_t)([e scrollingDeltaY] * 40) << 16, mouse_lparam(w, e)); break;
+    case NSEventTypeScrollWheel: raw_post(h, 0x400, (uint16_t)(int16_t)([e scrollingDeltaY] * 40), 0, 0); y0_di_mouse(8, (int32_t)([e scrollingDeltaY] * 40)); ipost(h, WM_MOUSEWHEEL, (uint64_t)(uint16_t)(int16_t)([e scrollingDeltaY] * 40) << 16, mouse_lparam(w, e)); break;
     default: break;
     }
 }
@@ -1470,41 +1484,135 @@ static void h_GetRegisteredRawInputDevices(y0_ctx* c) {
 }
 static void h_RegisterRawInputDevices(y0_ctx* c) {
     const uint8_t* d = (const uint8_t*)c->rcx;
+    if ((uint32_t)c->r8 != 16 || !d || !(uint32_t)c->rdx) { SETERR(87); RET(c, 0); return; }
+    for (uint32_t i = 0; i < (uint32_t)c->rdx; i++) {
+        uint32_t fl = *(const uint32_t*)(d + 16 * i + 4);
+        uint64_t tgt = *(const uint64_t*)(d + 16 * i + 8);
+        if (((fl & 1) && tgt) || ((fl & 0x100) && !tgt) || (fl & ~0x3731u)) { SETERR(87); RET(c, 0); return; }
+    }
     for (uint32_t i = 0; d && i < (uint32_t)c->rdx; i++, d += 16) {
         uint16_t page = *(const uint16_t*)d, usage = *(const uint16_t*)(d + 2);
         uint32_t flags = *(const uint32_t*)(d + 4);
         rid_set(d);
         int on = !(flags & 1);
-        if (page == 1 && usage == 2) raw_mouse = on;
-        if (page == 1 && usage == 6) raw_kbd = on;
+        if (page == 1 && usage == 2) { raw_mouse = on; raw_mouse_nolegacy = on && (flags & 0x30) == 0x30; }
+        if (page == 1 && usage == 6) { raw_kbd = on; raw_kbd_nolegacy = on && (flags & 0x30) == 0x30; }
         static int logged;
         if (!logged++) fprintf(stderr, "[y0 input] raw input page %u usage %u flags %x\n", page, usage, flags);
     }
     RET(c, 1);
 }
-static void h_GetRawInputData(y0_ctx* c) {
-    uint32_t cmd = (uint32_t)c->rdx;
-    uint32_t* size = (uint32_t*)c->r9;
-    if (cmd != 0x10000003) { RET(c, (uint32_t)-1); return; }
-    if (!c->r8) { *size = 48; RET(c, 0); return; }
-    if (*size < 48) { *size = 48; RET(c, (uint32_t)-1); return; }
-    uint8_t* r = (uint8_t*)c->r8;
-    memset(r, 0, 48);
-    uint32_t type = 0, sz = 48;
+static uint32_t raw_fill(uint32_t idx, uint8_t* r, int header_only) {
+    raw_ev* e = &raw_q[idx & 255];
+    uint32_t sz = e->kind ? 40 : 48;
+    if (!r) return sz;
+    memset(r, 0, header_only ? 24 : sz);
+    uint32_t type = e->kind;
     memcpy(r, &type, 4);
     memcpy(r + 4, &sz, 4);
-    uint64_t dev = 0x10001;
+    uint64_t dev = e->kind ? 0x10003 : 0x10001;
     memcpy(r + 8, &dev, 8);
-    uint32_t i = (uint32_t)(c->rcx - 0x7000000ull);
-    if (c->rcx >= 0x7000000ull && raw_seq - i <= 256) {
-        raw_ev* e = &raw_q[i & 255];
+    if (header_only) return 24;
+    if (e->kind) {
+        memcpy(r + 24, &e->make, 2);
+        memcpy(r + 26, &e->kflags, 2);
+        memcpy(r + 30, &e->vkey, 2);
+        memcpy(r + 32, &e->msg, 4);
+    } else {
         memcpy(r + 28, &e->flags, 2);
         memcpy(r + 30, &e->data, 2);
         memcpy(r + 36, &e->dx, 4);
         memcpy(r + 40, &e->dy, 4);
     }
-    RET(c, 48);
+    return sz;
 }
+static int raw_valid(uint64_t h) { return h >= 0x7000000ull && h < 0x8000000ull && raw_seq - (uint32_t)(h - 0x7000000ull) - 1 < 256; }
+static void h_GetRawInputData(y0_ctx* c) {
+    uint32_t cmd = (uint32_t)c->rdx;
+    uint32_t* size = (uint32_t*)c->r9;
+    if ((uint32_t)ARG(c, 4) != 24 || !size || (cmd != 0x10000003 && cmd != 0x10000005)) { SETERR(87); RET(c, (uint32_t)-1); return; }
+    if (!raw_valid(c->rcx)) { SETERR(6); RET(c, (uint32_t)-1); return; }
+    uint32_t idx = (uint32_t)(c->rcx - 0x7000000ull);
+    uint32_t need = cmd == 0x10000005 ? 24 : raw_fill(idx, NULL, 0);
+    if (!c->r8) { *size = need; RET(c, 0); return; }
+    if (*size < need) { SETERR(122); RET(c, (uint32_t)-1); return; }
+    RET(c, raw_fill(idx, (uint8_t*)c->r8, cmd == 0x10000005));
+}
+static void h_GetRawInputBuffer(y0_ctx* c) {
+    uint32_t* size = (uint32_t*)c->rdx;
+    if ((uint32_t)c->r8 != 24 || !size) { SETERR(87); RET(c, (uint32_t)-1); return; }
+    pthread_mutex_lock(&qlk);
+    if (!c->rcx) {
+        uint32_t need = 0;
+        for (int i = 0; i < qn && !need; i++) if (queue[i].msg == 0xff && raw_valid(queue[i].lparam)) need = raw_fill((uint32_t)(queue[i].lparam - 0x7000000ull), NULL, 0);
+        pthread_mutex_unlock(&qlk);
+        *size = need;
+        RET(c, 0);
+        return;
+    }
+    uint8_t* out = (uint8_t*)c->rcx;
+    uint32_t cap = *size, used = 0, n = 0;
+    int k = 0;
+    for (int i = 0; i < qn; i++) {
+        MSG m = queue[i];
+        if (m.msg == 0xff && raw_valid(m.lparam)) {
+            uint32_t idx = (uint32_t)(m.lparam - 0x7000000ull), sz = raw_fill(idx, NULL, 0);
+            if (used + sz <= cap) { raw_fill(idx, out + used, 0); used += (sz + 7) & ~7u; n++; continue; }
+            if (!n) { pthread_mutex_unlock(&qlk); *size = sz; SETERR(122); RET(c, (uint32_t)-1); return; }
+        }
+        queue[k++] = m;
+    }
+    qn = k;
+    pthread_mutex_unlock(&qlk);
+    RET(c, n);
+}
+static void h_GetRawInputDeviceList(y0_ctx* c) {
+    uint32_t* n = (uint32_t*)c->rdx;
+    if ((uint32_t)c->r8 != 16 || !n) { SETERR(87); RET(c, (uint32_t)-1); return; }
+    if (!c->rcx) { *n = 2; RET(c, 0); return; }
+    if (*n < 2) { *n = 2; SETERR(122); RET(c, (uint32_t)-1); return; }
+    uint8_t* l = (uint8_t*)c->rcx;
+    memset(l, 0, 32);
+    *(uint64_t*)l = 0x10001;
+    *(uint32_t*)(l + 8) = 0;
+    *(uint64_t*)(l + 16) = 0x10003;
+    *(uint32_t*)(l + 24) = 1;
+    RET(c, 2);
+}
+static void raw_device_info(y0_ctx* c, int wide) {
+    uint64_t dev = c->rcx;
+    uint32_t cmd = (uint32_t)c->rdx;
+    uint32_t* size = (uint32_t*)c->r9;
+    if (dev != 0x10001 && dev != 0x10003) { SETERR(6); RET(c, (uint32_t)-1); return; }
+    if (!size) { SETERR(87); RET(c, (uint32_t)-1); return; }
+    int kbd = dev == 0x10003;
+    if (cmd == 0x20000007) {
+        const char* name = kbd ? "\\\\?\\HID#VID_05AC&PID_0001&MI_00#7&0&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}" : "\\\\?\\HID#VID_05AC&PID_0002&MI_01#7&0&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}";
+        uint32_t need = (uint32_t)strlen(name) + 1;
+        if (!c->r8) { *size = need; RET(c, 0); return; }
+        if (*size < need) { *size = need; SETERR(122); RET(c, (uint32_t)-1); return; }
+        for (uint32_t i = 0; i < need; i++) { if (wide) ((uint16_t*)c->r8)[i] = (uint8_t)name[i]; else ((char*)c->r8)[i] = name[i]; }
+        RET(c, need);
+        return;
+    }
+    if (cmd == 0x2000000b) {
+        if (!c->r8) { *size = 32; RET(c, 0); return; }
+        if (*size < 32) { *size = 32; SETERR(122); RET(c, (uint32_t)-1); return; }
+        uint32_t* d = (uint32_t*)c->r8;
+        d[0] = 32;
+        memset(d + 1, 0, 28);
+        d[1] = (uint32_t)kbd;
+        if (kbd) { d[2] = 4; d[3] = 0; d[4] = 1; d[5] = 12; d[6] = 3; d[7] = 101; }
+        else { d[2] = 0x100; d[3] = 5; d[4] = 0; d[5] = 1; }
+        RET(c, 32);
+        return;
+    }
+    if (cmd == 0x20000005) { if (!c->r8) { *size = 0; RET(c, 0); return; } RET(c, 0); return; }
+    SETERR(87);
+    RET(c, (uint32_t)-1);
+}
+static void h_GetRawInputDeviceInfoW(y0_ctx* c) { raw_device_info(c, 1); }
+static void h_GetRawInputDeviceInfoA(y0_ctx* c) { raw_device_info(c, 0); }
 
 static void h_GetActiveWindow(y0_ctx* c) { RET(c, active_hwnd); }
 static void h_GetForegroundWindow(y0_ctx* c) { RET(c, active_hwnd); }
@@ -2985,7 +3093,7 @@ const y0_export y0_user32_exports[] = {
     U(InternalGetWindowText) U(SetPropW) U(SetPropA) U(GetPropW) U(GetPropA) U(RemovePropW) U(RemovePropA) U(RegisterWindowMessageW)
     U(RegisterWindowMessageA) U(EnumDisplayMonitors) U(GetMonitorInfoW) U(GetAsyncKeyState) U(GetKeyboardLayout) U(GetCursorPos) U(IsMouseInPointerEnabled) U(EnableMouseInPointer)
     U(SetCursorPos) U(GetCursorInfo) U(ShowCursor) U(ClipCursor) U(GetClipCursor) U(LoadCursorW) U(LoadIconW) U(RegisterRawInputDevices) U(GetRegisteredRawInputDevices)
-    U(GetRawInputData) U(GetActiveWindow) U(GetForegroundWindow) U(GetFocus) U(SetFocus) U(SetForegroundWindow) U(GetDesktopWindow)
+    U(GetRawInputData) U(GetRawInputBuffer) U(GetRawInputDeviceList) U(GetRawInputDeviceInfoW) U(GetRawInputDeviceInfoA) U(GetActiveWindow) U(GetForegroundWindow) U(GetFocus) U(SetFocus) U(SetForegroundWindow) U(GetDesktopWindow)
     U(GetMenu) U(GetSystemMenu) U(EnableMenuItem) U(LockWindowUpdate) U(InvalidateRect) U(ShowScrollBar)
     U(GetDlgItem) U(GetDlgCtrlID) U(EndDialog) U(DialogBoxParamW) U(MessageBoxA) U(GetClientRect) U(GetWindowRect)
     U(SetWindowPos) U(MoveWindow) U(BringWindowToTop) U(AdjustWindowRect) U(AdjustWindowRectEx) U(AdjustWindowRectExForDpi)

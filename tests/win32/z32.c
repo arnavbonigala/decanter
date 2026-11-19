@@ -686,6 +686,79 @@ static void test_cursor(void) {
     DeleteObject(msk);
 }
 
+static void test_rawinput(void) {
+    UINT n = 0;
+    L("devlist count %d", GetRawInputDeviceList(NULL, &n, sizeof(RAWINPUTDEVICELIST)));
+    L("devlist has mouse and keyboard %d", n >= 2);
+    UINT small = 1;
+    RAWINPUTDEVICELIST one[1];
+    SetLastError(0);
+    L("devlist small %d err %lu grew %d", (int)GetRawInputDeviceList(one, &small, sizeof one[0]), GetLastError(), small == n);
+    SetLastError(0);
+    L("devlist bad size %d err %lu", (int)GetRawInputDeviceList(NULL, &n, 8), GetLastError());
+    static RAWINPUTDEVICELIST l[256];
+    if (n > 256) n = 256;
+    UINT got = GetRawInputDeviceList(l, &n, sizeof *l);
+    int mouse = -1, kbd = -1;
+    for (UINT i = 0; i < got; i++) { if (l[i].dwType == RIM_TYPEMOUSE && mouse < 0) mouse = (int)i; if (l[i].dwType == RIM_TYPEKEYBOARD && kbd < 0) kbd = (int)i; }
+    L("devlist got all %d kbd %d", got == n, kbd >= 0);
+    (void)mouse;
+    if (kbd >= 0) {
+        int mouse = kbd;
+        RID_DEVICE_INFO di = { sizeof di };
+        UINT sz = sizeof di;
+        L("info first %d type %lu size %d", (int)GetRawInputDeviceInfoA(l[mouse].hDevice, RIDI_DEVICEINFO, &di, &sz), di.dwType, (int)sizeof di);
+        UINT need = 0;
+        L("name query %d nonzero %d", (int)GetRawInputDeviceInfoW(l[mouse].hDevice, RIDI_DEVICENAME, NULL, &need), need > 4);
+        wchar_t nm[512];
+        UINT cap = 512;
+        UINT r = GetRawInputDeviceInfoW(l[mouse].hDevice, RIDI_DEVICENAME, nm, &cap);
+        L("name ret matches %d prefix %d", r == need, nm[0] == '\\' && nm[1] == '\\' && nm[2] == '?');
+        UINT tiny = 2;
+        SetLastError(0);
+        L("name small %d err %lu", (int)GetRawInputDeviceInfoW(l[mouse].hDevice, RIDI_DEVICENAME, nm, &tiny), GetLastError());
+        RID_DEVICE_INFO bad = { 5 };
+        sz = sizeof bad;
+        SetLastError(0);
+        L("info bad cbsize %d err %lu", (int)GetRawInputDeviceInfoA(l[mouse].hDevice, RIDI_DEVICEINFO, &bad, &sz), GetLastError());
+    }
+    if (kbd >= 0) {
+        RID_DEVICE_INFO di = { sizeof di };
+        UINT sz = sizeof di;
+        L("info kbd %d type %lu", (int)GetRawInputDeviceInfoA(l[kbd].hDevice, RIDI_DEVICEINFO, &di, &sz), di.dwType);
+    }
+    UINT sz = 0;
+    SetLastError(0);
+    L("info bad handle %d err %lu", (int)GetRawInputDeviceInfoA((HANDLE)0x1234, RIDI_DEVICEINFO, NULL, &sz), GetLastError());
+
+    HWND w = CreateWindowExA(0, "STATIC", "raw", 0, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+    RAWINPUTDEVICE rd[2] = { { 1, 2, 0, w }, { 1, 6, RIDEV_INPUTSINK, NULL } };
+    SetLastError(0);
+    L("register sink without hwnd %d err %lu", RegisterRawInputDevices(&rd[1], 1, sizeof rd[1]), GetLastError());
+    SetLastError(0);
+    L("register bad size %d err %lu", RegisterRawInputDevices(rd, 1, 8), GetLastError());
+    L("register %d", RegisterRawInputDevices(rd, 1, sizeof rd[0]));
+    RAWINPUTDEVICE back[4];
+    UINT bn = 4;
+    L("registered %d page %d usage %d target %d", (int)GetRegisteredRawInputDevices(back, &bn, sizeof back[0]), back[0].usUsagePage, back[0].usUsage, back[0].hwndTarget == w);
+    RAWINPUTDEVICE rm = { 1, 2, RIDEV_REMOVE, w };
+    SetLastError(0);
+    L("remove with hwnd %d err %lu", RegisterRawInputDevices(&rm, 1, sizeof rm), GetLastError());
+    rm.hwndTarget = NULL;
+    L("remove %d", RegisterRawInputDevices(&rm, 1, sizeof rm));
+    bn = 4;
+    L("registered after %d", (int)GetRegisteredRawInputDevices(back, &bn, sizeof back[0]));
+    UINT dsz = 0;
+    SetLastError(0);
+    L("data bad handle %d err %lu", (int)GetRawInputData((HRAWINPUT)0x1234, RID_INPUT, NULL, &dsz, sizeof(RAWINPUTHEADER)), GetLastError());
+    SetLastError(0);
+    L("data bad header %d err %lu", (int)GetRawInputData((HRAWINPUT)0x1234, RID_INPUT, NULL, &dsz, 8), GetLastError());
+    UINT bsz = 0;
+    L("buffer empty %d size %u", (int)GetRawInputBuffer(NULL, &bsz, sizeof(RAWINPUTHEADER)), bsz);
+    L("sizes header %d mouse %d kbd %d", (int)sizeof(RAWINPUTHEADER), (int)(sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE)), (int)(sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD)));
+    DestroyWindow(w);
+}
+
 int main(void) {
     lg = CreateFileA("z32.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     L("== x3daudio");
@@ -702,6 +775,8 @@ int main(void) {
     test_clipboard();
     L("== cursor");
     test_cursor();
+    L("== rawinput");
+    test_rawinput();
     L("== done");
     CloseHandle(lg);
     return 0;

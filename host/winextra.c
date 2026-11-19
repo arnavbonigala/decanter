@@ -56,9 +56,6 @@ static void h_FreeLibraryAndExitThread(y0_ctx* c) {
         if (!strcmp(ex[i].name, "ExitThread")) { c->rcx = c->rdx; ex[i].fn(c); return; }
 }
 
-static void h_GetRawInputBuffer(y0_ctx* c) { if (c->rdx) *(uint32_t*)c->rdx = 0; RET(c, 0); }
-static void h_GetRawInputDeviceList(y0_ctx* c) { if (c->rdx) *(uint32_t*)c->rdx = 0; RET(c, 0); }
-static void h_GetRawInputDeviceInfoW(y0_ctx* c) { SETERR(6); RET(c, (uint64_t)(uint32_t)-1); }
 static void h_SetDlgItemTextW(y0_ctx* c) { RET(c, 0); }
 static void h_SetDlgItemTextA(y0_ctx* c) { RET(c, 0); }
 static void h_SendDlgItemMessageW(y0_ctx* c) { RET(c, 0); }
@@ -426,7 +423,7 @@ const y0_export y0_winextra_exports[] = {
     X("kernel32", CreateNamedPipeW) X("kernel32", CreateNamedPipeA) X("kernel32", WaitNamedPipeW) X("kernel32", WaitNamedPipeA) X("kernel32", TransactNamedPipe) X("kernel32", SetNamedPipeHandleState) X("kernel32", GetNamedPipeInfo)
     X("kernel32", CreateToolhelp32Snapshot) X("kernel32", Thread32First) X("kernel32", Thread32Next)
     X("kernel32", K32GetProcessMemoryInfo) X("psapi", K32GetProcessMemoryInfo) { "psapi", "GetProcessMemoryInfo", h_K32GetProcessMemoryInfo }, X("kernel32", FreeLibraryAndExitThread)
-    X("user32", GetRawInputBuffer) X("user32", GetRawInputDeviceList) X("user32", GetRawInputDeviceInfoW) { "user32", "GetRawInputDeviceInfoA", h_GetRawInputDeviceInfoW }, X("user32", SetDlgItemTextW)
+    X("user32", SetDlgItemTextW)
     X("user32", SetDlgItemTextA) X("user32", SendDlgItemMessageW) X("user32", GetUserObjectInformationA) X("user32", GetThreadDesktop)
     X("user32", GetDisplayConfigBufferSizes) X("user32", QueryDisplayConfig)
     X("user32", DisplayConfigGetDeviceInfo) X("user32", DragDetect)
