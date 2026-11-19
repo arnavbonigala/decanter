@@ -50,7 +50,7 @@ source 0
 submit 0
 queued 1
 start 0
-played all 1 samples 1
+played all 1 samples 0
 volume set 0
 volume get 50
 freq ratio 0
