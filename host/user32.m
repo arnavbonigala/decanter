@@ -281,6 +281,7 @@ static void app_init(void) {
     [NSApplication sharedApplication];
     static id activity;
     activity = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical reason:@"game"];
+    (void)activity;
     headless = getenv("Y0_HEADLESS") != NULL;
     [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification* n) { update_rel(NULL); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillExitFullScreenNotification object:nil queue:nil usingBlock:^(NSNotification* n) { update_rel(NULL); }];
@@ -2591,6 +2592,29 @@ static void h_IsValidDpiAwarenessContext(y0_ctx* c) { RET(c, 1); }
 static void h_GetDpiForWindow(y0_ctx* c) { RET(c, 96); }
 static void h_GetDpiForSystem(y0_ctx* c) { RET(c, 96); }
 static void h_EnableNonClientDpiScaling(y0_ctx* c) { RET(c, 1); }
+static int dpi_awareness;
+static void h_GetDpiForMonitor(y0_ctx* c) {
+    uint32_t *x = (uint32_t*)c->r8, *y = (uint32_t*)c->r9;
+    if (!x || !y || (uint32_t)c->rdx > 2) { RET(c, 0x80070057u); return; }
+    *x = *y = 96;
+    RET(c, 0);
+}
+static void h_GetScaleFactorForMonitor(y0_ctx* c) {
+    if (!c->rdx) { RET(c, 0x80070057u); return; }
+    *(uint32_t*)c->rdx = 100;
+    RET(c, 0);
+}
+static void h_SetProcessDpiAwareness(y0_ctx* c) {
+    if ((uint32_t)c->rcx > 2) { RET(c, 0x80070057u); return; }
+    if (dpi_awareness) { RET(c, 0x80070005u); return; }
+    dpi_awareness = (int)(uint32_t)c->rcx + 1;
+    RET(c, 0);
+}
+static void h_GetProcessDpiAwareness(y0_ctx* c) {
+    if (!c->rdx) { RET(c, 0x80070057u); return; }
+    *(uint32_t*)c->rdx = dpi_awareness ? (uint32_t)(dpi_awareness - 1) : 0;
+    RET(c, 0);
+}
 static void h_SetWindowsHookExW(y0_ctx* c) { static uint64_t n = 0x60000; RET(c, ++n); }
 static void h_SetWindowsHookExA(y0_ctx* c) { h_SetWindowsHookExW(c); }
 static void h_UnhookWindowsHookEx(y0_ctx* c) { RET(c, 1); }
@@ -3105,6 +3129,38 @@ static void h_CopyIcon(y0_ctx* c) {
     if (n) n->mono = mono; else free(mono);
     RET(c, r);
 }
+static void h_CopyImage(y0_ctx* c) {
+    uint32_t type = (uint32_t)c->rdx, flags = (uint32_t)ARG(c, 4);
+    int cx = (int)(int32_t)c->r8, cy = (int)(int32_t)c->r9;
+    if (type == 0) y0_fatal("user32!CopyImage: IMAGE_BITMAP copies are not implemented");
+    if (type != 1 && type != 2) { SETERR(87); RET(c, 0); return; }
+    pthread_mutex_lock(&icon_m);
+    icon_obj* o = icon_get(c->rcx);
+    if (!o) { pthread_mutex_unlock(&icon_m); SETERR(1402); RET(c, 0); return; }
+    icon_obj t = *o;
+    int W = cx > 0 ? cx : t.w, H = cy > 0 ? cy : t.h;
+    if ((flags & 4) && W == t.w && H == t.h) { pthread_mutex_unlock(&icon_m); RET(c, c->rcx); return; }
+    uint32_t* px = malloc((size_t)W * H * 4);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) px[y * W + x] = t.px[(y * t.h / H) * t.w + x * t.w / W];
+    uint8_t* mono = NULL;
+    if (t.mono) {
+        size_t sr = (size_t)((t.w + 15) / 16) * 2, dr = (size_t)((W + 15) / 16) * 2;
+        mono = calloc(dr * H * 2, 1);
+        for (int y = 0; y < H * 2; y++) {
+            int sy = (y % H) * t.h / H + (y >= H ? t.h : 0);
+            for (int x = 0; x < W; x++) {
+                int sx = x * t.w / W;
+                if (t.mono[sy * sr + sx / 8] & (0x80 >> (sx & 7))) mono[y * dr + x / 8] |= (uint8_t)(0x80 >> (x & 7));
+            }
+        }
+    }
+    pthread_mutex_unlock(&icon_m);
+    uint64_t r = icon_new(t.icon, W, H, t.hx * W / (t.w ? t.w : 1), t.hy * H / (t.h ? t.h : 1), px, 0);
+    icon_obj* n = icon_get(r);
+    if (n) n->mono = mono; else free(mono);
+    if (r && (flags & 8)) { y0_ctx d = *c; destroy_icon(&d); }
+    RET(c, r);
+}
 static void h_GetIconInfo(y0_ctx* c) {
     pthread_mutex_lock(&icon_m);
     icon_obj* o = icon_get(c->rcx);
@@ -3485,7 +3541,7 @@ const y0_export y0_user32_exports[] = {
     U(LoadImageA) U(SetCursor) U(GetCursor) U(DestroyCursor) U(DestroyIcon) U(CreateIconIndirect) U(CopyIcon) U(GetIconInfo) U(DrawIconEx) U(DrawIcon) U(CreateCursor)
     U(MessageBeep) U(LoadStringW) U(LoadStringA) U(LoadAcceleratorsW) U(LoadAcceleratorsA) U(TranslateAcceleratorW) U(TranslateAcceleratorA)
     U(DestroyAcceleratorTable) U(CreateMenu) U(CreatePopupMenu) U(DestroyMenu) U(AppendMenuW) U(AppendMenuA) U(SetMenu) U(DrawMenuBar)
-    U(GetMenuItemCount) U(DeleteMenu) U(RemoveMenu) U(MessageBoxW) U(MessageBoxExW) U(MessageBoxExA) U(MessageBoxTimeoutA) U(MessageBoxTimeoutW) U(MessageBoxIndirectA) U(MessageBoxIndirectW) { "imm32", "ImmGetContext", h_ImmGetContext }, { "imm32", "ImmReleaseContext", h_ImmReleaseContext }, { "imm32", "ImmCreateContext", h_ImmCreateContext }, { "imm32", "ImmDestroyContext", h_ImmDestroyContext }, { "imm32", "ImmAssociateContext", h_ImmAssociateContext }, { "imm32", "ImmAssociateContextEx", h_ImmAssociateContextEx }, { "imm32", "ImmGetCompositionStringW", h_ImmGetCompositionStringW }, { "imm32", "ImmGetCompositionStringA", h_ImmGetCompositionStringA }, { "imm32", "ImmSetCompositionStringW", h_ImmSetCompositionStringW }, { "imm32", "ImmSetCompositionStringA", h_ImmSetCompositionStringA }, { "imm32", "ImmNotifyIME", h_ImmNotifyIME }, { "imm32", "ImmGetConversionStatus", h_ImmGetConversionStatus }, { "imm32", "ImmSetConversionStatus", h_ImmSetConversionStatus }, { "imm32", "ImmGetOpenStatus", h_ImmGetOpenStatus }, { "imm32", "ImmSetOpenStatus", h_ImmSetOpenStatus }, { "imm32", "ImmSetCompositionWindow", h_ImmSetCompositionWindow }, { "imm32", "ImmGetCompositionWindow", h_ImmGetCompositionWindow }, { "imm32", "ImmSetCompositionFontW", h_ImmSetCompositionFontW }, { "imm32", "ImmSetCompositionFontA", h_ImmSetCompositionFontA }, { "imm32", "ImmGetCompositionFontW", h_ImmGetCompositionFontW }, { "imm32", "ImmGetCompositionFontA", h_ImmGetCompositionFontA }, { "imm32", "ImmGetIMEFileNameW", h_ImmGetIMEFileNameW }, { "imm32", "ImmGetIMEFileNameA", h_ImmGetIMEFileNameA }, { "imm32", "ImmGetDescriptionW", h_ImmGetDescriptionW }, { "imm32", "ImmGetDescriptionA", h_ImmGetDescriptionA }, { "imm32", "ImmSetCandidateWindow", h_ImmSetCandidateWindow }, { "imm32", "ImmGetCandidateWindow", h_ImmGetCandidateWindow }, { "imm32", "ImmGetCandidateListW", h_ImmGetCandidateListW }, { "imm32", "ImmGetCandidateListA", h_ImmGetCandidateListA }, { "imm32", "ImmDisableIME", h_ImmDisableIME }, { "imm32", "ImmIsIME", h_ImmIsIME }, U(OpenClipboard) U(CloseClipboard) U(EmptyClipboard) U(SetClipboardData) U(GetClipboardData) U(IsClipboardFormatAvailable) U(CountClipboardFormats) U(EnumClipboardFormats) U(GetClipboardSequenceNumber) U(GetClipboardOwner) U(GetOpenClipboardWindow) U(RegisterClipboardFormatA) U(RegisterClipboardFormatW) U(GetClipboardFormatNameA) U(GetClipboardFormatNameW) U(GetPriorityClipboardFormat) U(GetMonitorInfoA)
+    U(CopyImage) { "shcore", "GetDpiForMonitor", h_GetDpiForMonitor }, { "shcore", "GetScaleFactorForMonitor", h_GetScaleFactorForMonitor }, { "shcore", "SetProcessDpiAwareness", h_SetProcessDpiAwareness }, { "shcore", "GetProcessDpiAwareness", h_GetProcessDpiAwareness }, U(GetMenuItemCount) U(DeleteMenu) U(RemoveMenu) U(MessageBoxW) U(MessageBoxExW) U(MessageBoxExA) U(MessageBoxTimeoutA) U(MessageBoxTimeoutW) U(MessageBoxIndirectA) U(MessageBoxIndirectW) { "imm32", "ImmGetContext", h_ImmGetContext }, { "imm32", "ImmReleaseContext", h_ImmReleaseContext }, { "imm32", "ImmCreateContext", h_ImmCreateContext }, { "imm32", "ImmDestroyContext", h_ImmDestroyContext }, { "imm32", "ImmAssociateContext", h_ImmAssociateContext }, { "imm32", "ImmAssociateContextEx", h_ImmAssociateContextEx }, { "imm32", "ImmGetCompositionStringW", h_ImmGetCompositionStringW }, { "imm32", "ImmGetCompositionStringA", h_ImmGetCompositionStringA }, { "imm32", "ImmSetCompositionStringW", h_ImmSetCompositionStringW }, { "imm32", "ImmSetCompositionStringA", h_ImmSetCompositionStringA }, { "imm32", "ImmNotifyIME", h_ImmNotifyIME }, { "imm32", "ImmGetConversionStatus", h_ImmGetConversionStatus }, { "imm32", "ImmSetConversionStatus", h_ImmSetConversionStatus }, { "imm32", "ImmGetOpenStatus", h_ImmGetOpenStatus }, { "imm32", "ImmSetOpenStatus", h_ImmSetOpenStatus }, { "imm32", "ImmSetCompositionWindow", h_ImmSetCompositionWindow }, { "imm32", "ImmGetCompositionWindow", h_ImmGetCompositionWindow }, { "imm32", "ImmSetCompositionFontW", h_ImmSetCompositionFontW }, { "imm32", "ImmSetCompositionFontA", h_ImmSetCompositionFontA }, { "imm32", "ImmGetCompositionFontW", h_ImmGetCompositionFontW }, { "imm32", "ImmGetCompositionFontA", h_ImmGetCompositionFontA }, { "imm32", "ImmGetIMEFileNameW", h_ImmGetIMEFileNameW }, { "imm32", "ImmGetIMEFileNameA", h_ImmGetIMEFileNameA }, { "imm32", "ImmGetDescriptionW", h_ImmGetDescriptionW }, { "imm32", "ImmGetDescriptionA", h_ImmGetDescriptionA }, { "imm32", "ImmSetCandidateWindow", h_ImmSetCandidateWindow }, { "imm32", "ImmGetCandidateWindow", h_ImmGetCandidateWindow }, { "imm32", "ImmGetCandidateListW", h_ImmGetCandidateListW }, { "imm32", "ImmGetCandidateListA", h_ImmGetCandidateListA }, { "imm32", "ImmDisableIME", h_ImmDisableIME }, { "imm32", "ImmIsIME", h_ImmIsIME }, U(OpenClipboard) U(CloseClipboard) U(EmptyClipboard) U(SetClipboardData) U(GetClipboardData) U(IsClipboardFormatAvailable) U(CountClipboardFormats) U(EnumClipboardFormats) U(GetClipboardSequenceNumber) U(GetClipboardOwner) U(GetOpenClipboardWindow) U(RegisterClipboardFormatA) U(RegisterClipboardFormatW) U(GetClipboardFormatNameA) U(GetClipboardFormatNameW) U(GetPriorityClipboardFormat) U(GetMonitorInfoA)
     U(EnumDisplaySettingsW) U(EnumDisplaySettingsA) U(EnumDisplaySettingsExW) U(EnumDisplaySettingsExA) U(EnumDisplayDevicesW)
     U(EnumDisplayDevicesA)
 };
