@@ -9,7 +9,7 @@
 enum { ST_OK = 0, ST_INVALID_HANDLE = 0xC0000008, ST_INVALID_PARAMETER = 0xC000000D, ST_BUFFER_TOO_SMALL = 0xC0000023,
        ST_NOT_FOUND = 0xC0000225, ST_INVALID_BUFFER_SIZE = 0xC0000206, ST_NOT_SUPPORTED = 0xC00000BB, ST_DATA_ERROR = 0xC000003E };
 enum { A_MD5 = 1, A_SHA1, A_SHA256, A_SHA384, A_SHA512, A_AES, A_RNG };
-enum { M_CBC, M_ECB, M_CFB };
+enum { M_CBC, M_ECB, M_CFB, M_GCM, M_CCM };
 
 #define ALG_MAGIC 0x41474c59u
 #define HASH_MAGIC 0x48534859u
@@ -42,6 +42,13 @@ static uint32_t blen(uint32_t k) { return k == A_SHA384 || k == A_SHA512 ? 128 :
 static CCHmacAlgorithm hmac_alg(uint32_t k) {
     return k == A_MD5 ? kCCHmacAlgMD5 : k == A_SHA1 ? kCCHmacAlgSHA1 : k == A_SHA256 ? kCCHmacAlgSHA256 : k == A_SHA384 ? kCCHmacAlgSHA384 : kCCHmacAlgSHA512;
 }
+static const char* k32_w2u_tmp(const uint16_t* w) {
+    static __thread char b[128];
+    int i = 0;
+    for (; w[i] && i < 127; i++) b[i] = w[i] < 128 ? (char)w[i] : '?';
+    b[i] = 0;
+    return b;
+}
 static calg* get_alg(uint64_t h) { calg* a = (calg*)h; return a && a->magic == ALG_MAGIC ? a : NULL; }
 static chash* get_hash(uint64_t h) { chash* x = (chash*)h; return x && x->magic == HASH_MAGIC ? x : NULL; }
 static ckey* get_key(uint64_t h) { ckey* k = (ckey*)h; return k && k->magic == KEY_MAGIC ? k : NULL; }
@@ -62,6 +69,7 @@ static void h_BCryptOpenAlgorithmProvider(y0_ctx* c) {
         RET(c, ST_OK);
         return;
     }
+    fprintf(stderr, "[y0 bcrypt] algorithm %s is not implemented\n", k32_w2u_tmp(id));
     RET(c, ST_NOT_FOUND);
 }
 static void h_BCryptCloseAlgorithmProvider(y0_ctx* c) {
@@ -79,7 +87,7 @@ static void h_BCryptGenRandom(y0_ctx* c) {
     RET(c, ST_OK);
 }
 
-static const char* const chain_names[] = { "ChainingModeCBC", "ChainingModeECB", "ChainingModeCFB" };
+static const char* const chain_names[] = { "ChainingModeCBC", "ChainingModeECB", "ChainingModeCFB", "ChainingModeGCM", "ChainingModeCCM" };
 static uint32_t put_prop(const void* v, uint32_t n, uint8_t* out, uint32_t cap, uint32_t* res) {
     if (res) *res = n;
     if (!out) return ST_OK;
@@ -121,6 +129,12 @@ static void h_BCryptGetProperty(y0_ctx* c) {
         RET(c, put_prop(w, (uint32_t)(n + 1) * 2, out, cap, res));
         return;
     }
+    if (wieq(p, "AuthTagLength") && kind == A_AES) {
+        if (mode != M_GCM && mode != M_CCM) { RET(c, ST_NOT_SUPPORTED); return; }
+        uint32_t t[3] = { mode == M_GCM ? 12u : 4u, 16, mode == M_GCM ? 1u : 2u };
+        RET(c, put_prop(t, 12, out, cap, res));
+        return;
+    }
     if (wieq(p, "KeyLengths") && kind == A_AES) { uint32_t kl[3] = { 128, 256, 64 }; RET(c, put_prop(kl, 12, out, cap, res)); return; }
     RET(c, ST_NOT_SUPPORTED);
 }
@@ -131,7 +145,7 @@ static void h_BCryptSetProperty(y0_ctx* c) {
     ckey* k = get_key(c->rcx);
     if (!a && !k) { RET(c, ST_INVALID_HANDLE); return; }
     if (!wieq(p, "ChainingMode") || (a && a->kind != A_AES)) { RET(c, ST_NOT_SUPPORTED); return; }
-    for (uint32_t i = 0; i < 3; i++)
+    for (uint32_t i = 0; i < 5; i++)
         if (v && wieq(v, chain_names[i])) { if (a) a->mode = i; else k->mode = i; RET(c, ST_OK); return; }
     RET(c, ST_NOT_SUPPORTED);
 }
@@ -238,6 +252,7 @@ static void h_BCryptDestroyKey(y0_ctx* c) {
     free(k);
     RET(c, ST_OK);
 }
+static void aes_block(ckey* k, const uint8_t* in, uint8_t* out);
 static void crypt(y0_ctx* c, int enc) {
     ckey* k = get_key(c->rcx);
     if (!k) { RET(c, ST_INVALID_HANDLE); return; }
@@ -249,7 +264,25 @@ static void crypt(y0_ctx* c, int enc) {
     uint32_t cap = (uint32_t)ARG(c, 7), *res = (uint32_t*)ARG(c, 8), flags = (uint32_t)ARG(c, 9);
     int pad = (flags & 1) != 0;
     if (k->mode != M_ECB && iv && ivl != 16) { RET(c, ST_INVALID_PARAMETER); return; }
-    if (k->mode == M_CFB) { RET(c, ST_NOT_SUPPORTED); return; }
+    if (k->mode == M_CFB) {
+        if (iv && ivl != 16) { RET(c, ST_INVALID_PARAMETER); return; }
+        if (res) *res = inl;
+        if (!out) { RET(c, ST_OK); return; }
+        if (cap < inl) { RET(c, ST_BUFFER_TOO_SMALL); return; }
+        uint8_t zero[16] = { 0 }, reg[16], ks[16];
+        memcpy(reg, iv ? iv : zero, 16);
+        for (uint32_t i = 0; i < inl; i++) {
+            aes_block(k, reg, ks);
+            uint8_t o = in[i] ^ ks[0];
+            memmove(reg, reg + 1, 15);
+            reg[15] = enc ? o : in[i];
+            out[i] = o;
+        }
+        if (iv) memcpy(iv, reg, 16);
+        RET(c, ST_OK);
+        return;
+    }
+    if (k->mode == M_CCM) { fprintf(stderr, "[y0 bcrypt] AES-CCM is not implemented\n"); RET(c, ST_NOT_SUPPORTED); return; }
     uint32_t need;
     if (enc) need = pad ? (inl / 16 + 1) * 16 : inl;
     else need = inl;
@@ -281,8 +314,92 @@ static void crypt(y0_ctx* c, int enc) {
     if (res) *res = outn;
     RET(c, ST_OK);
 }
-static void h_BCryptEncrypt(y0_ctx* c) { crypt(c, 1); }
-static void h_BCryptDecrypt(y0_ctx* c) { crypt(c, 0); }
+static void gf_mul(uint8_t* x, const uint8_t* y) {
+    uint8_t z[16] = { 0 }, v[16];
+    memcpy(v, y, 16);
+    for (int i = 0; i < 128; i++) {
+        if (x[i / 8] & (0x80 >> (i % 8))) for (int k = 0; k < 16; k++) z[k] ^= v[k];
+        int lsb = v[15] & 1;
+        for (int k = 15; k > 0; k--) v[k] = (uint8_t)(v[k] >> 1 | v[k - 1] << 7);
+        v[0] >>= 1;
+        if (lsb) v[0] ^= 0xe1;
+    }
+    memcpy(x, z, 16);
+}
+static void ghash(uint8_t* acc, const uint8_t* h, const uint8_t* d, uint64_t n) {
+    for (uint64_t i = 0; i < n; i += 16) {
+        uint64_t m = n - i < 16 ? n - i : 16;
+        for (uint64_t k = 0; k < m; k++) acc[k] ^= d[i + k];
+        gf_mul(acc, h);
+    }
+}
+static void aes_block(ckey* k, const uint8_t* in, uint8_t* out) {
+    size_t mv = 0;
+    CCCrypt(kCCEncrypt, kCCAlgorithmAES, kCCOptionECBMode, k->key, k->len, NULL, in, 16, out, 16, &mv);
+}
+static void ctr_xor(ckey* k, uint8_t* ctr, const uint8_t* in, uint8_t* out, uint64_t n) {
+    uint8_t ks[16];
+    for (uint64_t i = 0; i < n; i += 16) {
+        for (int b = 15; b >= 12; b--) if (++ctr[b]) break;
+        aes_block(k, ctr, ks);
+        uint64_t m = n - i < 16 ? n - i : 16;
+        for (uint64_t j = 0; j < m; j++) out[i + j] = in[i + j] ^ ks[j];
+    }
+}
+static void gcm(y0_ctx* c, ckey* k, int enc) {
+    const uint8_t* in = (const uint8_t*)c->rdx;
+    uint32_t inl = (uint32_t)c->r8;
+    const uint8_t* ai = (const uint8_t*)c->r9;
+    uint8_t* out = (uint8_t*)ARG(c, 6);
+    uint32_t cap = (uint32_t)ARG(c, 7), *res = (uint32_t*)ARG(c, 8), flags = (uint32_t)ARG(c, 9);
+    if (!ai || *(const uint32_t*)ai != 88 || *(const uint32_t*)(ai + 4) != 1) { RET(c, ST_INVALID_PARAMETER); return; }
+    if (flags & 1) { RET(c, ST_INVALID_PARAMETER); return; }
+    const uint8_t* nonce = *(const uint8_t* const*)(ai + 8);
+    uint32_t nn = *(const uint32_t*)(ai + 16);
+    const uint8_t* aad = *(const uint8_t* const*)(ai + 24);
+    uint32_t an = *(const uint32_t*)(ai + 32);
+    uint8_t* tag = *(uint8_t* const*)(ai + 40);
+    uint32_t tn = *(const uint32_t*)(ai + 48);
+    uint32_t af = *(const uint32_t*)(ai + 80);
+    if (af) {
+        fprintf(stderr, "[y0 bcrypt] AES-GCM chained calls (dwFlags %x) are not implemented; only one-shot BCryptEncrypt/BCryptDecrypt\n", af);
+        RET(c, ST_NOT_SUPPORTED);
+        return;
+    }
+    if (!nonce || nn != 12 || !tag || tn < 12 || tn > 16) { RET(c, ST_INVALID_PARAMETER); return; }
+    if (res) *res = inl;
+    if (!out) { RET(c, ST_OK); return; }
+    if (cap < inl) { RET(c, ST_BUFFER_TOO_SMALL); return; }
+    uint8_t h[16] = { 0 }, zero[16] = { 0 }, j0[16], acc[16] = { 0 }, lens[16], s[16];
+    aes_block(k, zero, h);
+    memcpy(j0, nonce, 12);
+    j0[12] = j0[13] = j0[14] = 0;
+    j0[15] = 1;
+    uint8_t* tmp = malloc(inl ? inl : 1);
+    uint8_t ctr[16];
+    memcpy(ctr, j0, 16);
+    if (enc) ctr_xor(k, ctr, in, tmp, inl);
+    ghash(acc, h, aad, aad ? an : 0);
+    ghash(acc, h, enc ? tmp : in, inl);
+    uint64_t abits = (uint64_t)an * 8, cbits = (uint64_t)inl * 8;
+    for (int i = 0; i < 8; i++) { lens[i] = (uint8_t)(abits >> (56 - 8 * i)); lens[8 + i] = (uint8_t)(cbits >> (56 - 8 * i)); }
+    ghash(acc, h, lens, 16);
+    aes_block(k, j0, s);
+    for (int i = 0; i < 16; i++) acc[i] ^= s[i];
+    if (enc) {
+        memcpy(tag, acc, tn);
+        memcpy(out, tmp, inl);
+    } else {
+        int bad = 0;
+        for (uint32_t i = 0; i < tn; i++) bad |= acc[i] ^ tag[i];
+        if (bad) { free(tmp); RET(c, 0xC000A002u); return; }
+        ctr_xor(k, ctr, in, out, inl);
+    }
+    free(tmp);
+    RET(c, ST_OK);
+}
+static void h_BCryptEncrypt(y0_ctx* c) { ckey* k = get_key(c->rcx); if (k && k->mode == M_GCM) { gcm(c, k, 1); return; } crypt(c, 1); }
+static void h_BCryptDecrypt(y0_ctx* c) { ckey* k = get_key(c->rcx); if (k && k->mode == M_GCM) { gcm(c, k, 0); return; } crypt(c, 0); }
 static void h_BCryptDeriveKeyPBKDF2(y0_ctx* c) {
     calg* a = get_alg(c->rcx);
     if (!a || !a->hmac) { RET(c, ST_INVALID_HANDLE); return; }

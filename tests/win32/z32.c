@@ -10,6 +10,7 @@
 #include <mmreg.h>
 #include <xinput.h>
 #include <shellapi.h>
+#include <bcrypt.h>
 #include <imm.h>
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
@@ -875,6 +876,155 @@ static void test_ime(void) {
     DestroyWindow(w);
 }
 
+static void test_npipe(void) {
+    const char* nm = "\\\\.\\pipe\\z32test";
+    SetLastError(0);
+    HANDLE bad = CreateNamedPipeA("\\\\.\\nopipe\\x", PIPE_ACCESS_DUPLEX, 0, 1, 0, 0, 0, NULL);
+    L("bad name %d err %lu", bad == INVALID_HANDLE_VALUE, GetLastError());
+    SetLastError(0);
+    L("readmode msg on byte pipe %d err %lu", CreateNamedPipeA(nm, PIPE_ACCESS_DUPLEX, PIPE_READMODE_MESSAGE, 1, 0, 0, 0, NULL) == INVALID_HANDLE_VALUE, GetLastError());
+    HANDLE s = CreateNamedPipeA(nm, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 1, 4096, 4096, 0, NULL);
+    L("server %d", s != INVALID_HANDLE_VALUE);
+    SetLastError(0);
+    L("first instance again %d err %lu", CreateNamedPipeA(nm, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_MESSAGE, 1, 0, 0, 0, NULL) == INVALID_HANDLE_VALUE, GetLastError());
+    SetLastError(0);
+    L("too many instances %d err %lu", CreateNamedPipeA(nm, PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE, 1, 0, 0, 0, NULL) == INVALID_HANDLE_VALUE, GetLastError());
+    OVERLAPPED ov = { 0 };
+    ov.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+    char buf[64];
+    DWORD n = 0;
+    SetLastError(0);
+    L("read listening %d err %lu", ReadFile(s, buf, sizeof buf, &n, &ov), GetLastError());
+    L("wait available %d", WaitNamedPipeA(nm, 100));
+    SetLastError(0);
+    L("wait missing %d err %lu", WaitNamedPipeA("\\\\.\\pipe\\z32none", 100), GetLastError());
+    ResetEvent(ov.hEvent);
+    SetLastError(0);
+    L("connect pending %d err %lu", ConnectNamedPipe(s, &ov), GetLastError());
+    HANDLE cl = CreateFileA(nm, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    L("client %d", cl != INVALID_HANDLE_VALUE);
+    L("connect signaled %lu result %d", WaitForSingleObject(ov.hEvent, 1000), GetOverlappedResult(s, &ov, &n, FALSE));
+    SetLastError(0);
+    L("second client %d err %lu", CreateFileA(nm, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL) == INVALID_HANDLE_VALUE, GetLastError());
+    SetLastError(0);
+    L("wait busy %d err %lu", WaitNamedPipeA(nm, 50), GetLastError());
+    DWORD mode = PIPE_READMODE_MESSAGE;
+    L("client msg mode %d", SetNamedPipeHandleState(cl, &mode, NULL, NULL));
+    DWORD w1 = 0, w2 = 0;
+    L("client writes %d %d %lu %lu", WriteFile(cl, "hello", 5, &w1, NULL), WriteFile(cl, "world!", 6, &w2, NULL), w1, w2);
+    ResetEvent(ov.hEvent);
+    n = 0;
+    SetLastError(0);
+    BOOL r = ReadFile(s, buf, 3, &n, &ov);
+    DWORD e = GetLastError();
+    DWORD on = 0;
+    BOOL gr = GetOverlappedResult(s, &ov, &on, TRUE);
+    L("partial read %d err %lu ov %d %lu err %lu", r, e, gr, on, GetLastError());
+    ResetEvent(ov.hEvent);
+    r = ReadFile(s, buf + 3, 10, &n, &ov);
+    GetOverlappedResult(s, &ov, &on, TRUE);
+    buf[3 + on] = 0;
+    L("rest read %d got %lu %s", r, on, buf);
+    DWORD rd = 0, av = 0, left = 0;
+    char pk[4];
+    L("peek %d rd %lu avail %lu left %lu", PeekNamedPipe(s, pk, sizeof pk, &rd, &av, &left), rd, av, left);
+    ResetEvent(ov.hEvent);
+    ReadFile(s, buf, sizeof buf, &n, &ov);
+    GetOverlappedResult(s, &ov, &on, TRUE);
+    buf[on] = 0;
+    L("second message %lu %s", on, buf);
+    DWORD fl = 0, mi = 0;
+    GetNamedPipeInfo(s, &fl, NULL, NULL, &mi);
+    DWORD cfl = 0;
+    GetNamedPipeInfo(cl, &cfl, NULL, NULL, NULL);
+    L("info server %lx max %lu client %lx", fl, mi, cfl);
+    ResetEvent(ov.hEvent);
+    WriteFile(s, "pong", 4, &n, &ov);
+    GetOverlappedResult(s, &ov, &on, TRUE);
+    n = 0;
+    L("client read %d %lu", ReadFile(cl, buf, sizeof buf, &n, NULL), n);
+    ResetEvent(ov.hEvent);
+    SetLastError(0);
+    L("connect connected %d err %lu", ConnectNamedPipe(s, &ov), GetLastError());
+    L("disconnect %d", DisconnectNamedPipe(s));
+    SetLastError(0);
+    L("client read after disconnect %d err %lu", ReadFile(cl, buf, sizeof buf, &n, NULL), GetLastError());
+    SetLastError(0);
+    L("client write after disconnect %d err %lu", WriteFile(cl, "x", 1, &n, NULL), GetLastError());
+    SetLastError(0);
+    L("disconnect again %d err %lu", DisconnectNamedPipe(s), GetLastError());
+    CloseHandle(cl);
+    CloseHandle(s);
+    const char* bn = "\\\\.\\pipe\\z32byte";
+    HANDLE b = CreateNamedPipeA(bn, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, NULL);
+    HANDLE bc = CreateFileA(bn, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    SetLastError(0);
+    L("byte early client %d connect %d err %lu", bc != INVALID_HANDLE_VALUE, ConnectNamedPipe(b, NULL), GetLastError());
+    SetLastError(0);
+    L("byte msg mode %d err %lu", SetNamedPipeHandleState(bc, &mode, NULL, NULL), GetLastError());
+    WriteFile(bc, "abc", 3, &n, NULL);
+    WriteFile(bc, "def", 3, &n, NULL);
+    n = 0;
+    L("byte read %d got %lu", ReadFile(b, buf, 10, &n, NULL), n);
+    CloseHandle(bc);
+    SetLastError(0);
+    L("byte read after close %d err %lu", ReadFile(b, buf, 10, &n, NULL), GetLastError());
+    SetLastError(0);
+    L("byte connect after close %d err %lu", ConnectNamedPipe(b, NULL), GetLastError());
+    L("byte disconnect %d", DisconnectNamedPipe(b));
+    CloseHandle(b);
+    CloseHandle(ov.hEvent);
+}
+
+static int same(const BYTE* a, const BYTE* b, int n) { for (int i = 0; i < n; i++) if (a[i] != b[i]) return 0; return 1; }
+static void hexl(const char* tag, const BYTE* b, int n) {
+    char s[200];
+    int k = 0;
+    for (int i = 0; i < n && k < 190; i++) k += wsprintfA(s + k, "%02x", b[i]);
+    s[k] = 0;
+    L("%s %s", tag, s);
+}
+static void test_bcrypt(void) {
+    BCRYPT_ALG_HANDLE a = NULL;
+    L("open aes %lx", (unsigned long)BCryptOpenAlgorithmProvider(&a, BCRYPT_AES_ALGORITHM, NULL, 0));
+    L("set gcm %lx", (unsigned long)BCryptSetProperty(a, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_GCM, sizeof(BCRYPT_CHAIN_MODE_GCM), 0));
+    BCRYPT_AUTH_TAG_LENGTHS_STRUCT tl = { 0 };
+    ULONG got = 0;
+    L("tag lengths %lx %lu %lu %lu", (unsigned long)BCryptGetProperty(a, BCRYPT_AUTH_TAG_LENGTH, (PUCHAR)&tl, sizeof tl, &got, 0), tl.dwMinLength, tl.dwMaxLength, tl.dwIncrement);
+    BYTE key[16], nonce[12], aad[20], pt[37], ct[64], tag[16], back[64];
+    for (int i = 0; i < 16; i++) key[i] = (BYTE)(i * 7 + 1);
+    for (int i = 0; i < 12; i++) nonce[i] = (BYTE)(0xa0 + i);
+    for (int i = 0; i < 20; i++) aad[i] = (BYTE)(i ^ 0x5a);
+    for (int i = 0; i < 37; i++) pt[i] = (BYTE)(i * 3);
+    BCRYPT_KEY_HANDLE k = NULL;
+    L("key %lx", (unsigned long)BCryptGenerateSymmetricKey(a, &k, NULL, 0, key, 16, 0));
+    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO ai;
+    BCRYPT_INIT_AUTH_MODE_INFO(ai);
+    ai.pbNonce = nonce; ai.cbNonce = 12; ai.pbAuthData = aad; ai.cbAuthData = 20; ai.pbTag = tag; ai.cbTag = 16;
+    L("info size %d", (int)sizeof ai);
+    ULONG n = 0;
+    L("gcm encrypt %lx n %lu", (unsigned long)BCryptEncrypt(k, pt, 37, &ai, NULL, 0, ct, sizeof ct, &n, 0), n);
+    hexl("gcm ct", ct, 37);
+    hexl("gcm tag", tag, 16);
+    L("gcm decrypt %lx n %lu", (unsigned long)BCryptDecrypt(k, ct, 37, &ai, NULL, 0, back, sizeof back, &n, 0), n);
+    L("gcm roundtrip %d", same(back, pt, 37));
+    tag[0] ^= 1;
+    L("gcm bad tag %lx", (unsigned long)BCryptDecrypt(k, ct, 37, &ai, NULL, 0, back, sizeof back, &n, 0));
+    ai.cbNonce = 8;
+    L("gcm bad nonce %lx", (unsigned long)BCryptEncrypt(k, pt, 37, &ai, NULL, 0, ct, sizeof ct, &n, 0));
+    BCryptDestroyKey(k);
+    BCryptSetProperty(a, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_CFB, sizeof(BCRYPT_CHAIN_MODE_CFB), 0);
+    BCryptGenerateSymmetricKey(a, &k, NULL, 0, key, 16, 0);
+    BYTE iv[16], iv2[16];
+    for (int i = 0; i < 16; i++) iv[i] = iv2[i] = (BYTE)(0x30 + i);
+    L("cfb encrypt %lx n %lu", (unsigned long)BCryptEncrypt(k, pt, 32, NULL, iv, 16, ct, sizeof ct, &n, 0), n);
+    hexl("cfb ct", ct, 32);
+    L("cfb decrypt %lx", (unsigned long)BCryptDecrypt(k, ct, 32, NULL, iv2, 16, back, sizeof back, &n, 0));
+    L("cfb roundtrip %d", same(back, pt, 32));
+    BCryptDestroyKey(k);
+    BCryptCloseAlgorithmProvider(a, 0);
+}
+
 int main(void) {
     lg = CreateFileA("z32.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     L("== x3daudio");
@@ -897,6 +1047,10 @@ int main(void) {
     test_dinput();
     L("== ime");
     test_ime();
+    L("== npipe");
+    test_npipe();
+    L("== bcrypt");
+    test_bcrypt();
     L("== done");
     CloseHandle(lg);
     return 0;

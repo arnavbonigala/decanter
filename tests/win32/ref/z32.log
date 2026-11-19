@@ -233,4 +233,54 @@ candwin set 1 get 1 pt 30 40
 candlist 0
 notify cancel 1
 ime char posts char 1
+== npipe
+bad name 1 err 3
+readmode msg on byte pipe 1 err 87
+server 1
+first instance again 1 err 231
+too many instances 1 err 231
+read listening 0 err 536
+wait available 1
+wait missing 0 err 2
+connect pending 0 err 997
+client 1
+connect signaled 0 result 1
+second client 1 err 231
+wait busy 0 err 121
+client msg mode 1
+client writes 1 1 5 6
+partial read 0 err 234 ov 0 3 err 234
+rest read 1 got 2 hello
+peek 1 rd 4 avail 6 left 2
+second message 6 world!
+info server 5 max 1 client 4
+client read 1 4
+connect connected 0 err 535
+disconnect 1
+client read after disconnect 0 err 233
+client write after disconnect 0 err 233
+disconnect again 0 err 233
+byte early client 1 connect 0 err 535
+byte msg mode 0 err 87
+byte read 1 got 6
+byte read after close 0 err 109
+byte connect after close 0 err 232
+byte disconnect 1
+== bcrypt
+open aes 0
+set gcm 0
+tag lengths 0 12 16 1
+key 0
+info size 88
+gcm encrypt 0 n 37
+gcm ct cb6b993d7aef315d53eaf95789cbd0ac916fc9a318b7fc9f589873565b727049c7e7502acc
+gcm tag bb9535f33b133394965711babc6fd1f3
+gcm decrypt 0 n 37
+gcm roundtrip 1
+gcm bad tag c000a002
+gcm bad nonce c000000d
+cfb encrypt 0 n 32
+cfb ct d8d5fdcc7f75387a643ed007f840e42ab68b094ec2f4998f982f972261e325a4
+cfb decrypt 0
+cfb roundtrip 1
 == done
