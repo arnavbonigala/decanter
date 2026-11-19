@@ -1476,6 +1476,9 @@ uint64_t y0_new_teb(uint64_t stack_base, uint64_t stack_limit) {
     memcpy(peb + 0x20, &pp, 8);
     *(uint32_t*)proc_params = *(uint32_t*)(proc_params + 4) = sizeof proc_params;
     *(uint32_t*)(proc_params + 8) = 1;
+    static uint8_t loader_lock[40] = { [8] = 0xff, [9] = 0xff, [10] = 0xff, [11] = 0xff };
+    uint64_t llp = (uint64_t)loader_lock;
+    memcpy(peb + 0x110, &llp, 8);
     *(uint32_t*)(peb + 0x118) = 10;
     *(uint32_t*)(peb + 0x11c) = 0;
     *(uint16_t*)(peb + 0x120) = 19045;
