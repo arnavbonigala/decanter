@@ -352,8 +352,11 @@ Y0I void y0_st80(void *p, double v) {
     }
     memcpy(p, &m, 8); memcpy((uint8_t *)p + 8, &se, 2);
 }
-Y0I int64_t y0_f2i(double v, int bits, int trunc) {
-    double r = trunc ? __builtin_trunc(v) : __builtin_nearbyint(v);
+#define Y0_FCW_(c) (*(uint16_t *)((c)->x87 + 72))
+#define Y0_FCW(c) ((uint16_t)(Y0_FCW_(c) ^ 0x27f))
+Y0I double y0_frnd(double v, int rc) { return rc == 0 ? __builtin_roundeven(v) : rc == 1 ? __builtin_floor(v) : rc == 2 ? __builtin_ceil(v) : __builtin_trunc(v); }
+Y0I int64_t y0_f2i(double v, int bits, int mode) {
+    double r = y0_frnd(v, mode == 1 ? 3 : mode >= 4 ? mode - 4 : 0);
     double lim = __builtin_ldexp(1.0, bits - 1);
     if (!(r >= -lim && r < lim)) return bits == 64 ? INT64_MIN : bits == 32 ? INT32_MIN : INT16_MIN;
     return (int64_t)r;

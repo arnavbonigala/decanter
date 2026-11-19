@@ -216,13 +216,13 @@ class Lifter:
             o = mems[0]
             t = ity[o.size]
             pop = "" if m == "fist" else "y0_fpop(c);"
-            return [f"Y0_ST({t},{a(o)},({t})y0_f2i({st(0)},{o.size * 8},{1 if m == 'fisttp' else 0}));{pop}"]
+            return [f"Y0_ST({t},{a(o)},({t})y0_f2i({st(0)},{o.size * 8},{'1' if m == 'fisttp' else '4+((Y0_FCW(c)>>10)&3)'}));{pop}"]
         if m == "fxch":
             i = regs[0] if regs else 1
             if len(regs) == 2:
                 i = regs[1] if regs[0] == 0 else regs[0]
             return [f"{{double _t={st(0)};{st(0)}={st(i)};{st(i)}=_t;}}"]
-        un = {"fchs": "-{0}", "fabs": "__builtin_fabs({0})", "fsqrt": "__builtin_sqrt({0})", "frndint": "__builtin_nearbyint({0})",
+        un = {"fchs": "-{0}", "fabs": "__builtin_fabs({0})", "fsqrt": "__builtin_sqrt({0})", "frndint": "y0_frnd({0},(Y0_FCW(c)>>10)&3)",
               "fsin": "__builtin_sin({0})", "fcos": "__builtin_cos({0})"}
         if m in un:
             return [f"{st(0)}={un[m].format(st(0))};"]
@@ -400,10 +400,16 @@ class Lifter:
 
         if m in ("nop", "pause", "endbr64", "endbr32", "prefetchnta", "prefetcht0",
                  "prefetcht1", "prefetcht2", "prefetchw", "sfence", "lfence", "mfence",
-                 "fninit", "finit", "fwait", "wait", "fnclex", "fclex", "fldcw"):
+                 "fwait", "wait"):
             return [";"]
+        if m in ("fnclex", "fclex"):
+            return ["*(uint16_t*)(c->x87+68)&=0x7f00;"]
+        if m in ("fninit", "finit"):
+            return ["Y0_FTOP(c)=0;*(uint16_t*)(c->x87+68)=0;Y0_FCW_(c)=0x37f^0x27f;"]
+        if m == "fldcw":
+            return [f"Y0_FCW_(c)=(uint16_t)(({self.rd(ops[0], insn, 2)})^0x27f);"]
         if m in ("fnstcw", "fstcw"):
-            return [self.wr(ops[0], insn, "0x27f", 2)]
+            return [self.wr(ops[0], insn, "Y0_FCW(c)", 2)]
         if m in X87_OPS:
             return self.x87(m, ops, insn)
         if m == "cld":

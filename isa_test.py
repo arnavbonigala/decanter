@@ -283,6 +283,12 @@ def native_snippets():
         for imm in (0, 1, 13, 31, 63):
             s.append(f"rorx {a}, {b}, {imm & (sz * 8 - 1)}")
     s += vex_snippets()
+    for rc in (0x027f, 0x067f, 0x0a7f, 0x0e7f):
+        pre = f"mov word ptr [rcx], {rc}\nfldcw word ptr [rcx]\n"
+        s += [pre + "fld qword ptr [rcx+8]\nfistp dword ptr [rcx+16]\nfnstcw word ptr [rcx+24]",
+              pre + "fld qword ptr [rcx+8]\nfrndint\nfstp qword ptr [rcx+16]",
+              pre + "fld qword ptr [rcx+8]\nfistp qword ptr [rcx+16]\nfninit\nfnstcw word ptr [rcx+24]",
+              pre + "fld qword ptr [rcx+8]\nfisttp dword ptr [rcx+16]"]
     return s
 
 
