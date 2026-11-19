@@ -22,7 +22,7 @@ x86_64-w64-mingw32-gcc -nostdlib -s -e mainCRTStartup -o build/e32.exe build/e32
 "${cc[@]}" -o build/h32.exe gen/h32.c -lkernel32 -luser32 -lsetupapi -lhid -lcfgmgr32
 "${cc[@]}" -o build/t32.exe gen/t32.c -lkernel32 -luser32 -lws2_32 -lwinhttp
 "${cc[@]}" -o build/g32.exe gen/g32.c -lkernel32 -luser32 -lgdi32
-"${cc[@]}" -o build/z32.exe gen/z32.c -lkernel32 -luser32 -lxaudio2_9 -lole32 -lxinput -lws2_32 -lmswsock -lshell32
+"${cc[@]}" -o build/z32.exe gen/z32.c -lkernel32 -luser32 -lxaudio2_9 -lole32 -lxinput -lws2_32 -lmswsock -lshell32 -lgdi32
 x86_64-w64-mingw32-gcc -O2 -s -o build/y32.exe gen/y32.c
 "${cc[@]}" -o build/w32.exe gen/w32.c -lkernel32 -luser32 -lole32 -luuid
 mi="$(x86_64-w64-mingw32-gcc -print-sysroot)/x86_64-w64-mingw32"

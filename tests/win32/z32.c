@@ -623,6 +623,69 @@ static void test_clipboard(void) {
     }
 }
 
+static void test_cursor(void) {
+    HCURSOR arrow = LoadCursorA(NULL, (LPCSTR)IDC_ARROW), beam = LoadCursorA(NULL, (LPCSTR)IDC_IBEAM);
+    L("load arrow %d same %d beam %d", arrow != NULL, LoadCursorW(NULL, (LPCWSTR)IDC_ARROW) == arrow, beam != NULL && beam != arrow);
+    SetLastError(0);
+    L("load bogus %d err %lu", LoadCursorA(NULL, (LPCSTR)12345) != NULL, GetLastError());
+    L("icon app %d", LoadIconA(NULL, (LPCSTR)IDI_APPLICATION) != NULL);
+    HCURSOR prev = SetCursor(beam);
+    L("set returns prev %d get %d", SetCursor(arrow) == beam, GetCursor() == arrow);
+    CURSORINFO ci = { sizeof ci };
+    L("cursorinfo %d size %d", GetCursorInfo(&ci), (int)sizeof ci);
+    CURSORINFO bad = { 3 };
+    SetLastError(0);
+    L("cursorinfo bad %d err %lu", GetCursorInfo(&bad), GetLastError());
+    BYTE andm[128], xorm[128];
+    for (int i = 0; i < 128; i++) { andm[i] = (BYTE)(i < 64 ? 0xff : 0); xorm[i] = (BYTE)(i % 4 ? 0 : 0xf0); }
+    HCURSOR cc = CreateCursor(GetModuleHandleA(NULL), 3, 5, 32, 32, andm, xorm);
+    ICONINFO ii = { 0 };
+    BOOL gi = GetIconInfo(cc, &ii);
+    BITMAP bm = { 0 };
+    GetObjectA(ii.hbmMask, sizeof bm, &bm);
+    L("createcursor %d info %d icon %d hot %lu %lu mask %d %d color %d", cc != NULL, gi, ii.fIcon, ii.xHotspot, ii.yHotspot, (int)bm.bmWidth, (int)bm.bmHeight, ii.hbmColor != NULL);
+    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+    if (ii.hbmColor) DeleteObject(ii.hbmColor);
+    BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), 16, -16, 1, 32 } };
+    void* bits = NULL;
+    HBITMAP col = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    for (int i = 0; i < 256; i++) ((DWORD*)bits)[i] = i < 128 ? 0xff0000ffu : 0;
+    HBITMAP msk = CreateBitmap(16, 16, 1, 1, NULL);
+    ICONINFO mk = { FALSE, 7, 9, msk, col };
+    HICON ic = CreateIconIndirect(&mk);
+    ICONINFO back = { 0 };
+    L("indirect %d info %d hot %lu %lu color %d", ic != NULL, GetIconInfo(ic, &back), back.xHotspot, back.yHotspot, back.hbmColor != NULL);
+    BITMAPINFO q = { { sizeof(BITMAPINFOHEADER), 16, -16, 1, 32 } };
+    DWORD px[256] = { 0 };
+    HDC sdc = GetDC(NULL);
+    GetDIBits(sdc, back.hbmColor, 0, 16, px, &q, DIB_RGB_COLORS);
+    ReleaseDC(NULL, sdc);
+    L("indirect pixels %lx %lx", px[0], px[200]);
+    DeleteObject(back.hbmMask);
+    DeleteObject(back.hbmColor);
+    HDC mdc = CreateCompatibleDC(NULL);
+    BITMAPINFO tb = { { sizeof(BITMAPINFOHEADER), 16, -16, 1, 32 } };
+    void* tbits = NULL;
+    HBITMAP tgt = CreateDIBSection(NULL, &tb, DIB_RGB_COLORS, &tbits, NULL, 0);
+    HGDIOBJ old = SelectObject(mdc, tgt);
+    for (int i = 0; i < 256; i++) ((DWORD*)tbits)[i] = 0x00102030;
+    L("drawiconex %d", DrawIconEx(mdc, 0, 0, ic, 16, 16, 0, NULL, DI_NORMAL));
+    GdiFlush();
+    L("drawn %lx %lx", ((DWORD*)tbits)[0] & 0xffffff, ((DWORD*)tbits)[200] & 0xffffff);
+    SelectObject(mdc, old);
+    DeleteObject(tgt);
+    DeleteDC(mdc);
+    HICON cp = CopyIcon(ic);
+    L("copy %d distinct %d", cp != NULL, cp != ic);
+    L("destroy %d %d %d", DestroyIcon(cp), DestroyIcon(ic), DestroyCursor(cc));
+    SetLastError(0);
+    L("destroy again %d err %lu", DestroyIcon(ic), GetLastError());
+    L("destroy shared %d", DestroyCursor(beam));
+    SetCursor(prev);
+    DeleteObject(col);
+    DeleteObject(msk);
+}
+
 int main(void) {
     lg = CreateFileA("z32.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     L("== x3daudio");
@@ -637,6 +700,8 @@ int main(void) {
     test_shell_ui();
     L("== clipboard");
     test_clipboard();
+    L("== cursor");
+    test_cursor();
     L("== done");
     CloseHandle(lg);
     return 0;

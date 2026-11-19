@@ -133,4 +133,20 @@ private 12345678
 enum 13 priv 16 1 7
 count 5
 priority 1
+== cursor
+load arrow 1 same 1 beam 1
+load bogus 0 err 1814
+icon app 1
+set returns prev 1 get 1
+cursorinfo 1 size 24
+cursorinfo bad 0 err 87
+createcursor 1 info 1 icon 0 hot 3 5 mask 32 64 color 0
+indirect 1 info 1 hot 7 9 color 1
+indirect pixels ff0000ff 0
+drawiconex 1
+drawn ff 102030
+copy 1 distinct 1
+destroy 1 1 1
+destroy again 0 err 1402
+destroy shared 1
 == done

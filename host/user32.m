@@ -1419,8 +1419,10 @@ static void h_SetCursorPos(y0_ctx* c) {
 }
 static void h_GetCursorInfo(y0_ctx* c) {
     uint8_t* ci = (uint8_t*)c->rcx;
+    if (!ci || *(uint32_t*)ci != 24) { SETERR(87); RET(c, 0); return; }
     uint32_t fl = cursor_count >= 0;
     memcpy(ci + 4, &fl, 4);
+    memcpy(ci + 8, &cur_cursor, 8);
     c->rcx = (uint64_t)(ci + 16);
     h_GetCursorPos(c);
     RET(c, 1);
@@ -1446,8 +1448,6 @@ static void h_GetClipCursor(y0_ctx* c) {
     else { NSRect s = main_screen(); put_rect(c->rcx, 0, 0, (int32_t)s.size.width, (int32_t)s.size.height); }
     RET(c, 1);
 }
-static void h_LoadCursorW(y0_ctx* c) { RET(c, 0x30001); }
-static void h_LoadIconW(y0_ctx* c) { RET(c, 0x30002); }
 static uint8_t rid_tab[32][16];
 static uint32_t rid_n;
 static void rid_set(const uint8_t* d) {
@@ -2150,18 +2150,6 @@ static void h_ChangeDisplaySettingsExA(y0_ctx* c) { RET(c, 0); }
 static void h_MonitorFromWindow(y0_ctx* c) { RET(c, 0x20000); }
 static void h_MonitorFromPoint(y0_ctx* c) { RET(c, 0x20000); }
 static void h_MonitorFromRect(y0_ctx* c) { RET(c, 0x20000); }
-static void h_LoadCursorA(y0_ctx* c) { RET(c, 0x30001); }
-static void h_LoadIconA(y0_ctx* c) { RET(c, 0x30002); }
-static void h_LoadImageW(y0_ctx* c) { RET(c, (uint32_t)c->r8 == 2 ? 0x30001 : 0x30002); }
-static void h_LoadImageA(y0_ctx* c) { h_LoadImageW(c); }
-static void h_SetCursor(y0_ctx* c) { uint64_t o = cur_cursor; cur_cursor = c->rcx; RET(c, o); }
-static void h_GetCursor(y0_ctx* c) { RET(c, cur_cursor); }
-static void h_DestroyCursor(y0_ctx* c) { RET(c, 1); }
-static void h_DestroyIcon(y0_ctx* c) { RET(c, 1); }
-static void h_CreateIconIndirect(y0_ctx* c) { RET(c, 0x30003); }
-static void h_CopyIcon(y0_ctx* c) { RET(c, c->rcx); }
-static void h_GetIconInfo(y0_ctx* c) { if (c->rdx) memset((void*)c->rdx, 0, 32); RET(c, 1); }
-static void h_DrawIconEx(y0_ctx* c) { RET(c, 1); }
 static void h_MessageBeep(y0_ctx* c) { RET(c, 1); }
 static void load_string(y0_ctx* c, int ansi) {
     uint32_t id = (uint32_t)c->rdx;
@@ -2286,6 +2274,446 @@ void* y0_metal_layer(uint64_t hwnd) {
 
 #define U(n) { "user32", #n, h_##n },
 y0_hostfn y0_host_impl(const char* dll, const char* name);
+typedef struct icon_obj { int used, icon, sys, w, h, hx, hy; uint32_t* px; void* ns; uint8_t* mono; } icon_obj;
+static icon_obj icons[1024];
+static pthread_mutex_t icon_m = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t gdi_call(const char* name, int n, const uint64_t* a) {
+    uint64_t stk[16] = { 0 };
+    y0_ctx t = { 0 };
+    t.rcx = n > 0 ? a[0] : 0;
+    t.rdx = n > 1 ? a[1] : 0;
+    t.r8 = n > 2 ? a[2] : 0;
+    t.r9 = n > 3 ? a[3] : 0;
+    for (int i = 4; i < n; i++) stk[1 + i] = a[i];
+    t.rsp = (uint64_t)stk;
+    y0_host_impl("gdi32", name)(&t);
+    return t.rax;
+}
+static uint64_t icon_handle(int i) { return 0x10000u + (uint64_t)i * 4 + 3; }
+static icon_obj* icon_get(uint64_t h) {
+    if (h < 0x10003 || (h - 0x10003) % 4) return NULL;
+    uint64_t i = (h - 0x10003) / 4;
+    return i < 1024 && icons[i].used ? &icons[i] : NULL;
+}
+static uint64_t icon_new(int icon, int w, int h, int hx, int hy, uint32_t* px, int sys) {
+    pthread_mutex_lock(&icon_m);
+    int i = 1;
+    while (i < 1024 && icons[i].used) i++;
+    if (i == 1024) { pthread_mutex_unlock(&icon_m); free(px); SETERR(8); return 0; }
+    icons[i] = (icon_obj){ 1, icon, sys, w, h, hx, hy, px, NULL, NULL };
+    pthread_mutex_unlock(&icon_m);
+    return icon_handle(i);
+}
+static NSCursor* sys_cursor(int id) {
+    switch (id) {
+    case 32513: return [NSCursor IBeamCursor];
+    case 32515: return [NSCursor crosshairCursor];
+    case 32516: return [NSCursor resizeUpCursor];
+    case 32642: case 32643: case 32646: return [NSCursor closedHandCursor];
+    case 32644: return [NSCursor resizeLeftRightCursor];
+    case 32645: return [NSCursor resizeUpDownCursor];
+    case 32648: return [NSCursor operationNotAllowedCursor];
+    case 32649: return [NSCursor pointingHandCursor];
+    case 32651: return [NSCursor contextualMenuCursor];
+    default: return [NSCursor arrowCursor];
+    }
+}
+static NSCursor* icon_cursor(icon_obj* o) {
+    if (o->ns) return (__bridge NSCursor*)o->ns;
+    NSCursor* r;
+    if (o->sys) r = sys_cursor(o->sys);
+    else {
+        NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:o->w pixelsHigh:o->h bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bitmapFormat:NSBitmapFormatAlphaNonpremultiplied bytesPerRow:o->w * 4 bitsPerPixel:32];
+        uint8_t* d = rep.bitmapData;
+        for (int i = 0; i < o->w * o->h; i++) {
+            uint32_t p = o->px[i];
+            d[i * 4] = (uint8_t)(p >> 16);
+            d[i * 4 + 1] = (uint8_t)(p >> 8);
+            d[i * 4 + 2] = (uint8_t)p;
+            d[i * 4 + 3] = (uint8_t)(p >> 24);
+        }
+        NSImage* im = [[NSImage alloc] initWithSize:NSMakeSize(o->w, o->h)];
+        [im addRepresentation:rep];
+        r = [[NSCursor alloc] initWithImage:im hotSpot:NSMakePoint(o->hx, o->hy)];
+    }
+    o->ns = (__bridge_retained void*)r;
+    return r;
+}
+static void cursor_show_current(void) {
+    pthread_mutex_lock(&icon_m);
+    icon_obj* o = icon_get(cur_cursor);
+    NSCursor* n = nil;
+    if (o) n = icon_cursor(o);
+    pthread_mutex_unlock(&icon_m);
+    static int hidden_null;
+    if (!o && !hidden_null) { [NSCursor hide]; hidden_null = 1; }
+    if (o && hidden_null) { [NSCursor unhide]; hidden_null = 0; }
+    if (n) [n set];
+}
+static uint32_t* decode_image(const void* data, size_t n, int* w, int* h) {
+    NSData* d = [NSData dataWithBytes:data length:n];
+    NSBitmapImageRep* src = nil;
+    for (NSImageRep* r in [NSBitmapImageRep imageRepsWithData:d]) if ([r isKindOfClass:[NSBitmapImageRep class]]) { src = (NSBitmapImageRep*)r; break; }
+    if (!src) return NULL;
+    int W = (int)src.pixelsWide, H = (int)src.pixelsHigh;
+    uint32_t* px = calloc((size_t)W * H, 4);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        NSColor* c = [[src colorAtX:x y:y] colorUsingColorSpace:[NSColorSpace deviceRGBColorSpace]];
+        uint32_t a = (uint32_t)lround(c.alphaComponent * 255), r = (uint32_t)lround(c.redComponent * 255), g = (uint32_t)lround(c.greenComponent * 255), b = (uint32_t)lround(c.blueComponent * 255);
+        px[y * W + x] = a << 24 | r << 16 | g << 8 | b;
+    }
+    *w = W;
+    *h = H;
+    return px;
+}
+static uint64_t icon_from_entry(const uint8_t* res, uint32_t sz, int cursor) {
+    if (!res || sz < 8) return 0;
+    int hx = 0, hy = 0;
+    if (cursor) { hx = *(const uint16_t*)res; hy = *(const uint16_t*)(res + 2); res += 4; sz -= 4; }
+    int w = 0, h = 0;
+    uint32_t* px = NULL;
+    @autoreleasepool {
+        if (sz > 8 && !memcmp(res, "\x89PNG", 4)) px = decode_image(res, sz, &w, &h);
+        else {
+            uint8_t* f = calloc(1, 22 + sz);
+            const int32_t* bih = (const int32_t*)res;
+            int bw = bih[1], bh = bih[2] / 2, bpp = *(const uint16_t*)(res + 14);
+            f[2] = cursor ? 2 : 1;
+            f[4] = 1;
+            f[6] = (uint8_t)bw;
+            f[7] = (uint8_t)bh;
+            *(uint16_t*)(f + 10) = cursor ? (uint16_t)hx : 1;
+            *(uint16_t*)(f + 12) = cursor ? (uint16_t)hy : (uint16_t)bpp;
+            *(uint32_t*)(f + 14) = sz;
+            *(uint32_t*)(f + 18) = 22;
+            memcpy(f + 22, res, sz);
+            px = decode_image(f, 22 + sz, &w, &h);
+            free(f);
+        }
+    }
+    if (!px) { fprintf(stderr, "[y0 user32] icon resource could not be decoded\n"); SETERR(1813); return 0; }
+    return icon_new(!cursor, w, h, hx, hy, px, 0);
+}
+static uint64_t load_group(uint64_t mod, uint64_t name, int cursor, int want) {
+    uint32_t gsz = 0;
+    const uint8_t* g = k32_resource(mod, name, cursor ? 12 : 14, &gsz);
+    if (!g || gsz < 6) { SETERR(1813); return 0; }
+    int n = *(const uint16_t*)(g + 4), best = -1, bestd = 1 << 30;
+    for (int i = 0; i < n && 6 + 14 * (i + 1) <= (int)gsz; i++) {
+        const uint8_t* e = g + 6 + 14 * i;
+        int w = cursor ? *(const uint16_t*)e : (e[0] ? e[0] : 256);
+        int d = abs(w - want) * 2 + (w < want);
+        if (d < bestd) { bestd = d; best = i; }
+    }
+    if (best < 0) { SETERR(1813); return 0; }
+    uint16_t id = *(const uint16_t*)(g + 6 + 14 * best + 12);
+    uint32_t sz = 0;
+    const uint8_t* r = k32_resource(mod, id, cursor ? 1 : 3, &sz);
+    if (!r) { SETERR(1813); return 0; }
+    return icon_from_entry(r, sz, cursor);
+}
+static uint64_t sys_icons[64];
+static uint64_t load_cursor_icon(uint64_t mod, uint64_t name, int cursor, int want) {
+    if (!mod) {
+        if (name >> 16) { SETERR(1814); return 0; }
+        int id = (int)name;
+        int ok = cursor ? (id >= 32512 && id <= 32516) || (id >= 32640 && id <= 32651 && id != 32647) : (id >= 32512 && id <= 32518);
+        if (!ok) { SETERR(1814); return 0; }
+        int slot = (cursor ? id - 32512 : id - 32512 + 40) & 63;
+        pthread_mutex_lock(&icon_m);
+        uint64_t h = sys_icons[slot];
+        pthread_mutex_unlock(&icon_m);
+        if (h) return h;
+        uint32_t* px = calloc(32 * 32, 4);
+        h = icon_new(!cursor, 32, 32, 0, 0, px, cursor ? id : 0);
+        pthread_mutex_lock(&icon_m);
+        if (sys_icons[slot]) { uint64_t o = h; h = sys_icons[slot]; icon_obj* x = icon_get(o); if (x) { free(x->px); x->used = 0; } }
+        else sys_icons[slot] = h;
+        pthread_mutex_unlock(&icon_m);
+        return h;
+    }
+    return load_group(mod, name, cursor, want);
+}
+static uint64_t name_a2w(uint64_t p, uint16_t* buf) {
+    if (!(p >> 16)) return p;
+    const char* s = (const char*)p;
+    if (s[0] == '#') return (uint64_t)strtoul(s + 1, NULL, 10);
+    k32_a2w(s, -1, buf, 256);
+    return (uint64_t)buf;
+}
+static void h_LoadCursorW(y0_ctx* c) { RET(c, load_cursor_icon(c->rcx, c->rdx, 1, 32)); }
+static void h_LoadIconW(y0_ctx* c) { RET(c, load_cursor_icon(c->rcx, c->rdx, 0, 32)); }
+static void h_LoadCursorA(y0_ctx* c) { uint16_t b[256]; RET(c, load_cursor_icon(c->rcx, name_a2w(c->rdx, b), 1, 32)); }
+static void h_LoadIconA(y0_ctx* c) { uint16_t b[256]; RET(c, load_cursor_icon(c->rcx, name_a2w(c->rdx, b), 0, 32)); }
+static uint64_t load_file_image(const char* hp, uint32_t type) {
+    FILE* f = fopen(hp, "rb");
+    if (!f) { SETERR(2); return 0; }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t* d = malloc((size_t)(n > 0 ? n : 1));
+    size_t got = fread(d, 1, (size_t)(n > 0 ? n : 0), f);
+    fclose(f);
+    uint64_t r = 0;
+    if (type == 0) {
+        if (got > 54 && d[0] == 'B' && d[1] == 'M') {
+            const uint8_t* bmi = d + 14;
+            void* bits = NULL;
+            uint64_t a[6] = { 0, (uint64_t)bmi, 0, (uint64_t)&bits, 0, 0 };
+            r = gdi_call("CreateDIBSection", 6, a);
+            uint32_t off = *(const uint32_t*)(d + 10);
+            int32_t bw = *(const int32_t*)(bmi + 4), bh = *(const int32_t*)(bmi + 8);
+            int bpp = *(const uint16_t*)(bmi + 14);
+            size_t stride = (size_t)((bw * bpp + 31) / 32) * 4, need = stride * (size_t)(bh < 0 ? -bh : bh);
+            if (r && bits && off + need <= got) memcpy(bits, d + off, need);
+        }
+        if (!r) SETERR(1812);
+    } else {
+        int hx = 0, hy = 0;
+        if (got > 22 && type == 2) { hx = *(const uint16_t*)(d + 10); hy = *(const uint16_t*)(d + 12); }
+        int w = 0, h = 0;
+        uint32_t* px = NULL;
+        @autoreleasepool { px = got > 6 ? decode_image(d, got, &w, &h) : NULL; }
+        if (px) r = icon_new(type == 1, w, h, hx, hy, px, 0);
+        else SETERR(1812);
+    }
+    free(d);
+    return r;
+}
+static uint64_t load_bitmap_res(uint64_t mod, uint64_t name) {
+    uint32_t sz = 0;
+    const uint8_t* bmi = k32_resource(mod, name, 2, &sz);
+    if (!bmi) { SETERR(1814); return 0; }
+    void* bits = NULL;
+    uint64_t a[6] = { 0, (uint64_t)bmi, 0, (uint64_t)&bits, 0, 0 };
+    uint64_t r = gdi_call("CreateDIBSection", 6, a);
+    uint32_t hs = *(const uint32_t*)bmi;
+    int32_t bw = *(const int32_t*)(bmi + 4), bh = *(const int32_t*)(bmi + 8);
+    int bpp = *(const uint16_t*)(bmi + 14);
+    uint32_t used = *(const uint32_t*)(bmi + 32), comp = *(const uint32_t*)(bmi + 16);
+    uint32_t pal = bpp <= 8 ? (used ? used : 1u << bpp) * 4 : comp == 3 && hs == 40 ? 12 : 0;
+    size_t stride = (size_t)((bw * bpp + 31) / 32) * 4, need = stride * (size_t)(bh < 0 ? -bh : bh);
+    if (r && bits && hs + pal + need <= sz) memcpy(bits, bmi + hs + pal, need);
+    return r;
+}
+static uint64_t load_image(uint64_t mod, uint64_t name, uint32_t type, int cx, uint32_t fl) {
+    if (type > 2) { SETERR(87); return 0; }
+    if (fl & 0x10) {
+        char hp[1024], u[1024] = "";
+        if (name >> 16) k32_w2u((const uint16_t*)name, u, sizeof u);
+        if (!u[0] || !k32_to_host(u, hp)) { SETERR(2); return 0; }
+        return load_file_image(hp, type);
+    }
+    if (type == 0) {
+        if (!mod && !(name >> 16) && name >= 32734) { fprintf(stderr, "[y0 user32] LoadImage OEM bitmap %u has no macOS equivalent\n", (unsigned)name); SETERR(1814); return 0; }
+        return load_bitmap_res(mod, name);
+    }
+    return load_cursor_icon(mod, name, type == 2, cx ? cx : 32);
+}
+static void h_LoadImageW(y0_ctx* c) { RET(c, load_image(c->rcx, c->rdx, (uint32_t)c->r8, (int)c->r9, (uint32_t)ARG(c, 5))); }
+static void h_LoadImageA(y0_ctx* c) {
+    uint16_t b[1024];
+    uint64_t n = c->rdx;
+    if ((uint32_t)ARG(c, 5) & 0x10) { if (n) k32_a2w((const char*)n, -1, b, 1024); n = n ? (uint64_t)b : 0; }
+    else n = name_a2w(n, b);
+    RET(c, load_image(c->rcx, n, (uint32_t)c->r8, (int)c->r9, (uint32_t)ARG(c, 5)));
+}
+static void h_SetCursor(y0_ctx* c) {
+    uint64_t h = c->rcx;
+    if (h && !icon_get(h)) { SETERR(1402); RET(c, 0); return; }
+    uint64_t o = cur_cursor;
+    cur_cursor = h;
+    if (o != h) { if (pthread_main_np()) cursor_show_current(); else dispatch_async(dispatch_get_main_queue(), ^{ cursor_show_current(); }); }
+    RET(c, o);
+}
+static void h_GetCursor(y0_ctx* c) { RET(c, cur_cursor); }
+static void destroy_icon(y0_ctx* c) {
+    pthread_mutex_lock(&icon_m);
+    icon_obj* o = icon_get(c->rcx);
+    int shared = 0;
+    for (int i = 0; o && i < 64; i++) shared |= sys_icons[i] == c->rcx;
+    if (!o) { pthread_mutex_unlock(&icon_m); SETERR(1402); RET(c, 0); return; }
+    if (!shared && c->rcx != cur_cursor) {
+        free(o->px);
+        free(o->mono);
+        if (o->ns) { void* n = o->ns; dispatch_async(dispatch_get_main_queue(), ^{ CFBridgingRelease(n); }); }
+        memset(o, 0, sizeof *o);
+    }
+    pthread_mutex_unlock(&icon_m);
+    RET(c, 1);
+}
+static void h_DestroyCursor(y0_ctx* c) { destroy_icon(c); }
+static void h_DestroyIcon(y0_ctx* c) { destroy_icon(c); }
+static uint32_t* bitmap_pixels(uint64_t hbm, int* w, int* h) {
+    uint8_t bm[32] = { 0 };
+    uint64_t a[7] = { hbm, 32, (uint64_t)bm };
+    if (!hbm || !gdi_call("GetObjectW", 3, a)) return NULL;
+    int W = *(int32_t*)(bm + 4), H = *(int32_t*)(bm + 8);
+    if (W <= 0 || H <= 0) return NULL;
+    uint32_t* px = calloc((size_t)W * H, 4);
+    uint8_t bi[44] = { 0 };
+    *(uint32_t*)bi = 40;
+    *(int32_t*)(bi + 4) = W;
+    *(int32_t*)(bi + 8) = -H;
+    *(uint16_t*)(bi + 12) = 1;
+    *(uint16_t*)(bi + 14) = 32;
+    uint64_t dc = gdi_call("CreateCompatibleDC", 1, (uint64_t[1]){ 0 });
+    uint64_t g[7] = { dc, hbm, 0, (uint64_t)H, (uint64_t)px, (uint64_t)bi, 0 };
+    uint64_t lines = gdi_call("GetDIBits", 7, g);
+    gdi_call("DeleteDC", 1, (uint64_t[1]){ dc });
+    if (!lines) { free(px); return NULL; }
+    *w = W;
+    *h = H;
+    return px;
+}
+static void h_CreateIconIndirect(y0_ctx* c) {
+    const uint8_t* ii = (const uint8_t*)c->rcx;
+    if (!ii) { SETERR(87); RET(c, 0); return; }
+    int icon = *(const int32_t*)ii;
+    int hx = icon ? 0 : (int)*(const uint32_t*)(ii + 4), hy = icon ? 0 : (int)*(const uint32_t*)(ii + 8);
+    uint64_t hmask = *(const uint64_t*)(ii + 16), hcol = *(const uint64_t*)(ii + 24);
+    int mw = 0, mh = 0, cw = 0, ch = 0;
+    uint32_t* mask = bitmap_pixels(hmask, &mw, &mh);
+    if (!mask) { SETERR(87); RET(c, 0); return; }
+    uint32_t* col = hcol ? bitmap_pixels(hcol, &cw, &ch) : NULL;
+    int w = mw, h = col ? ch : mh / 2;
+    if (icon) { hx = w / 2; hy = h / 2; }
+    uint32_t* px = calloc((size_t)w * h, 4);
+    int alpha = 0;
+    for (int i = 0; col && i < w * h; i++) alpha |= (col[i] >> 24) != 0;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        int and1 = (mask[y * mw + x] & 0xffffff) != 0;
+        uint32_t p;
+        if (col) {
+            uint32_t v = col[y * cw + x];
+            p = alpha ? v : and1 ? 0 : (v | 0xff000000u);
+        } else {
+            int xor1 = (mask[(y + h) * mw + x] & 0xffffff) != 0;
+            p = and1 ? (xor1 ? 0xff000000u : 0) : (xor1 ? 0xffffffffu : 0xff000000u);
+        }
+        px[y * w + x] = p;
+    }
+    free(mask);
+    free(col);
+    RET(c, icon_new(icon, w, h, hx, hy, px, 0));
+}
+static void h_CreateCursor(y0_ctx* c) {
+    int hx = (int)c->rdx, hy = (int)c->r8, w = (int)c->r9, h = (int)ARG(c, 4);
+    const uint8_t* andp = (const uint8_t*)ARG(c, 5), *xorp = (const uint8_t*)ARG(c, 6);
+    if (w <= 0 || h <= 0 || !andp || !xorp) { SETERR(87); RET(c, 0); return; }
+    int stride = ((w + 15) / 16) * 2;
+    uint32_t* px = calloc((size_t)w * h, 4);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        int a = (andp[y * stride + x / 8] >> (7 - x % 8)) & 1, b = (xorp[y * stride + x / 8] >> (7 - x % 8)) & 1;
+        px[y * w + x] = a ? (b ? 0xff000000u : 0) : (b ? 0xffffffffu : 0xff000000u);
+    }
+    uint8_t* mono = malloc((size_t)stride * h * 2);
+    memcpy(mono, andp, (size_t)stride * h);
+    memcpy(mono + (size_t)stride * h, xorp, (size_t)stride * h);
+    uint64_t r = icon_new(0, w, h, hx, hy, px, 0);
+    icon_obj* o = icon_get(r);
+    if (o) o->mono = mono; else free(mono);
+    RET(c, r);
+}
+static void h_CopyIcon(y0_ctx* c) {
+    pthread_mutex_lock(&icon_m);
+    icon_obj* o = icon_get(c->rcx);
+    if (!o) { pthread_mutex_unlock(&icon_m); SETERR(1402); RET(c, 0); return; }
+    icon_obj t = *o;
+    pthread_mutex_unlock(&icon_m);
+    uint32_t* px = malloc((size_t)t.w * t.h * 4);
+    memcpy(px, t.px, (size_t)t.w * t.h * 4);
+    uint8_t* mono = NULL;
+    size_t ml = (size_t)((t.w + 15) / 16) * 2 * t.h * 2;
+    if (t.mono) { mono = malloc(ml); memcpy(mono, t.mono, ml); }
+    uint64_t r = icon_new(t.icon, t.w, t.h, t.hx, t.hy, px, t.sys);
+    icon_obj* n = icon_get(r);
+    if (n) n->mono = mono; else free(mono);
+    RET(c, r);
+}
+static void h_GetIconInfo(y0_ctx* c) {
+    pthread_mutex_lock(&icon_m);
+    icon_obj* o = icon_get(c->rcx);
+    if (!o || !c->rdx) { pthread_mutex_unlock(&icon_m); SETERR(o ? 998 : 1402); RET(c, 0); return; }
+    icon_obj t = *o;
+    uint32_t* px = malloc((size_t)t.w * t.h * 4);
+    memcpy(px, t.px, (size_t)t.w * t.h * 4);
+    int ms = ((t.w + 15) / 16) * 2;
+    if (t.mono) {
+        uint64_t a[5] = { (uint64_t)t.w, (uint64_t)t.h * 2, 1, 1, (uint64_t)t.mono };
+        uint64_t hm = gdi_call("CreateBitmap", 5, a);
+        pthread_mutex_unlock(&icon_m);
+        free(px);
+        uint8_t* ii = (uint8_t*)c->rdx;
+        *(int32_t*)ii = 0;
+        *(uint32_t*)(ii + 4) = (uint32_t)t.hx;
+        *(uint32_t*)(ii + 8) = (uint32_t)t.hy;
+        *(uint64_t*)(ii + 16) = hm;
+        *(uint64_t*)(ii + 24) = 0;
+        RET(c, 1);
+        return;
+    }
+    pthread_mutex_unlock(&icon_m);
+    uint8_t* m = calloc((size_t)ms, (size_t)t.h);
+    for (int y = 0; y < t.h; y++) for (int x = 0; x < t.w; x++) if (!(px[y * t.w + x] >> 24)) m[y * ms + x / 8] |= (uint8_t)(0x80 >> (x % 8));
+    uint64_t a[5] = { (uint64_t)t.w, (uint64_t)t.h, 1, 1, (uint64_t)m };
+    uint64_t hm = gdi_call("CreateBitmap", 5, a);
+    uint64_t b[5] = { (uint64_t)t.w, (uint64_t)t.h, 1, 32, (uint64_t)px };
+    uint64_t hc = gdi_call("CreateBitmap", 5, b);
+    free(m);
+    free(px);
+    uint8_t* ii = (uint8_t*)c->rdx;
+    *(int32_t*)ii = t.icon;
+    *(uint32_t*)(ii + 4) = (uint32_t)(t.icon ? t.w / 2 : t.hx);
+    *(uint32_t*)(ii + 8) = (uint32_t)(t.icon ? t.h / 2 : t.hy);
+    *(uint64_t*)(ii + 16) = hm;
+    *(uint64_t*)(ii + 24) = hc;
+    RET(c, 1);
+}
+static void h_DrawIconEx(y0_ctx* c) {
+    uint64_t dc = c->rcx;
+    int x = (int)c->rdx, y = (int)c->r8, cx = (int)ARG(c, 4), cy = (int)ARG(c, 5);
+    pthread_mutex_lock(&icon_m);
+    icon_obj* o = icon_get(c->r9);
+    if (!o) { pthread_mutex_unlock(&icon_m); SETERR(1402); RET(c, 0); return; }
+    icon_obj t = *o;
+    uint32_t* px = malloc((size_t)t.w * t.h * 4);
+    for (int i = 0; i < t.w * t.h; i++) {
+        uint32_t p = t.px[i], a = p >> 24;
+        px[i] = a << 24 | ((p >> 16 & 255) * a / 255) << 16 | ((p >> 8 & 255) * a / 255) << 8 | (p & 255) * a / 255;
+    }
+    pthread_mutex_unlock(&icon_m);
+    if (!cx) cx = t.w;
+    if (!cy) cy = t.h;
+    uint8_t bi[40] = { 0 };
+    *(uint32_t*)bi = 40;
+    *(int32_t*)(bi + 4) = t.w;
+    *(int32_t*)(bi + 8) = -t.h;
+    *(uint16_t*)(bi + 12) = 1;
+    *(uint16_t*)(bi + 14) = 32;
+    void* bits = NULL;
+    uint64_t a[6] = { 0, (uint64_t)bi, 0, (uint64_t)&bits, 0, 0 };
+    uint64_t hb = gdi_call("CreateDIBSection", 6, a);
+    if (!hb || !bits) { free(px); SETERR(8); RET(c, 0); return; }
+    memcpy(bits, px, (size_t)t.w * t.h * 4);
+    free(px);
+    uint64_t mdc = gdi_call("CreateCompatibleDC", 1, (uint64_t[1]){ dc });
+    uint64_t old = gdi_call("SelectObject", 2, (uint64_t[2]){ mdc, hb });
+    uint64_t ab[11] = { dc, (uint64_t)x, (uint64_t)y, (uint64_t)cx, (uint64_t)cy, mdc, 0, 0, (uint64_t)t.w, (uint64_t)t.h, 0x01ff0000u };
+    uint64_t r = gdi_call("GdiAlphaBlend", 11, ab);
+    gdi_call("SelectObject", 2, (uint64_t[2]){ mdc, old });
+    gdi_call("DeleteDC", 1, (uint64_t[1]){ mdc });
+    gdi_call("DeleteObject", 1, (uint64_t[1]){ hb });
+    RET(c, r ? 1 : 0);
+}
+static void h_DrawIcon(y0_ctx* c) {
+    uint64_t stk[12] = { 0 };
+    y0_ctx t = *c;
+    t.rsp = (uint64_t)stk;
+    stk[9] = 3;
+    h_DrawIconEx(&t);
+    RET(c, t.rax);
+}
 static uint64_t kcall(const char* name, uint64_t a, uint64_t b) {
     static y0_hostfn fn[8];
     static const char* names[8] = { "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalSize", "GlobalFree" };
@@ -2580,7 +3008,7 @@ const y0_export y0_user32_exports[] = {
     U(RegisterDeviceNotificationW) U(RegisterDeviceNotificationA) U(UnregisterDeviceNotification) U(RegisterPowerSettingNotification)
     U(UnregisterPowerSettingNotification) U(ChangeDisplaySettingsW) U(ChangeDisplaySettingsA) U(ChangeDisplaySettingsExW)
     U(ChangeDisplaySettingsExA) U(MonitorFromWindow) U(MonitorFromPoint) U(MonitorFromRect) U(LoadCursorA) U(LoadIconA) U(LoadImageW)
-    U(LoadImageA) U(SetCursor) U(GetCursor) U(DestroyCursor) U(DestroyIcon) U(CreateIconIndirect) U(CopyIcon) U(GetIconInfo) U(DrawIconEx)
+    U(LoadImageA) U(SetCursor) U(GetCursor) U(DestroyCursor) U(DestroyIcon) U(CreateIconIndirect) U(CopyIcon) U(GetIconInfo) U(DrawIconEx) U(DrawIcon) U(CreateCursor)
     U(MessageBeep) U(LoadStringW) U(LoadStringA) U(LoadAcceleratorsW) U(LoadAcceleratorsA) U(TranslateAcceleratorW) U(TranslateAcceleratorA)
     U(DestroyAcceleratorTable) U(CreateMenu) U(CreatePopupMenu) U(DestroyMenu) U(AppendMenuW) U(AppendMenuA) U(SetMenu) U(DrawMenuBar)
     U(GetMenuItemCount) U(DeleteMenu) U(RemoveMenu) U(MessageBoxW) U(MessageBoxExW) U(MessageBoxExA) U(MessageBoxTimeoutA) U(MessageBoxTimeoutW) U(MessageBoxIndirectA) U(MessageBoxIndirectW) U(OpenClipboard) U(CloseClipboard) U(EmptyClipboard) U(SetClipboardData) U(GetClipboardData) U(IsClipboardFormatAvailable) U(CountClipboardFormats) U(EnumClipboardFormats) U(GetClipboardSequenceNumber) U(GetClipboardOwner) U(GetOpenClipboardWindow) U(RegisterClipboardFormatA) U(RegisterClipboardFormatW) U(GetClipboardFormatNameA) U(GetClipboardFormatNameW) U(GetPriorityClipboardFormat) U(GetMonitorInfoA)
