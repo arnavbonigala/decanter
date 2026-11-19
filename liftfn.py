@@ -402,11 +402,34 @@ class FnLifter:
             for i in self.disasm_range(b, e):
                 insns.append(i)
                 addrs.add(i.address)
+        self.extend_tail(insns, addrs, known_starts)
         insns, addrs = self.add_jt(insns, addrs, known_starts, owner=start)
         eh = bool(func.get("unwind", {}).get("flags", 0) & 3)
         self.seh = eh and self.has_scope_table(func.get("unwind", {}), ranges)
         entry = start if insns and min(i.address for i in insns) < start else None
         return self._emit(name, insns, addrs, known_starts, eh=eh, ranges=ranges, entry=entry)
+
+    def extend_tail(self, insns, addrs, known_starts):
+        if not insns:
+            return
+        last = max(insns, key=lambda i: i.address)
+        if self.strip_hint(last).mnemonic.split()[-1] in ("ret", "retn", "jmp", "ud2", "int3", "hlt"):
+            return
+        text_lo = self.img.base + self.img.text[1]
+        text_hi = text_lo + self.img.text[2]
+        a = last.address + last.size
+        for _ in range(64):
+            if not text_lo <= a < text_hi or a in addrs or (a - self.img.base) in (known_starts or ()):
+                return
+            got = list(self.md.disasm(self.img.code(a, 16), a, count=1))
+            if not got:
+                return
+            i = got[0]
+            insns.append(i)
+            addrs.add(a)
+            if self.strip_hint(i).mnemonic.split()[-1] in ("ret", "retn", "jmp", "ud2", "int3", "hlt"):
+                return
+            a += i.size
 
     def has_scope_table(self, info, ranges):
         hd = info.get("hdata")
