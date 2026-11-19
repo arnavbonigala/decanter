@@ -921,6 +921,38 @@ static uint64_t find_resource(uint64_t module, uint64_t name, uint64_t type, int
     if (!le) { SETERR(1815); return 0; }
     return (uint64_t)(root + *(const uint32_t*)(le + 4));
 }
+static void enum_names(y0_ctx* c, int wide) {
+    uint64_t module = c->rcx, type = c->rdx, fn = c->r8, lp = c->r9;
+    uint16_t tb[256];
+    uint64_t want = wide ? type : (type >> 16 ? 0 : type);
+    if (!wide && type >> 16) { const char* t = (const char*)type; int i = 0; for (; t[i] && i < 255; i++) tb[i] = (uint8_t)t[i]; tb[i] = 0; want = (uint64_t)tb; }
+    const uint8_t* root = res_dir(module);
+    if (!root) { SETERR(1812); RET(c, 0); return; }
+    const uint8_t* e = res_child(root, root, want, 0);
+    if (!e || !(*(const uint32_t*)(e + 4) & 0x80000000u)) { SETERR(1813); RET(c, 0); return; }
+    const uint8_t* d = root + (*(const uint32_t*)(e + 4) & 0x7fffffff);
+    uint16_t nn = *(const uint16_t*)(d + 12), ni = *(const uint16_t*)(d + 14);
+    const uint8_t* x = d + 16;
+    for (int i = 0; i < nn + ni; i++, x += 8) {
+        uint32_t nm = *(const uint32_t*)x;
+        uint64_t name;
+        uint8_t buf[520];
+        if (nm & 0x80000000u) {
+            const uint16_t* s = (const uint16_t*)(root + (nm & 0x7fffffff));
+            uint16_t n = s[0] < 255 ? s[0] : 255;
+            if (wide) { memcpy(buf, s + 1, 2u * n); ((uint16_t*)buf)[n] = 0; }
+            else { for (uint16_t k = 0; k < n; k++) buf[k] = s[1 + k] < 128 ? (uint8_t)s[1 + k] : '?'; buf[n] = 0; }
+            name = (uint64_t)buf;
+        } else name = nm & 0xffff;
+        uint64_t args[4] = { module ? module : y0_main.image_base, type, name, lp };
+        if (!(uint32_t)y0_guest_call(c, fn, 4, args)) { SETERR(15106); RET(c, 0); return; }
+    }
+    RET(c, 1);
+}
+static void h_EnumResourceNamesW(y0_ctx* c) { enum_names(c, 1); }
+static void h_EnumResourceNamesA(y0_ctx* c) { enum_names(c, 0); }
+static void h_EnumResourceNamesExW(y0_ctx* c) { enum_names(c, 1); }
+static void h_EnumResourceNamesExA(y0_ctx* c) { enum_names(c, 0); }
 const void* k32_resource(uint64_t module, uint64_t name, uint64_t type, uint32_t* size) {
     uint64_t e = find_resource(module, name, type, 0, 0);
     if (!e) return NULL;
@@ -1303,7 +1335,7 @@ const y0_export y0_k32_exports[] = {
     X(UnhandledExceptionFilter) X(RaiseException) X(AddVectoredExceptionHandler) X(RemoveVectoredExceptionHandler) X(GetModuleHandleA) X(GetModuleHandleW) X(GetModuleHandleExA) X(GetModuleHandleExW)
     X(GetModuleFileNameA) X(GetModuleFileNameW) X(GetProcAddress) X(LoadLibraryA) X(LoadLibraryW) X(LoadLibraryExA) X(LoadLibraryExW)
     X(FreeLibrary) X(DisableThreadLibraryCalls) X(SetDllDirectoryA) X(SetDllDirectoryW) X(AddDllDirectory) X(RemoveDllDirectory)
-    X(SetDefaultDllDirectories) X(FindResourceW) X(FindResourceA) X(FindResourceExW) X(FindResourceExA) X(LoadResource) X(LockResource)
+    X(SetDefaultDllDirectories) X(EnumResourceNamesW) X(EnumResourceNamesA) X(EnumResourceNamesExW) X(EnumResourceNamesExA) X(FindResourceW) X(FindResourceA) X(FindResourceExW) X(FindResourceExA) X(LoadResource) X(LockResource)
     X(SizeofResource) X(FreeResource) X(GlobalAddAtomA) X(GlobalAddAtomW) X(GlobalFindAtomA) X(GlobalFindAtomW) X(GlobalDeleteAtom)
     X(GlobalGetAtomNameA) X(GlobalGetAtomNameW) X(AddAtomA) X(AddAtomW) X(FindAtomA) X(FindAtomW) X(DeleteAtom)
     X(GetPrivateProfileStringA) X(GetProfileStringA) X(GetPrivateProfileStringW) X(GetPrivateProfileIntA) X(GetPrivateProfileIntW)
