@@ -329,6 +329,12 @@ static void h_D3D11On12CreateDevice(y0_ctx* c) { RET(c, E_NOTIMPL); }
 
 static void h_CertOpenStore(y0_ctx* c) { SETERR(2); RET(c, 0); }
 static void h_CertCloseStore(y0_ctx* c) { RET(c, 1); }
+static uint8_t empty_store[16];
+static void h_CertOpenSystemStoreW(y0_ctx* c) { RET(c, (uint64_t)empty_store); }
+static void h_CertOpenSystemStoreA(y0_ctx* c) { RET(c, (uint64_t)empty_store); }
+static void h_CertEnumCertificatesInStore(y0_ctx* c) { SETERR(0x80092004u); RET(c, 0); }
+static void h_CertFindCertificateInStore(y0_ctx* c) { SETERR(0x80092004u); RET(c, 0); }
+static void h_CertDuplicateCertificateContext(y0_ctx* c) { RET(c, c->rcx); }
 static void h_CertAddEncodedCertificateToStore(y0_ctx* c) { SETERR(0x80092002u); RET(c, 0); }
 static void h_CertGetCertificateChain(y0_ctx* c) { SETERR(0x80092002u); RET(c, 0); }
 static void h_CertVerifyCertificateChainPolicy(y0_ctx* c) { RET(c, 0); }
@@ -407,7 +413,7 @@ const y0_export y0_winextra_exports[] = {
     X("combase", WindowsDuplicateString) X("combase", WindowsGetStringRawBuffer) X("combase", WindowsCompareStringOrdinal)
     X("d3d11", D3D11On12CreateDevice)
     X("crypt32", CertOpenStore) X("crypt32", CertCloseStore) X("crypt32", CertAddEncodedCertificateToStore) X("crypt32", CertGetCertificateChain)
-    X("crypt32", CertVerifyCertificateChainPolicy) X("crypt32", CertFreeCertificateChain) X("crypt32", CertFreeCertificateContext)
+    X("crypt32", CertVerifyCertificateChainPolicy) X("crypt32", CertFreeCertificateChain) X("crypt32", CertFreeCertificateContext) X("crypt32", CertOpenSystemStoreW) X("crypt32", CertOpenSystemStoreA) X("crypt32", CertEnumCertificatesInStore) X("crypt32", CertFindCertificateInStore) X("crypt32", CertDuplicateCertificateContext)
     { "ws2_32", "#53", h_getprotobyname }, X("ws2_32", getprotobyname) { "ws2_32", "#103", h_WSAAsyncGetHostByName }, X("ws2_32", WSAAsyncGetHostByName)
     { "ws2_32", "#108", h_WSACancelAsyncRequest }, X("ws2_32", WSACancelAsyncRequest) X("ws2_32", WSAEventSelect) X("ws2_32", WSAEnumNetworkEvents)
     X("ws2_32", WSASendDisconnect)
