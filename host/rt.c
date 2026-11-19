@@ -15,6 +15,10 @@ void y0_fault(y0_ctx* c, uint64_t va, uint32_t code) {
     y0_trap(c, va, code == 0xC0000094u ? "#DE divide by zero" : code == 0xC0000095u ? "#DE overflow" : code == 0x80000003u ? "int3" : "exception continued");
 }
 
+_Noreturn void y0_fastfail(y0_ctx* c, uint64_t va) {
+    y0_fatal("__fastfail(%llu) at %llx: the program terminated itself (STATUS_STACK_BUFFER_OVERRUN)", (unsigned long long)(uint32_t)c->rcx, (unsigned long long)va);
+}
+
 void y0_cpuid(y0_ctx* c) {
     uint32_t leaf = (uint32_t)c->rax, sub = (uint32_t)c->rcx, a = 0, b = 0, cc = 0, d = 0;
     switch (leaf) {

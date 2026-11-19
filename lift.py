@@ -696,6 +696,12 @@ class Lifter:
             return [f"c->mxcsr=Y0_LD(uint32_t,{self.addr(ops[0], insn)});y0_set_mxcsr(c);"]
         if m == "cpuid":
             return ["y0_cpuid(c);"]
+        if m == "int" and ops and ops[0].type == X.X86_OP_IMM:
+            n = ops[0].imm & 0xff
+            if n == 0x29:
+                return [f"y0_fastfail(c,0x{insn.address:x}ULL);"]
+            code = {0x2c: "0xC0000420u", 0x2d: "0x80000003u", 3: "0x80000003u", 4: "0xC0000095u"}.get(n, "0xC0000005u")
+            return [f"y0_fault(c,0x{insn.address:x}ULL,{code});return;"]
         if m == "int3":
             return [f"y0_fault(c,0x{insn.address:x}ULL,0x80000003u);return;"]
         if m == "rdtsc":

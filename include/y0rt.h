@@ -327,6 +327,7 @@ Y0I y0_xmm y0_pmaddwd(y0_xmm a, y0_xmm b) {
     int32x4_t lo = vmull_s16(vget_low_s16(x), vget_low_s16(y)), hi = vmull_high_s16(x, y);
     return y0_xd(vreinterpretq_u32_s32(vpaddq_s32(lo, hi)));
 }
+_Noreturn void y0_fastfail(y0_ctx *c, uint64_t va);
 #define Y0_FTOP(c) (*(uint32_t *)((c)->x87 + 64))
 Y0I double *y0_st(y0_ctx *c, int i) { return &((double *)c->x87)[(Y0_FTOP(c) + (uint32_t)i) & 7]; }
 Y0I void y0_fpush(y0_ctx *c, double v) { Y0_FTOP(c) = (Y0_FTOP(c) - 1) & 7; *y0_st(c, 0) = v; }
