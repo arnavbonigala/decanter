@@ -31,7 +31,7 @@ def call_targets(insns, base, text_lo, text_hi):
             t = i.operands[0].imm
             if text_lo <= t < text_hi:
                 out.add(t - base)
-        if i.mnemonic in CFLOW and i.mnemonic == "jmp" and i.operands and i.operands[0].type == X.X86_OP_IMM:
+        if i.mnemonic.startswith("j") and i.operands and i.operands[0].type == X.X86_OP_IMM:
             t = i.operands[0].imm
             if text_lo <= t < text_hi and t not in own:
                 out.add(t - base)
