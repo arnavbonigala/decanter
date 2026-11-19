@@ -401,9 +401,6 @@ static void h_getprotobyname(y0_ctx* c) {
 }
 static void h_WSAAsyncGetHostByName(y0_ctx* c) { RET(c, 0); }
 static void h_WSACancelAsyncRequest(y0_ctx* c) { RET(c, SOCKET_ERROR); }
-static void h_WSAEventSelect(y0_ctx* c) { RET(c, SOCKET_ERROR); }
-static void h_WSAEnumNetworkEvents(y0_ctx* c) { RET(c, SOCKET_ERROR); }
-static void h_WSASendDisconnect(y0_ctx* c) { RET(c, SOCKET_ERROR); }
 
 static void h_DwmSetWindowAttribute(y0_ctx* c) { RET(c, 0); }
 static void h_DwmIsCompositionEnabled(y0_ctx* c) { if (c->rcx) *(uint32_t*)c->rcx = 1; RET(c, 0); }
@@ -462,8 +459,8 @@ const y0_export y0_winextra_exports[] = {
     X("combase", WindowsDuplicateString) X("combase", WindowsGetStringRawBuffer) X("combase", WindowsCompareStringOrdinal)
     X("d3d11", D3D11On12CreateDevice)
     { "ws2_32", "#53", h_getprotobyname }, X("ws2_32", getprotobyname) { "ws2_32", "#103", h_WSAAsyncGetHostByName }, X("ws2_32", WSAAsyncGetHostByName)
-    { "ws2_32", "#108", h_WSACancelAsyncRequest }, X("ws2_32", WSACancelAsyncRequest) X("ws2_32", WSAEventSelect) X("ws2_32", WSAEnumNetworkEvents)
-    X("ws2_32", WSASendDisconnect)
+    { "ws2_32", "#108", h_WSACancelAsyncRequest }, X("ws2_32", WSACancelAsyncRequest)
+   
     X("comctl32", InitCommonControlsEx) X("comctl32", InitCommonControls)
     X("dwmapi", DwmSetWindowAttribute) X("dwmapi", DwmGetWindowAttribute) X("dwmapi", DwmIsCompositionEnabled) X("dwmapi", DwmFlush)
     X("dwmapi", DwmEnableBlurBehindWindow) X("dwmapi", DwmGetColorizationColor) X("user32", ChangeWindowMessageFilterEx) X("user32", ChangeWindowMessageFilter)

@@ -478,6 +478,27 @@ static void h_WriteFileEx(y0_ctx* c) {
     if (ok) k32_queue_apc(k32_self(), ARG(c, 4), 0, put, c->r9);
     RET(c, ok);
 }
+uint32_t k32_status_error(uint32_t st) {
+    switch (st) {
+    case 0: return 0;
+    case 0x103: return 996;
+    case 0xC0000011u: return 38;
+    case 0xC0000120u: return 995;
+    case 0xC000020Du: return 64;
+    case 0xC0000236u: return 1225;
+    case 0xC0000241u: return 1236;
+    case 0xC000023Cu: return 1231;
+    case 0xC000023Du: return 1232;
+    case 0xC00000B5u: return 121;
+    case 0xC000020Au: return 52;
+    case 0x80000005u: return 234;
+    case 0xC000000Du: return 87;
+    case 0xC0000008u: return 6;
+    case 0xC00000B0u: return 109;
+    case 0xC000014Bu: return 109;
+    default: return 31;
+    }
+}
 static void h_GetOverlappedResult(y0_ctx* c) {
     uint64_t ov = c->rdx;
     uint32_t st = (uint32_t)*(uint64_t*)ov;
@@ -488,8 +509,7 @@ static void h_GetOverlappedResult(y0_ctx* c) {
     }
     if (c->r8) *(uint32_t*)c->r8 = (uint32_t)*(uint64_t*)(ov + 8);
     if (st == 0x103) { SETERR(996); RET(c, 0); return; }
-    if (st == 0xC0000011u) { SETERR(38); RET(c, 0); return; }
-    if (st) { SETERR(31); RET(c, 0); return; }
+    if (st) { SETERR(k32_status_error(st)); RET(c, 0); return; }
     RET(c, 1);
 }
 static void h_GetOverlappedResultEx(y0_ctx* c) { c->r9 = 1; h_GetOverlappedResult(c); }
@@ -558,6 +578,8 @@ static void h_GetQueuedCompletionStatus(y0_ctx* c) {
     *(uint32_t*)c->rdx = (uint32_t)pk[2];
     *(uint64_t*)c->r8 = pk[0];
     *(uint64_t*)c->r9 = pk[1];
+    uint32_t st = pk[1] && (pk[2] >> 32) ? (uint32_t)*(uint64_t*)pk[1] : 0;
+    if (st) { SETERR(k32_status_error(st)); RET(c, 0); return; }
     RET(c, 1);
 }
 static void h_GetQueuedCompletionStatusEx(y0_ctx* c) {

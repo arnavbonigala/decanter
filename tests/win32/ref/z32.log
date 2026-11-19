@@ -67,4 +67,41 @@ caps bad flags 160
 rumble valid 1
 headset battery valid 1
 battery 9 160
+== winsock
+ws size 44
+select listener 0
+blocking after select -1 err 10022
+select client 0
+connect nonblocking -1 err 10035
+client events 12 connect err 0
+listener events 8
+accepted 1
+client read event 1
+no repeat before recv 0
+recv 2
+read rearmed 1
+recv rest 1
+recv empty -1 err 10035
+close event 20 err 0
+get acceptex 0 n 8
+bogus guid -1 err 10022
+have all 1
+assoc listener 1
+acceptex pending 0 err 997
+connectex unbound 0 err 10022
+connectex 1
+completions 3
+sockaddrs local 16 2 remote 16 7f000001
+local port matches 1
+recv immediate 0 bytes 5 hello
+immediate completion queued 1 key 2 bytes 5
+recv pending -1 err 997
+pending completion 1 key 2 bytes 3 same 1
+overlapped result 1 bytes 3
+cancel 1
+cancel completion 0 err 995
+eof via event wait 0
+eof result 1 bytes 0
+async select 0
+async message 108
 == done

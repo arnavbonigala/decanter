@@ -113,6 +113,7 @@ void k32_winpath(const char* in, char* out, size_t cap);
 uint32_t k32_errno(int e);
 uint64_t k32_filetime_now(void);
 uint32_t k32_drain_pool(void);
+uint32_t k32_status_error(uint32_t st);
 
 #define INVALID_HANDLE 0xffffffffffffffffull
 #define W2U(src, dst) char dst[1024]; k32_w2u((const uint16_t*)(src), dst, sizeof dst)
