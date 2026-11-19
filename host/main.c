@@ -246,6 +246,7 @@ static void crash(int sig, siginfo_t* si, void* uc) {
     void* frames[64];
     int k = backtrace(frames, 64);
     backtrace_symbols_fd(frames, k, 2);
+    if (getenv("Y0_CRASH_PAUSE")) { char m[64]; int l = snprintf(m, sizeof m, "[y0 crash] paused, pid %d\n", getpid()); write(2, m, (size_t)l); for (;;) pause(); }
     _exit(128 + sig);
 }
 
