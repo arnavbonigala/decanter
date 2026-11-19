@@ -185,11 +185,13 @@ void y0_unwind_ex(y0_ctx* c) {
     (void)orig;
     *(uint64_t*)(ctx + CTX_RAX) = retval;
     *(uint64_t*)(ctx + CTX_RIP) = target_ip;
+    uint64_t low_sp = c->rsp;
     apply_context(c, ctx);
     free(prev);
     ndisp = 0;
     if (*(uint32_t*)rec == 0x80000029u && *(uint32_t*)(rec + 24) >= 1) {
         uint64_t cb = *(uint64_t*)(rec + 32), a[1] = { (uint64_t)rec };
+        c->rsp = (low_sp - 0x100) & ~15ull;
         y0_cont_push(ctx);
         target_ip = y0_guest_call(c, cb, 1, a);
         y0_cont_pop();
