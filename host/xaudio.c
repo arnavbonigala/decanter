@@ -300,6 +300,9 @@ static OSStatus render(void* ref, AudioUnitRenderActionFlags* fl, const AudioTim
         if (ring_r < w) { uint64_t r = ring_r % RING; out[2 * i] = ring[2 * r]; out[2 * i + 1] = ring[2 * r + 1]; ring_r++; }
         else out[2 * i] = out[2 * i + 1] = 0;
     }
+    static int mute = -1;
+    if (mute < 0) mute = getenv("Y0_MUTE") != NULL;
+    if (mute) memset(out, 0, (size_t)frames * 2 * sizeof *out);
     return noErr;
 }
 

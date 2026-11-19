@@ -243,6 +243,7 @@ def smoke(p, out, secs, log, shot):
     env["Y0_EXE_NAME"] = p["exe"].replace("\\", "/")
     env.setdefault("Y0_HEADLESS", "1")
     env.setdefault("Y0_NO_DISCORD", "1")
+    env.setdefault("Y0_MUTE", "1")
     env["Y0_SHOT"] = shot
     if os.path.exists(shot):
         os.remove(shot)

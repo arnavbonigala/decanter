@@ -235,6 +235,7 @@ static void h_waveOutOpen(y0_ctx* c) {
     pthread_cond_init(&w->cv, NULL);
     w->tail = &w->head;
     if (AudioQueueNewOutput(&d, wo_aq_cb, w, NULL, kCFRunLoopCommonModes, 0, &w->q)) { free(w); RET(c, 1); return; }
+    if (getenv("Y0_MUTE")) AudioQueueSetParameter(w->q, kAudioQueueParam_Volume, 0);
     if (w->cbtype == 3) k32_start_host_thread(wo_notify_main, w);
     *(uint64_t*)c->rcx = (uint64_t)w;
     if (w->cbtype == 1) y0_post_message(w->cb, 0x3bb, (uint64_t)w, 0);

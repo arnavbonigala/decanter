@@ -307,6 +307,9 @@ static OSStatus pull(void* ref, AudioUnitRenderActionFlags* fl, const AudioTimeS
     k->rd = (k->rd + take) % k->frames;
     atomic_fetch_sub(&k->pad, take);
     atomic_fetch_add(&k->played, take);
+    static int mute = -1;
+    if (mute < 0) mute = getenv("Y0_MUTE") != NULL;
+    if (mute) memset(out, z, (size_t)n * k->bpf);
     if (k->event) signal_event(k->event);
     return 0;
 }
