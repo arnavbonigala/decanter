@@ -103,6 +103,13 @@ static uint64_t mono100(void) {
 static void h_QueryPerformanceCounter(y0_ctx* c) { *(int64_t*)c->rcx = (int64_t)mono100(); RET(c, 1); }
 static uint64_t ms_now(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1000000ull; }
 static void h_GetTickCount(y0_ctx* c) { RET(c, (uint32_t)ms_now()); }
+static void h_MulDiv(y0_ctx* c) {
+    int64_t a = (int32_t)c->rcx, b = (int32_t)c->rdx, d = (int32_t)c->r8;
+    if (!d) { RET(c, (uint32_t)-1); return; }
+    if (d < 0) { a = -a; d = -d; }
+    int64_t p = a * b, r = (p < 0 ? p - d / 2 : p + d / 2) / d;
+    RET(c, (uint32_t)(r > INT32_MAX || r < INT32_MIN ? -1 : (int32_t)r));
+}
 static void h_GetTickCount64(y0_ctx* c) { RET(c, ms_now()); }
 static void h_QueryUnbiasedInterruptTime(y0_ctx* c) { *(uint64_t*)c->rcx = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 100; RET(c, 1); }
 static void h_QueryInterruptTime(y0_ctx* c) { *(uint64_t*)c->rcx = clock_gettime_nsec_np(CLOCK_MONOTONIC) / 100; }
@@ -397,7 +404,7 @@ static void h_EnumDynamicTimeZoneInformation(y0_ctx* c) {
 const y0_export y0_k32time_exports[] = {
     X(SystemTimeToFileTime) X(FileTimeToSystemTime) X(GetSystemTimeAsFileTime) X(GetSystemTimePreciseAsFileTime) X(GetSystemTime)
     X(GetLocalTime) X(SetSystemTime) X(SetLocalTime) X(FileTimeToLocalFileTime) X(LocalFileTimeToFileTime) X(CompareFileTime)
-    X(FileTimeToDosDateTime) X(DosDateTimeToFileTime) X(QueryPerformanceFrequency) X(QueryPerformanceCounter) X(GetTickCount)
+    X(FileTimeToDosDateTime) X(DosDateTimeToFileTime) X(QueryPerformanceFrequency) X(QueryPerformanceCounter) X(GetTickCount) X(MulDiv)
     X(GetTickCount64) X(QueryUnbiasedInterruptTime) X(QueryInterruptTime) X(QueryInterruptTimePrecise) X(QueryUnbiasedInterruptTimePrecise)
     X(GetSystemTimeAdjustment) X(GetSystemTimes) X(GetTimeZoneInformation) X(GetDynamicTimeZoneInformation)
     X(GetTimeZoneInformationForYear) X(SystemTimeToTzSpecificLocalTime) X(TzSpecificLocalTimeToSystemTime)
