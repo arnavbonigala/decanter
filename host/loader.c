@@ -17,6 +17,7 @@ _Noreturn void y0_fatal(const char* fmt, ...) {
     fprintf(stderr, "\n");
     va_end(ap);
     fflush(stderr);
+    if (getenv("Y0_CRASH_PAUSE")) { fprintf(stderr, "[y0 fatal] paused, pid %d\n", getpid()); for (;;) pause(); }
     _exit(70);
 }
 
@@ -117,7 +118,7 @@ static int map_image(const char* path, y0_image* img, uint64_t at) {
             extern int _NSGetExecutablePath(char*, uint32_t*);
             if (!_NSGetExecutablePath(path, &len)) execv(path, argv);
         }
-        y0_fatal("could not map image at preferred base 0x%llx (got %p)", (unsigned long long)img->image_base, base);
+        y0_fatal("could not map %s at 0x%llx (got %p)", path, (unsigned long long)(uint64_t)want, base);
     }
     img->base = base;
     memcpy(base, file, hdrsz);
