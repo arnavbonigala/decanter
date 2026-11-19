@@ -47,7 +47,7 @@ static int16_t axis(float v) {
     if (v < -1) v = -1;
     return (int16_t)(v >= 0 ? v * 32767.0f : v * 32768.0f);
 }
-static int read_pad(uint32_t i, uint8_t* s, int guide) {
+static int read_pad_en(uint32_t i, uint8_t* s, int guide, int en) {
     GCController* g = pad(i);
     GCExtendedGamepad* e = g.extendedGamepad;
     if (!e) return 0;
@@ -67,25 +67,37 @@ static int read_pad(uint32_t i, uint8_t* s, int guide) {
     if (e.buttonB.pressed) b |= 0x2000;
     if (e.buttonX.pressed) b |= 0x4000;
     if (e.buttonY.pressed) b |= 0x8000;
-    if (!enabled) b = 0;
+    if (!en) b = 0;
     uint8_t gp[12];
     memcpy(gp, &b, 2);
-    gp[2] = enabled ? (uint8_t)(e.leftTrigger.value * 255.0f + 0.5f) : 0;
-    gp[3] = enabled ? (uint8_t)(e.rightTrigger.value * 255.0f + 0.5f) : 0;
+    gp[2] = en ? (uint8_t)(e.leftTrigger.value * 255.0f + 0.5f) : 0;
+    gp[3] = en ? (uint8_t)(e.rightTrigger.value * 255.0f + 0.5f) : 0;
     int16_t ax[4] = { 0, 0, 0, 0 };
-    if (enabled) {
+    if (en) {
         ax[0] = axis(e.leftThumbstick.xAxis.value);
         ax[1] = axis(e.leftThumbstick.yAxis.value);
         ax[2] = axis(e.rightThumbstick.xAxis.value);
         ax[3] = axis(e.rightThumbstick.yAxis.value);
     }
     memcpy(gp + 4, ax, 8);
+    if (guide > 1) { memcpy(s + 4, gp, 12); return 1; }
     pthread_mutex_lock(&xm);
     if (memcmp(last[i], gp, 12)) { memcpy(last[i], gp, 12); packet[i]++; }
     uint32_t pk = packet[i];
     pthread_mutex_unlock(&xm);
     memcpy(s, &pk, 4);
     memcpy(s + 4, gp, 12);
+    return 1;
+}
+static int read_pad(uint32_t i, uint8_t* s, int guide) { return read_pad_en(i, s, guide, enabled); }
+int y0_pad_raw(uint32_t i, uint8_t* gp, char* name, int cap) {
+    uint8_t s[16];
+    if (!read_pad_en(i, s, 2, 1)) return 0;
+    memcpy(gp, s + 4, 12);
+    if (name && cap > 0) {
+        GCController* g = pad(i);
+        snprintf(name, (size_t)cap, "%s", g.vendorName ? g.vendorName.UTF8String : "Controller");
+    }
     return 1;
 }
 static void get_state(y0_ctx* c, int guide) {

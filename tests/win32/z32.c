@@ -10,6 +10,8 @@
 #include <mmreg.h>
 #include <xinput.h>
 #include <shellapi.h>
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>
 int WINAPI MessageBoxTimeoutA(HWND, LPCSTR, LPCSTR, UINT, WORD, DWORD);
 
 #ifdef __MINGW32__
@@ -759,6 +761,82 @@ static void test_rawinput(void) {
     DestroyWindow(w);
 }
 
+static int di_count;
+static BOOL CALLBACK di_enum_dev(LPCDIDEVICEINSTANCEW i, LPVOID r) { if (GET_DIDEVICE_TYPE(i->dwDevType) == DI8DEVTYPE_KEYBOARD || GET_DIDEVICE_TYPE(i->dwDevType) == DI8DEVTYPE_MOUSE) ++*(int*)r; di_count++; return DIENUM_CONTINUE; }
+static int di_axes, di_buttons, di_first_ofs = -1;
+static BOOL CALLBACK di_enum_obj(LPCDIDEVICEOBJECTINSTANCEW o, LPVOID r) {
+    if (o->dwType & DIDFT_AXIS) di_axes++;
+    if (o->dwType & DIDFT_BUTTON) di_buttons++;
+    if (di_first_ofs < 0) di_first_ofs = (int)o->dwOfs;
+    return DIENUM_CONTINUE;
+}
+static void test_dinput(void) {
+    IDirectInput8W* di = NULL;
+    L("create old %lx", (unsigned long)DirectInput8Create(GetModuleHandleA(NULL), 0x700, &IID_IDirectInput8W, (void**)&di, NULL));
+    L("create new %lx", (unsigned long)DirectInput8Create(GetModuleHandleA(NULL), 0x900, &IID_IDirectInput8W, (void**)&di, NULL));
+    L("create bad iid %lx", (unsigned long)DirectInput8Create(GetModuleHandleA(NULL), 0x800, &GUID_SysMouse, (void**)&di, NULL));
+    L("create null hinst %lx", (unsigned long)DirectInput8Create(NULL, 0x800, &IID_IDirectInput8W, (void**)&di, NULL));
+    L("create %lx", (unsigned long)DirectInput8Create(GetModuleHandleA(NULL), 0x800, &IID_IDirectInput8W, (void**)&di, NULL));
+    if (!di) return;
+    int sys = 0;
+    di_count = 0;
+    L("enum bad class %lx", (unsigned long)IDirectInput8_EnumDevices(di, 99, di_enum_dev, &sys, 0));
+    L("enum keyboards %lx found %d", (unsigned long)IDirectInput8_EnumDevices(di, DI8DEVCLASS_KEYBOARD, di_enum_dev, &sys, DIEDFL_ATTACHEDONLY), sys >= 1);
+    L("status kbd %lx bogus %lx", (unsigned long)IDirectInput8_GetDeviceStatus(di, &GUID_SysKeyboard), (unsigned long)IDirectInput8_GetDeviceStatus(di, &IID_IDirectInput8W));
+    IDirectInputDevice8W* kb = NULL, *bad = (IDirectInputDevice8W*)1;
+    L("create bogus %lx out null %d", (unsigned long)IDirectInput8_CreateDevice(di, &IID_IDirectInput8W, &bad, NULL), bad == NULL);
+    L("create kbd %lx", (unsigned long)IDirectInput8_CreateDevice(di, &GUID_SysKeyboard, &kb, NULL));
+    BYTE keys[256];
+    L("state no format %lx", (unsigned long)IDirectInputDevice8_GetDeviceState(kb, 256, keys));
+    L("acquire no format %lx", (unsigned long)IDirectInputDevice8_Acquire(kb));
+    L("coop bad %lx", (unsigned long)IDirectInputDevice8_SetCooperativeLevel(kb, NULL, DISCL_EXCLUSIVE | DISCL_NONEXCLUSIVE | DISCL_BACKGROUND));
+    L("coop kbd excl bg %lx", (unsigned long)IDirectInputDevice8_SetCooperativeLevel(kb, GetDesktopWindow(), DISCL_EXCLUSIVE | DISCL_BACKGROUND));
+    L("coop ok %lx", (unsigned long)IDirectInputDevice8_SetCooperativeLevel(kb, NULL, DISCL_NONEXCLUSIVE | DISCL_BACKGROUND));
+    L("format kbd %lx", (unsigned long)IDirectInputDevice8_SetDataFormat(kb, &c_dfDIKeyboard));
+    DIPROPDWORD pd = { { sizeof pd, sizeof pd.diph, 0, DIPH_DEVICE }, 0 };
+    L("get buffer %lx %lu", (unsigned long)IDirectInputDevice8_GetProperty(kb, DIPROP_BUFFERSIZE, &pd.diph), pd.dwData);
+    pd.dwData = 32;
+    L("set buffer %lx", (unsigned long)IDirectInputDevice8_SetProperty(kb, DIPROP_BUFFERSIZE, &pd.diph));
+    DIPROPDWORD badh = { { sizeof badh, 8, 0, DIPH_DEVICE }, 0 };
+    L("prop bad header %lx", (unsigned long)IDirectInputDevice8_GetProperty(kb, DIPROP_BUFFERSIZE, &badh.diph));
+    HANDLE ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+    L("event %lx", (unsigned long)IDirectInputDevice8_SetEventNotification(kb, ev));
+    L("acquire %lx again %lx", (unsigned long)IDirectInputDevice8_Acquire(kb), (unsigned long)IDirectInputDevice8_Acquire(kb));
+    L("event while acquired %lx", (unsigned long)IDirectInputDevice8_SetEventNotification(kb, NULL));
+    L("buffer while acquired %lx", (unsigned long)IDirectInputDevice8_SetProperty(kb, DIPROP_BUFFERSIZE, &pd.diph));
+    L("state wrong size %lx", (unsigned long)IDirectInputDevice8_GetDeviceState(kb, 100, keys));
+    L("state %lx", (unsigned long)IDirectInputDevice8_GetDeviceState(kb, 256, keys));
+    L("poll %lx", (unsigned long)IDirectInputDevice8_Poll(kb));
+    DIDEVICEOBJECTDATA od[8];
+    DWORD n = 8;
+    L("data %lx n %lu", (unsigned long)IDirectInputDevice8_GetDeviceData(kb, sizeof od[0], od, &n, 0), n);
+    n = 8;
+    L("data bad size %lx", (unsigned long)IDirectInputDevice8_GetDeviceData(kb, 7, od, &n, 0));
+    di_axes = di_buttons = 0;
+    di_first_ofs = -1;
+    L("enum kbd buttons %lx", (unsigned long)IDirectInputDevice8_EnumObjects(kb, di_enum_obj, NULL, DIDFT_BUTTON));
+    L("kbd axes %d has keys %d first ofs %d", di_axes, di_buttons > 80, di_first_ofs);
+    DIDEVCAPS kc = { sizeof kc };
+    L("caps kbd %lx flags %lx type %lx axes %lu", (unsigned long)IDirectInputDevice8_GetCapabilities(kb, &kc), kc.dwFlags, kc.dwDevType, kc.dwAxes);
+    DIDEVCAPS badc = { 12 };
+    L("caps bad %lx", (unsigned long)IDirectInputDevice8_GetCapabilities(kb, &badc));
+    DIDEVICEOBJECTINSTANCEW oi = { sizeof oi };
+    L("objinfo esc %lx ofs %lu type %lx", (unsigned long)IDirectInputDevice8_GetObjectInfo(kb, &oi, DIK_ESCAPE, DIPH_BYOFFSET), oi.dwOfs, oi.dwType & 0xff);
+    L("objinfo bogus %lx", (unsigned long)IDirectInputDevice8_GetObjectInfo(kb, &oi, 999, DIPH_BYOFFSET));
+    DIPROPRANGE rg = { { sizeof rg, sizeof rg.diph, DIK_A, DIPH_BYOFFSET }, 0, 0 };
+    L("key range %lx", (unsigned long)IDirectInputDevice8_GetProperty(kb, DIPROP_RANGE, &rg.diph));
+    DIDEVICEINSTANCEW dvi = { sizeof dvi };
+    L("devinfo %lx type %lx size %d", (unsigned long)IDirectInputDevice8_GetDeviceInfo(kb, &dvi), dvi.dwDevType, (int)sizeof dvi);
+    DIEFFECT eff = { sizeof eff };
+    LPDIRECTINPUTEFFECT fx = (LPDIRECTINPUTEFFECT)1;
+    L("kbd effect %lx out null %d", (unsigned long)IDirectInputDevice8_CreateEffect(kb, &GUID_ConstantForce, &eff, &fx, NULL), fx == NULL);
+    L("unacquire %lx again %lx", (unsigned long)IDirectInputDevice8_Unacquire(kb), (unsigned long)IDirectInputDevice8_Unacquire(kb));
+    L("poll unacquired %lx", (unsigned long)IDirectInputDevice8_Poll(kb));
+    IDirectInputDevice8_Release(kb);
+    IDirectInput8_Release(di);
+    CloseHandle(ev);
+}
+
 int main(void) {
     lg = CreateFileA("z32.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     L("== x3daudio");
@@ -777,6 +855,8 @@ int main(void) {
     test_cursor();
     L("== rawinput");
     test_rawinput();
+    L("== dinput");
+    test_dinput();
     L("== done");
     CloseHandle(lg);
     return 0;

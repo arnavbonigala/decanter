@@ -173,4 +173,44 @@ data bad handle -1 err 6
 data bad header -1 err 87
 buffer empty 0 size 0
 sizes header 24 mouse 48 kbd 40
+== dinput
+create old 80070481
+create new 8007047e
+create bad iid 80004002
+create null hinst 80070057
+create 0
+enum bad class 80070057
+enum keyboards 0 found 1
+status kbd 0 bogus 80040154
+create bogus 80040154 out null 1
+create kbd 0
+state no format 8007000c
+acquire no format 80070057
+coop bad 80070057
+coop kbd excl bg 80004001
+coop ok 0
+format kbd 0
+get buffer 0 0
+set buffer 0
+prop bad header 80070057
+event 0
+acquire 0 again 1
+event while acquired 800700aa
+buffer while acquired 800700aa
+state wrong size 80070057
+state 0
+poll 1
+data 0 n 0
+data bad size 80070057
+enum kbd buttons 0
+kbd axes 0 has keys 1 first ofs 1
+caps kbd 0 flags 5 type 413 axes 0
+caps bad 80070057
+objinfo esc 0 ofs 1 type 4
+objinfo bogus 80070002
+key range 80004001
+devinfo 0 type 413 size 1100
+kbd effect 80004001 out null 1
+unacquire 0 again 1
+poll unacquired 8007000c
 == done
