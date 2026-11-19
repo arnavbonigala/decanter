@@ -279,6 +279,8 @@ static void app_init(void) {
     if (done) return;
     done = 1;
     [NSApplication sharedApplication];
+    static id activity;
+    activity = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical reason:@"game"];
     headless = getenv("Y0_HEADLESS") != NULL;
     [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification* n) { update_rel(NULL); }];
     [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillExitFullScreenNotification object:nil queue:nil usingBlock:^(NSNotification* n) { update_rel(NULL); }];

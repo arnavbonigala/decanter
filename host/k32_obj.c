@@ -423,6 +423,7 @@ static uint64_t mono_ns(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC); }
 
 static void* timer_main(void* arg) {
     (void)arg;
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     pthread_mutex_lock(&k32_dlk);
     for (;;) {
         uint64_t now = mono_ns();
