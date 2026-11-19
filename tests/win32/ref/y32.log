@@ -60,4 +60,47 @@ geo nation 3 94
 norm nfc 0
 norm nfd 1
 norm plain 1
+== fp
+controlfp default 8001f
+chop 300
+round down 100
+rint down 2 -3
+fegetround 0
+fesetround up 0 now 200
+rint up 3 -2
+fesetround bad 1
+rint near 2
+denormal kept 1
+flush 1000000
+denormal flushed 1
+controlfp_s pc 0
+controlfp_s ok 0 cw 8001f
+status inexact 1
+clearfp had inexact 1
+status clear 0
+fetest 0
+raised 8
+fesetenv restored 0
+after fpreset 8001f
+== signal
+signal old 0
+raise 0 seen 2
+handler reset 1
+bad signal 1 errno 22
+bad raise -1
+raise fpe 0 seen 8 code 8c
+fpe stays 0
+ignored raise 0
+== sched
+prio highest 1 get 2
+prio bad 0 err 87
+bg begin 1
+bg again 0 err 400
+bg end 1
+bg end again 0 err 401
+class high 1 get 80
+class bad 0 err 87
+exec display 80000000
+exec clear 80000002
+exec bad 0
 == done

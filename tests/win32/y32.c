@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <float.h>
+#include <fenv.h>
+#include <math.h>
+#include <signal.h>
 
 static FILE* lg;
 #define L(...) (fprintf(lg, __VA_ARGS__), fputc('\n', lg))
@@ -103,12 +107,131 @@ static void test_nls(void) {
     L("norm plain %d", IsNormalizedString(NormalizationC, L"abc", 3));
 }
 
+static int sig_seen, fpe_code;
+static void on_int(int s) { sig_seen = s; }
+static void on_fpe(int s, int code) { sig_seen = s; fpe_code = code; }
+typedef int (*fe_i)(int);
+typedef int (*fe_v)(void);
+typedef int (*fe_p)(fenv_t*);
+typedef int (*fe_cp)(const fenv_t*);
+static fe_i p_fesetround, p_fetestexcept, p_feclearexcept;
+static fe_v p_fegetround;
+static fe_p p_fegetenv;
+static fe_cp p_fesetenv;
+#undef FE_UPWARD
+#undef FE_DOWNWARD
+#undef FE_TONEAREST
+#undef FE_DIVBYZERO
+#undef FE_ALL_EXCEPT
+#define FE_UPWARD 0x200
+#define FE_DOWNWARD 0x100
+#define FE_TONEAREST 0
+#define FE_DIVBYZERO 0x8
+#define FE_ALL_EXCEPT 0x1f
+#define fesetround p_fesetround
+#define fetestexcept p_fetestexcept
+#define feclearexcept p_feclearexcept
+#define fegetround p_fegetround
+#define fegetenv p_fegetenv
+#define fesetenv p_fesetenv
+static void test_fp(void) {
+    HMODULE u = GetModuleHandleA("ucrtbase.dll");
+    if (!u) u = LoadLibraryA("ucrtbase.dll");
+    p_fesetround = (fe_i)GetProcAddress(u, "fesetround");
+    p_fetestexcept = (fe_i)GetProcAddress(u, "fetestexcept");
+    p_feclearexcept = (fe_i)GetProcAddress(u, "feclearexcept");
+    p_fegetround = (fe_v)GetProcAddress(u, "fegetround");
+    p_fegetenv = (fe_p)GetProcAddress(u, "fegetenv");
+    p_fesetenv = (fe_cp)GetProcAddress(u, "fesetenv");
+    L("controlfp default %x", _controlfp(0, 0));
+    L("chop %x", _controlfp(_RC_CHOP, _MCW_RC) & _MCW_RC);
+    L("round down %x", _controlfp(_RC_DOWN, _MCW_RC) & _MCW_RC);
+    volatile double x = 2.5, y = -2.5;
+    L("rint down %d %d", (int)rint(x), (int)rint(y));
+    _controlfp(_RC_NEAR, _MCW_RC);
+    L("fegetround %x", fegetround());
+    L("fesetround up %d now %x", fesetround(FE_UPWARD), fegetround());
+    L("rint up %d %d", (int)rint(x), (int)rint(y));
+    L("fesetround bad %d", fesetround(12345));
+    fesetround(FE_TONEAREST);
+    L("rint near %d", (int)rint(x));
+    volatile double tiny = 1e-310, one = 1.0;
+    L("denormal kept %d", tiny * one != 0);
+    L("flush %x", _controlfp(_DN_FLUSH, _MCW_DN) & _MCW_DN);
+    L("denormal flushed %d", tiny * one == 0);
+    _controlfp(_DN_SAVE, _MCW_DN);
+    unsigned int cw = 0;
+    L("controlfp_s pc %d", _controlfp_s(&cw, _PC_24, _MCW_PC));
+    L("controlfp_s ok %d cw %x", _controlfp_s(&cw, 0, 0), cw);
+    _clearfp();
+    volatile double three = 3.0;
+    volatile double q = one / three;
+    (void)q;
+    L("status inexact %d", (_statusfp() & _SW_INEXACT) != 0);
+    L("clearfp had inexact %d", (_clearfp() & _SW_INEXACT) != 0);
+    L("status clear %x", _statusfp() & 0x1f);
+    L("fetest %x", fetestexcept(FE_ALL_EXCEPT));
+    volatile double zero = 0.0;
+    volatile double inf = one / zero;
+    (void)inf;
+    L("raised %x", fetestexcept(FE_ALL_EXCEPT));
+    feclearexcept(FE_ALL_EXCEPT);
+    fenv_t env;
+    fegetenv(&env);
+    fesetround(FE_DOWNWARD);
+    fesetenv(&env);
+    L("fesetenv restored %x", fegetround());
+    _fpreset();
+    L("after fpreset %x", _controlfp(0, 0));
+}
+static void test_signal(void) {
+    L("signal old %d", (int)(INT_PTR)signal(SIGINT, on_int));
+    L("raise %d seen %d", raise(SIGINT), sig_seen);
+    L("handler reset %d", signal(SIGINT, SIG_DFL) == SIG_DFL);
+    errno = 0;
+    L("bad signal %d errno %d", signal(99, on_int) == SIG_ERR, errno);
+    L("bad raise %d", raise(99));
+    signal(SIGFPE, (void (*)(int))on_fpe);
+    sig_seen = 0;
+    L("raise fpe %d seen %d code %x", raise(SIGFPE), sig_seen, fpe_code);
+    L("fpe stays %d", signal(SIGFPE, SIG_DFL) == (void (*)(int))on_fpe);
+    signal(SIGTERM, SIG_IGN);
+    L("ignored raise %d", raise(SIGTERM));
+}
+static void test_sched(void) {
+    HANDLE t = GetCurrentThread();
+    L("prio highest %d get %d", SetThreadPriority(t, THREAD_PRIORITY_HIGHEST), GetThreadPriority(t));
+    SetLastError(0);
+    L("prio bad %d err %lu", SetThreadPriority(t, 7), GetLastError());
+    L("bg begin %d", SetThreadPriority(t, THREAD_MODE_BACKGROUND_BEGIN));
+    SetLastError(0);
+    L("bg again %d err %lu", SetThreadPriority(t, THREAD_MODE_BACKGROUND_BEGIN), GetLastError());
+    L("bg end %d", SetThreadPriority(t, THREAD_MODE_BACKGROUND_END));
+    SetLastError(0);
+    L("bg end again %d err %lu", SetThreadPriority(t, THREAD_MODE_BACKGROUND_END), GetLastError());
+    SetThreadPriority(t, THREAD_PRIORITY_NORMAL);
+    L("class high %d get %lx", SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS), GetPriorityClass(GetCurrentProcess()));
+    SetLastError(0);
+    L("class bad %d err %lu", SetPriorityClass(GetCurrentProcess(), 0x12), GetLastError());
+    SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+    L("exec display %lx", SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED));
+    L("exec clear %lx", SetThreadExecutionState(ES_CONTINUOUS));
+    L("exec bad %lx", SetThreadExecutionState(0x1000));
+}
+
 int main(void) {
     lg = fopen("y32.log", "w");
+    setvbuf(lg, NULL, _IONBF, 0);
     L("== setlocale");
     test_setlocale();
     L("== nls");
     test_nls();
+    L("== fp");
+    test_fp();
+    L("== signal");
+    test_signal();
+    L("== sched");
+    test_sched();
     L("== done");
     fclose(lg);
     return 0;

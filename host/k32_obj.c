@@ -1,4 +1,6 @@
 #include "k32.h"
+#include <sys/resource.h>
+#include <sched.h>
 #include <errno.h>
 #include <signal.h>
 #include <setjmp.h>
@@ -735,10 +737,27 @@ static void h_GetCurrentProcess(y0_ctx* c) { RET(c, (uint64_t)-1); }
 static void h_GetCurrentProcessId(y0_ctx* c) { RET(c, (uint32_t)getpid()); }
 static void h_GetProcessId(y0_ctx* c) { RET(c, (uint32_t)getpid()); }
 static void h_GetCurrentProcessorNumber(y0_ctx* c) { RET(c, 0); }
+static __thread int bg_mode;
 static void h_SetThreadPriority(y0_ctx* c) {
     hobj* o = thread_obj(c->rcx);
     if (!o || !o->thr) { SETERR(6); RET(c, 0); return; }
-    o->thr->priority = (int32_t)c->rdx;
+    int32_t p = (int32_t)c->rdx;
+    if (p == 0x10000 || p == 0x20000) {
+        if (o->thr != k32_self()) { SETERR(87); RET(c, 0); return; }
+        if (p == 0x10000 && bg_mode) { SETERR(400); RET(c, 0); return; }
+        if (p == 0x20000 && !bg_mode) { SETERR(401); RET(c, 0); return; }
+        bg_mode = p == 0x10000;
+        setpriority(PRIO_DARWIN_THREAD, 0, bg_mode ? PRIO_DARWIN_BG : 0);
+        RET(c, 1);
+        return;
+    }
+    if (p != -15 && p != 15 && (p < -2 || p > 2)) { SETERR(87); RET(c, 0); return; }
+    int lo = sched_get_priority_min(SCHED_OTHER), hi = sched_get_priority_max(SCHED_OTHER), mid = (lo + hi) / 2;
+    int v = p == -15 ? lo : p == 15 ? hi : mid + p * (hi - mid) / 5;
+    struct sched_param sp = { .sched_priority = v };
+    int e = pthread_setschedparam(o->thr->pt, SCHED_OTHER, &sp);
+    if (e) { SETERR(e == EPERM ? 5 : 87); RET(c, 0); return; }
+    o->thr->priority = p;
     RET(c, 1);
 }
 static void h_GetThreadPriority(y0_ctx* c) {

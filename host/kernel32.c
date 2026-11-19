@@ -1,4 +1,6 @@
 #include "k32.h"
+#include <IOKit/pwr_mgt/IOPMLib.h>
+#include <sys/resource.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
@@ -411,7 +413,27 @@ static void h_FatalExit(y0_ctx* c) { fflush(NULL); _exit((int)c->rcx); }
 
 static uint32_t priority_class = 0x20;
 static void h_GetPriorityClass(y0_ctx* c) { RET(c, priority_class); }
-static void h_SetPriorityClass(y0_ctx* c) { priority_class = (uint32_t)c->rdx; RET(c, 1); }
+static void h_SetPriorityClass(y0_ctx* c) {
+    uint32_t pc = (uint32_t)c->rdx;
+    int nice;
+    switch (pc) {
+    case 0x40: nice = 10; break;
+    case 0x4000: nice = 5; break;
+    case 0x20: nice = 0; break;
+    case 0x8000: nice = -5; break;
+    case 0x80: nice = -10; break;
+    case 0x100: nice = -15; break;
+    case 0x100000: case 0x200000:
+        if (c->rcx != (uint64_t)-1) { SETERR(87); RET(c, 0); return; }
+        setpriority(PRIO_DARWIN_PROCESS, 0, pc == 0x100000 ? PRIO_DARWIN_BG : 0);
+        RET(c, 1);
+        return;
+    default: SETERR(87); RET(c, 0); return;
+    }
+    if (setpriority(PRIO_PROCESS, 0, nice) && nice < 0) setpriority(PRIO_PROCESS, 0, 0);
+    priority_class = pc;
+    RET(c, 1);
+}
 static void h_GetProcessPriorityBoost(y0_ctx* c) { *(uint32_t*)c->rdx = 0; RET(c, 1); }
 static void h_SetProcessPriorityBoost(y0_ctx* c) { RET(c, 1); }
 static void h_IsWow64Process(y0_ctx* c) { *(uint32_t*)c->rdx = 0; RET(c, 1); }
@@ -483,7 +505,26 @@ static void h_GetSystemPowerStatus(y0_ctx* c) {
     *(uint32_t*)(s + 8) = 0xffffffffu;
     RET(c, 1);
 }
-static void h_SetThreadExecutionState(y0_ctx* c) { RET(c, 0x80000000u); }
+static uint32_t exec_state = 0x80000000u;
+static IOPMAssertionID pm_sys, pm_disp;
+static void h_SetThreadExecutionState(y0_ctx* c) {
+    uint32_t f = (uint32_t)c->rcx;
+    if (f & ~(0x80000000u | 0x1 | 0x2 | 0x4 | 0x40)) { RET(c, 0); return; }
+    uint32_t prev = exec_state;
+    uint32_t want = f & 0x43;
+    if (!(f & 0x80000000u)) {
+        IOPMAssertionID id = 0;
+        if (want) IOPMAssertionDeclareUserActivity(CFSTR("Windows game activity"), kIOPMUserActiveLocal, &id);
+        RET(c, prev);
+        return;
+    }
+    if (pm_sys) { IOPMAssertionRelease(pm_sys); pm_sys = 0; }
+    if (pm_disp) { IOPMAssertionRelease(pm_disp); pm_disp = 0; }
+    if (want & 2) IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep, kIOPMAssertionLevelOn, CFSTR("Windows game requested display on"), &pm_disp);
+    if (want & 0x41) IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn, CFSTR("Windows game requested system on"), &pm_sys);
+    exec_state = 0x80000000u | want;
+    RET(c, prev);
+}
 static void h_GetFirmwareType(y0_ctx* c) { *(uint32_t*)c->rcx = 2; RET(c, 1); }
 static void h_GetSystemFirmwareTable(y0_ctx* c) { RET(c, 0); }
 static void h_Beep(y0_ctx* c) { RET(c, 1); }

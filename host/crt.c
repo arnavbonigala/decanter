@@ -284,7 +284,13 @@ static void h__Exit(y0_ctx* c) { finish((int)c->rcx); }
 static void h_quick_exit(y0_ctx* c) { int code = (int)c->rcx; table_run(c, &quick_table); finish(code); }
 static void h__cexit(y0_ctx* c) { table_run(c, &exe_table); flush_all(); }
 static void h__c_exit(y0_ctx* c) { flush_all(); }
-static void h_abort(y0_ctx* c) { fprintf(stderr, "abort() has been called\n"); finish(3); }
+static uint64_t sig_handlers[23];
+static void h_abort(y0_ctx* c) {
+    uint64_t h = sig_handlers[22];
+    if (h > 1) { sig_handlers[22] = 0; uint64_t a[1] = { 22 }; y0_guest_call(c, h, 1, a); }
+    fprintf(stderr, "abort() has been called\n");
+    finish(3);
+}
 static void h_terminate(y0_ctx* c) { h_abort(c); }
 static void h__invalid_parameter_noinfo(y0_ctx* c) { t_errno = 22; }
 static void h__invalid_parameter_noinfo_noreturn(y0_ctx* c) { fprintf(stderr, "invalid parameter passed to a C runtime function\n"); finish(0xC0000417); }
@@ -320,16 +326,120 @@ static void h__seh_filter_exe(y0_ctx* c) { RET(c, 0); }
 static void h__seh_filter_dll(y0_ctx* c) { RET(c, 0); }
 static void h__register_thread_local_exe_atexit_callback(y0_ctx* c) { }
 static void h__set_abort_behavior(y0_ctx* c) { RET(c, 1); }
-static void h_signal(y0_ctx* c) { RET(c, 0); }
-static void h_raise(y0_ctx* c) { if ((int)c->rcx == 22) h_abort(c); RET(c, 0); }
+static pthread_mutex_t sig_m = PTHREAD_MUTEX_INITIALIZER;
+static int sig_index(int s) { return s == 2 || s == 4 || s == 8 || s == 11 || s == 15 || s == 21 || s == 22 ? s : s == 6 ? 22 : -1; }
+static void h_signal(y0_ctx* c) {
+    int s = sig_index((int)c->rcx);
+    uint64_t h = c->rdx;
+    if (s < 0 || h == 2 || h == 3 || h == 4) { t_errno = 22; RET(c, (uint64_t)-1); return; }
+    pthread_mutex_lock(&sig_m);
+    uint64_t old = sig_handlers[s];
+    sig_handlers[s] = h;
+    pthread_mutex_unlock(&sig_m);
+    RET(c, old);
+}
+static void h_raise(y0_ctx* c) {
+    int s = sig_index((int)c->rcx);
+    if (s < 0) { t_errno = 22; RET(c, (uint32_t)-1); return; }
+    pthread_mutex_lock(&sig_m);
+    uint64_t h = sig_handlers[s];
+    if (h > 1) sig_handlers[s] = 0;
+    pthread_mutex_unlock(&sig_m);
+    if (h == 1) { RET(c, 0); return; }
+    if (h == 0) {
+        if (s == 22) fprintf(stderr, "abort() has been called\n");
+        finish(3);
+    }
+    uint64_t a[2] = { (uint64_t)(uint32_t)c->rcx, 0x8c };
+    y0_guest_call(c, h, s == 8 ? 2 : 1, a);
+    RET(c, 0);
+}
+void y0_set_mxcsr(y0_ctx* c);
+static uint32_t cw_from_mxcsr(uint32_t m) {
+    uint32_t cw = 0;
+    if (m & 0x80) cw |= 0x10;
+    if (m & 0x100) cw |= 0x80000;
+    if (m & 0x200) cw |= 0x8;
+    if (m & 0x400) cw |= 0x4;
+    if (m & 0x800) cw |= 0x2;
+    if (m & 0x1000) cw |= 0x1;
+    cw |= ((m >> 13) & 3) == 1 ? 0x100 : ((m >> 13) & 3) == 2 ? 0x200 : ((m >> 13) & 3) == 3 ? 0x300 : 0;
+    int ftz = (m & 0x8000) != 0, daz = (m & 0x40) != 0;
+    cw |= ftz && daz ? 0x01000000 : daz ? 0x02000000 : ftz ? 0x03000000 : 0;
+    return cw;
+}
+static uint32_t mxcsr_from_cw(uint32_t m, uint32_t cw, uint32_t mask) {
+    if (mask & 0x8001f) {
+        static const uint32_t em[6][2] = { { 0x10, 0x80 }, { 0x80000, 0x100 }, { 0x8, 0x200 }, { 0x4, 0x400 }, { 0x2, 0x800 }, { 0x1, 0x1000 } };
+        for (int i = 0; i < 6; i++) if (mask & em[i][0]) m = (cw & em[i][0]) ? m | em[i][1] : m & ~em[i][1];
+    }
+    if (mask & 0x300) {
+        uint32_t rc = cw & 0x300;
+        m = (m & ~0x6000u) | (rc == 0x100 ? 0x2000u : rc == 0x200 ? 0x4000u : rc == 0x300 ? 0x6000u : 0);
+    }
+    if (mask & 0x03000000) {
+        uint32_t dn = cw & 0x03000000;
+        m &= ~0x8040u;
+        m |= dn == 0x01000000 ? 0x8040u : dn == 0x02000000 ? 0x40u : dn == 0x03000000 ? 0x8000u : 0;
+    }
+    return m;
+}
+static void fp_apply(y0_ctx* c, uint32_t m) {
+    if ((m & 0x1f80) != 0x1f80) {
+        static int warned;
+        if (!warned++) fprintf(stderr, "[y0 crt] floating point exception traps were unmasked; Apple silicon cannot trap FP exceptions, so they are recorded but never raised\n");
+    }
+    c->mxcsr = m;
+    y0_set_mxcsr(c);
+    if (y0_tls_ctx && y0_tls_ctx != c) { y0_tls_ctx->mxcsr = m; }
+}
+static uint32_t fp_control(y0_ctx* c, uint32_t cw, uint32_t mask) {
+    mask &= 0x8001f | 0x300 | 0x03000000;
+    if (mask) fp_apply(c, mxcsr_from_cw(c->mxcsr, cw, mask));
+    return cw_from_mxcsr(c->mxcsr);
+}
+static void h__controlfp(y0_ctx* c) { RET(c, fp_control(c, (uint32_t)c->rcx, (uint32_t)c->rdx)); }
+static void h__control87(y0_ctx* c) { RET(c, fp_control(c, (uint32_t)c->rcx, (uint32_t)c->rdx)); }
+static void h__controlfp_s(y0_ctx* c) {
+    uint32_t mask = (uint32_t)c->r8;
+    if (mask & ~(0x8001fu | 0x300 | 0x03000000 | 0x40000 | 0x30000)) {
+        if (c->rcx) *(uint32_t*)c->rcx = cw_from_mxcsr(c->mxcsr);
+        t_errno = 22;
+        RET(c, 22);
+        return;
+    }
+    uint32_t v = fp_control(c, (uint32_t)c->rdx, mask);
+    if (c->rcx) *(uint32_t*)c->rcx = v;
+    RET(c, 0);
+}
+static uint32_t fp_status(void) {
+    uint64_t fpsr;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(fpsr));
+    uint32_t s = 0;
+    if (fpsr & 1) s |= 0x10;
+    if (fpsr & 2) s |= 0x8;
+    if (fpsr & 4) s |= 0x4;
+    if (fpsr & 8) s |= 0x2;
+    if (fpsr & 16) s |= 0x1;
+    if (fpsr & 128) s |= 0x80000;
+    return s;
+}
+static void fp_clear(uint32_t which) {
+    uint64_t fpsr;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(fpsr));
+    if (which & 0x10) fpsr &= ~1ull;
+    if (which & 0x8) fpsr &= ~2ull;
+    if (which & 0x4) fpsr &= ~4ull;
+    if (which & 0x2) fpsr &= ~8ull;
+    if (which & 0x1) fpsr &= ~16ull;
+    if (which & 0x80000) fpsr &= ~128ull;
+    __asm__ volatile("msr fpsr, %0" : : "r"(fpsr));
+}
+static void h__clearfp(y0_ctx* c) { uint32_t s = fp_status(); fp_clear(0x8001f); RET(c, s); }
+static void h__statusfp(y0_ctx* c) { RET(c, fp_status()); }
+static void h__fpreset(y0_ctx* c) { fp_clear(0x8001f); fp_apply(c, 0x1f80); }
 static void h__crt_debugger_hook(y0_ctx* c) { }
 static void h___acrt_initialize(y0_ctx* c) { RET(c, 1); }
-static void h__controlfp(y0_ctx* c) { RET(c, 0x9001f); }
-static void h__controlfp_s(y0_ctx* c) { if (c->rcx) *(uint32_t*)c->rcx = 0x9001f; RET(c, 0); }
-static void h__control87(y0_ctx* c) { RET(c, 0x9001f); }
-static void h__clearfp(y0_ctx* c) { RET(c, 0); }
-static void h__statusfp(y0_ctx* c) { RET(c, 0); }
-static void h__fpreset(y0_ctx* c) { }
 static void h___fpe_flt_rounds(y0_ctx* c) { RET(c, 1); }
 static void h__resetstkoflw(y0_ctx* c) { RET(c, 1); }
 static void h__getpid(y0_ctx* c) { RET(c, getpid()); }
@@ -2712,12 +2822,66 @@ static void h__fpclass(y0_ctx* c) {
     RET(c, r);
 }
 static void h__set_SSE2_enable(y0_ctx* c) { RET(c, 1); }
-static void h_feclearexcept(y0_ctx* c) { RET(c, 0); }
-static void h_fetestexcept(y0_ctx* c) { RET(c, 0); }
-static void h_fegetround(y0_ctx* c) { RET(c, 0); }
-static void h_fesetround(y0_ctx* c) { RET(c, c->rcx ? 1 : 0); }
-static void h_fegetenv(y0_ctx* c) { if (c->rcx) memset((void*)c->rcx, 0, 8); RET(c, 0); }
-static void h_fesetenv(y0_ctx* c) { RET(c, 0); }
+static uint32_t fe_bits(uint32_t e) { return e & 0x1f; }
+static void h_feclearexcept(y0_ctx* c) { uint32_t e = (uint32_t)c->rcx; if (e & ~0x1fu) { RET(c, 1); return; } fp_clear(fe_bits(e)); RET(c, 0); }
+static void h_fetestexcept(y0_ctx* c) { RET(c, fp_status() & fe_bits((uint32_t)c->rcx)); }
+static void fe_raise(y0_ctx* c) {
+    uint32_t e = (uint32_t)c->rcx;
+    if (e & ~0x1fu) { RET(c, 1); return; }
+    uint64_t fpsr;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(fpsr));
+    if (e & 0x10) fpsr |= 1;
+    if (e & 0x8) fpsr |= 2;
+    if (e & 0x4) fpsr |= 4;
+    if (e & 0x2) fpsr |= 8;
+    if (e & 0x1) fpsr |= 16;
+    __asm__ volatile("msr fpsr, %0" : : "r"(fpsr));
+    RET(c, 0);
+}
+static void h_fegetround(y0_ctx* c) { RET(c, cw_from_mxcsr(c->mxcsr) & 0x300); }
+static void h_fesetround(y0_ctx* c) {
+    uint32_t r = (uint32_t)c->rcx;
+    if (r & ~0x300u) { RET(c, 1); return; }
+    fp_control(c, r, 0x300);
+    RET(c, 0);
+}
+static void h_fegetenv(y0_ctx* c) {
+    uint32_t* e = (uint32_t*)c->rcx;
+    if (!e) { RET(c, 1); return; }
+    e[0] = cw_from_mxcsr(c->mxcsr);
+    e[1] = fp_status();
+    RET(c, 0);
+}
+static void h_fesetenv(y0_ctx* c) {
+    const uint32_t* e = (const uint32_t*)c->rcx;
+    if (!e) { RET(c, 1); return; }
+    fp_control(c, e[0], 0x8001f | 0x300 | 0x03000000);
+    fp_clear(0x8001f);
+    uint32_t s = e[1];
+    y0_ctx t = *c;
+    t.rcx = s & 0x1f;
+    fe_raise(&t);
+    RET(c, 0);
+}
+static void h_feholdexcept(y0_ctx* c) {
+    uint32_t* e = (uint32_t*)c->rcx;
+    if (!e) { RET(c, 1); return; }
+    e[0] = cw_from_mxcsr(c->mxcsr);
+    e[1] = fp_status();
+    fp_clear(0x8001f);
+    fp_control(c, 0x8001f, 0x8001f);
+    RET(c, 0);
+}
+static void h_fegetexceptflag(y0_ctx* c) { if (!c->rcx) { RET(c, 1); return; } *(uint32_t*)c->rcx = fp_status() & fe_bits((uint32_t)c->rdx); RET(c, 0); }
+static void h_fesetexceptflag(y0_ctx* c) {
+    if (!c->rcx) { RET(c, 1); return; }
+    uint32_t want = fe_bits((uint32_t)c->rdx);
+    fp_clear(want);
+    y0_ctx t = *c;
+    t.rcx = *(const uint32_t*)c->rcx & want;
+    fe_raise(&t);
+    RET(c, 0);
+}
 
 static void h_getc(y0_ctx* c) { h_fgetc(c); }
 static void h__fgetc_nolock(y0_ctx* c) { h_fgetc(c); }
@@ -2974,6 +3138,6 @@ const y0_export y0_crt_exports[] = {
     E(__getmainargs) E(__wgetmainargs) E(__set_app_type) E(_amsg_exit) E(_lock) E(_unlock) E(_stat) E(_wstat) E(_fstat)
     E(__dllonexit) E(_XcptFilter) E(__p___initenv) E(__p___winitenv)
     E(difftime) E(time) E(gmtime) E(localtime) E(mktime) E(ctime) E(_ftime)
-    E(_set_SSE2_enable) E(feclearexcept) E(fetestexcept) E(fegetround) E(fesetround) E(fegetenv) E(fesetenv)
+    E(_set_SSE2_enable) E(feclearexcept) E(fetestexcept) E(fegetround) E(fesetround) E(fegetenv) E(fesetenv) E(feholdexcept) E(fegetexceptflag) E(fesetexceptflag)
 };
 const size_t y0_crt_nexports = sizeof y0_crt_exports / sizeof y0_crt_exports[0];
