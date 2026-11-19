@@ -155,6 +155,30 @@ def sh(cmd, log, env=None, cwd=None):
     return r.returncode
 
 
+VCREDIST = os.path.expanduser("~/Games/deps/vcredist")
+VC_LIFT = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll")
+
+
+def vc_deps(paths):
+    import pefile
+    have = {os.path.basename(x).lower() for x in paths}
+    todo, extra = list(paths), []
+    while todo:
+        try:
+            pe = pefile.PE(todo.pop(), fast_load=True)
+            pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]])
+        except Exception:
+            continue
+        for d in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []):
+            n = d.dll.decode(errors="replace").lower()
+            src = os.path.join(VCREDIST, n)
+            if n in VC_LIFT and n not in have and os.path.exists(src):
+                have.add(n)
+                extra.append(src)
+                todo.append(src)
+    return extra
+
+
 def build(p, out, log):
     game = p["game_dir"]
     env = dict(os.environ)
@@ -165,6 +189,13 @@ def build(p, out, log):
         up = os.path.join(game, "UnityPlayer.dll")
         if os.path.exists(up):
             dlls.insert(0, up)
+    extra = vc_deps([env["Y0_EXE"]] + dlls)
+    if extra:
+        dd = os.path.join(out, "build", "dlls")
+        os.makedirs(dd, exist_ok=True)
+        for x in extra:
+            shutil.copy2(x, dd)
+        dlls += extra
     env["Y0_DLLS"] = os.pathsep.join(dlls)
     env["Y0_OUT"] = out
     os.makedirs(out, exist_ok=True)

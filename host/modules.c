@@ -68,11 +68,15 @@ void y0_modules_init(const char* dir) {
     pthread_mutexattr_init(&a);
     pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&mlk, &a);
+    char own[1024] = "";
+    uint32_t ol = sizeof own;
+    extern int _NSGetExecutablePath(char*, uint32_t*);
+    if (!_NSGetExecutablePath(own, &ol)) { char* sl = strrchr(own, '/'); if (sl) strcpy(sl, "/dlls"); else own[0] = 0; } else own[0] = 0;
     for (size_t i = 0; i < y0_nmodules && nmods < MAXMODS; i++) {
         mod_t* m = &mods[nmods];
         snprintf(m->name, sizeof m->name, "%s", y0_modules[i].name);
         char path[1100];
-        if (!find_file(dir, m->name, path, sizeof path, 4)) snprintf(path, sizeof path, "%s/%s", dir, m->name);
+        if (!(own[0] && (snprintf(path, sizeof path, "%s/%s", own, m->name), access(path, R_OK) == 0)) && !find_file(dir, m->name, path, sizeof path, 4)) snprintf(path, sizeof path, "%s/%s", dir, m->name);
         int r = y0_map_image(path, &m->img, y0_modules[i].base);
         if (r < 0) { fprintf(stderr, "[y0 modules] could not map %s (%d)\n", path, r); continue; }
         m->mapped = 1;
