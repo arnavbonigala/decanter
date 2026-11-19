@@ -335,10 +335,13 @@ static heap_t* heap_of(uint64_t h) {
     return hp->magic == HMAGIC + 1 ? hp : NULL;
 }
 
+static malloc_zone_t* guest_zone_v;
+static void guest_zone_make(void) { guest_zone_v = malloc_create_zone(0, 0); malloc_set_zone_name(guest_zone_v, "y0 guest heap"); }
+malloc_zone_t* y0_guest_zone(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, guest_zone_make); return guest_zone_v; }
 void* k32_alloc(uint64_t heap, uint64_t n, int zero) {
     heap_t* hp = heap_of(heap);
     if (hp && hp->max && n > hp->max) return NULL;
-    malloc_zone_t* z = hp ? hp->zone : malloc_default_zone();
+    malloc_zone_t* z = hp ? hp->zone : y0_guest_zone();
     hhdr* p = zero ? malloc_zone_calloc(z, 1, n + sizeof *p) : malloc_zone_malloc(z, n + sizeof *p);
     if (!p) return NULL;
     p->size = n;

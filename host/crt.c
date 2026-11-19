@@ -446,11 +446,13 @@ static void h___fpe_flt_rounds(y0_ctx* c) { RET(c, 1); }
 static void h__resetstkoflw(y0_ctx* c) { RET(c, 1); }
 static void h__getpid(y0_ctx* c) { RET(c, getpid()); }
 
-static void h_malloc(y0_ctx* c) { void* p = malloc(c->rcx ? c->rcx : 1); if (!p) t_errno = 12; RET(c, p); }
-static void h_calloc(y0_ctx* c) { void* p = calloc(c->rcx ? c->rcx : 1, c->rdx ? c->rdx : 1); if (!p) t_errno = 12; RET(c, p); }
+#include <malloc/malloc.h>
+malloc_zone_t* y0_guest_zone(void);
+static void h_malloc(y0_ctx* c) { void* p = malloc_zone_malloc(y0_guest_zone(), c->rcx ? c->rcx : 1); if (!p) t_errno = 12; RET(c, p); }
+static void h_calloc(y0_ctx* c) { void* p = malloc_zone_calloc(y0_guest_zone(), c->rcx ? c->rcx : 1, c->rdx ? c->rdx : 1); if (!p) t_errno = 12; RET(c, p); }
 static void h_realloc(y0_ctx* c) {
     if (c->rcx && !c->rdx) { free((void*)c->rcx); RET(c, 0); return; }
-    RET(c, realloc((void*)c->rcx, c->rdx));
+    RET(c, c->rcx ? realloc((void*)c->rcx, c->rdx) : malloc_zone_malloc(y0_guest_zone(), c->rdx ? c->rdx : 1));
 }
 static void h__recalloc(y0_ctx* c) {
     size_t n = c->rdx * c->r8, old = c->rcx ? malloc_size((void*)c->rcx) : 0;
