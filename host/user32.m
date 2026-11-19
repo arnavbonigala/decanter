@@ -1301,9 +1301,9 @@ static void reg_wmsg(y0_ctx* c, int ansi) {
 static void h_RegisterWindowMessageW(y0_ctx* c) { reg_wmsg(c, 0); }
 static void h_RegisterWindowMessageA(y0_ctx* c) { reg_wmsg(c, 1); }
 int y0_display_modes(int32_t (*out)[2], int cap) {
-    __block NSRect s;
+    NSRect s;
     if (pthread_main_np()) s = main_screen();
-    else dispatch_sync(dispatch_get_main_queue(), ^{ s = main_screen(); });
+    else { CGRect b = CGDisplayBounds(CGMainDisplayID()); s = NSMakeRect(0, 0, b.size.width, b.size.height); }
     int32_t W = (int32_t)s.size.width, H = (int32_t)s.size.height;
     static const int32_t std_modes[][2] = { { 800, 600 }, { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1366, 768 }, { 1440, 900 },
                                             { 1600, 900 }, { 1680, 1050 }, { 1920, 1080 }, { 2560, 1440 } };
