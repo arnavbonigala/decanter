@@ -444,6 +444,14 @@ static uint64_t sext(uint64_t v, const targ* t) {
     }
 }
 
+static uint64_t stk_take(const uint8_t* stk, size_t* nsaa, unsigned size) {
+    unsigned n = size == 1 || size == 2 || size == 4 ? size : 8;
+    *nsaa = (*nsaa + n - 1) & ~(size_t)(n - 1);
+    uint64_t v = 0;
+    memcpy(&v, stk + *nsaa, n);
+    *nsaa += n;
+    return v;
+}
 void y0_icall_dispatch(icregs* r, int slot, uint8_t* stk) {
     icall_t* ic = &ics[slot];
     if (ic->state <= 0) {
@@ -465,11 +473,11 @@ void y0_icall_dispatch(icregs* r, int slot, uint8_t* stk) {
         uint64_t v = 0;
         if (a->kind == K_INT) {
             if (ngrn < 8) v = r->x[ngrn++];
-            else { memcpy(&v, stk + nsaa, 8); nsaa += 8; }
+            else v = stk_take(stk, &nsaa, a->size);
             w[nw++] = sext(v, a);
         } else if (a->kind == K_F32 || a->kind == K_F64) {
             if (nsrn < 8) v = r->d[nsrn++];
-            else { memcpy(&v, stk + nsaa, 8); nsaa += 8; }
+            else v = stk_take(stk, &nsaa, a->kind == K_F32 ? 4 : 8);
             if (a->kind == K_F32) v &= 0xffffffffu;
             if (nw < 4) { memset(&s.xmm[nw], 0, 16); memcpy(&s.xmm[nw], &v, 8); }
             w[nw++] = v;
@@ -478,15 +486,15 @@ void y0_icall_dispatch(icregs* r, int slot, uint8_t* stk) {
             if (a->hfa) {
                 int es = a->hfa64 ? 8 : 4;
                 if (nsrn + a->hfa <= 8) { for (int k = 0; k < a->hfa; k++) memcpy(src + k * es, &r->d[nsrn + k], (size_t)es); nsrn += a->hfa; }
-                else { nsrn = 8; memcpy(src, stk + nsaa, a->size); nsaa += (a->size + 7) & ~7u; }
+                else { nsrn = 8; nsaa = (nsaa + 7) & ~(size_t)7; memcpy(src, stk + nsaa, a->size); nsaa += (a->size + 7) & ~7u; }
             } else if (a->size <= 16) {
                 int k = (a->size + 7) / 8;
                 if (ngrn + k <= 8) { memcpy(src, &r->x[ngrn], a->size); ngrn += k; }
-                else { ngrn = 8; memcpy(src, stk + nsaa, a->size); nsaa += (size_t)k * 8; }
+                else { ngrn = 8; nsaa = (nsaa + 7) & ~(size_t)7; memcpy(src, stk + nsaa, a->size); nsaa += (size_t)k * 8; }
             } else {
                 uint64_t p;
                 if (ngrn < 8) p = r->x[ngrn++];
-                else { memcpy(&p, stk + nsaa, 8); nsaa += 8; }
+                else p = stk_take(stk, &nsaa, 8);
                 src = (uint8_t*)p;
             }
             if (a->size == 1 || a->size == 2 || a->size == 4 || a->size == 8) { memcpy(&v, src, a->size); w[nw++] = v; }
