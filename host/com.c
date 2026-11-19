@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include "com.h"
 #include <string.h>
+#include <stdio.h>
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -26,6 +27,44 @@ static uint64_t vtable_for(const char* iface) {
     cache[ncache++].vt = (uint64_t)vt;
     pthread_mutex_unlock(&lk);
     return (uint64_t)vt;
+}
+
+const char* com_iid_name(const void* iid) {
+    for (int i = 0; i < com_niids; i++) if (!memcmp(com_iids[i].iid, iid, 16)) return com_iids[i].name;
+    return NULL;
+}
+static const char* com_iid_base(const char* n) {
+    for (int i = 0; i < com_niids; i++) if (!strcmp(com_iids[i].name, n)) return com_iids[i].base;
+    for (int i = 0; i < com_nifaces; i++) if (!strcmp(com_ifaces[i].name, n)) return com_ifaces[i].base;
+    return NULL;
+}
+
+int com_is_a(const com_class* cls, const void* iid) {
+    const char* want = iid ? com_iid_name(iid) : NULL;
+    if (!want) return 0;
+    if (!strcmp(want, "IUnknown")) return 1;
+    for (const char* n = cls->iface; n; n = com_iid_base(n)) if (!strcmp(n, want)) return 1;
+    return 0;
+}
+
+static pthread_mutex_t tear_lk = PTHREAD_MUTEX_INITIALIZER;
+com_obj* com_tearoff(com_obj* o, const char* iface, const com_class* cls) {
+    if (o->primary) o = o->primary;
+    pthread_mutex_lock(&tear_lk);
+    com_obj* t = o->tears;
+    while (t && t->cls != cls) t = t->tears;
+    if (!t) {
+        t = calloc(1, sizeof *t + 256);
+        t->vtbl = vtable_for(iface);
+        t->cls = cls;
+        t->host = o->host;
+        t->primary = o;
+        t->tears = o->tears;
+        o->tears = t;
+    }
+    pthread_mutex_unlock(&tear_lk);
+    __atomic_add_fetch(&o->refs, 1, __ATOMIC_ACQ_REL);
+    return t;
 }
 
 com_obj* com_new(const com_class* cls, void* host) {
@@ -143,9 +182,20 @@ static void com_call_inner(y0_ctx* c, const char* iface, const char* meth, int k
         if (m->fn) { m->fn(c); return; }
     }
     if (o && o->cls && o->cls->fallback && com_memo(&no_method, meth, fallback_ok) == &no_method) { o->cls->fallback(c, meth, kind); return; }
+    if (o->primary && (!strcmp(meth, "AddRef") || !strcmp(meth, "Release") || !strcmp(meth, "QueryInterface"))) {
+        c->rcx = (uint64_t)o->primary;
+        com_call_inner(c, iface, meth, kind);
+        return;
+    }
     if (!strcmp(meth, "AddRef")) { RET(c, __atomic_add_fetch(&o->refs, 1, __ATOMIC_ACQ_REL)); return; }
     if (!strcmp(meth, "Release")) {
         int64_t r = __atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL);
+        if (r == 0) {
+            pthread_mutex_lock(&tear_lk);
+            for (com_obj* t = o->tears; t;) { com_obj* n = t->tears; free(t); t = n; }
+            o->tears = NULL;
+            pthread_mutex_unlock(&tear_lk);
+        }
         if (r == 0 && o->cls->destroy) {
             o->cls->destroy(o->host);
             if (com_defer) com_defer(com_free_now, o); else com_free_now(o);
@@ -157,8 +207,15 @@ static void com_call_inner(y0_ctx* c, const char* iface, const char* meth, int k
     if (!strcmp(meth, "SetPrivateData")) { pd_set(c); return; }
     if (!strcmp(meth, "SetPrivateDataInterface")) { pd_set_iface(c); return; }
     if (!strcmp(meth, "QueryInterface")) {
-        const uint32_t* g = (const uint32_t*)c->rdx;
-        y0_log("%s::QueryInterface {%08x-...} -> self", o->cls->name, g ? g[0] : 0);
+        const char* want = c->rdx ? com_iid_name((const void*)c->rdx) : NULL;
+        int ok = com_is_a(o->cls, (const void*)c->rdx);
+        if (!ok) {
+            const uint32_t* g = (const uint32_t*)c->rdx;
+            fprintf(stderr, "[y0 com] %s::QueryInterface(%s {%08x}) -> E_NOINTERFACE\n", o->cls->name, want ? want : "unknown IID", g ? g[0] : 0);
+            com_out(c->r8, NULL);
+            RET(c, 0x80004002u);
+            return;
+        }
         __atomic_add_fetch(&o->refs, 1, __ATOMIC_ACQ_REL);
         com_out(c->r8, o);
         RET(c, HR_OK);

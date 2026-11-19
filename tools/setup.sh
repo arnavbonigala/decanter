@@ -29,7 +29,7 @@ if [ ! -f $v/.libs/libvkd3d-shader.a ]; then
 fi
 
 mkdir -p out/idl out/gen
-for f in d3d11.idl dxgi.idl dxgi1_2.idl dxgi1_3.idl dxgi1_4.idl dxgi1_5.idl dxgi1_6.idl d3d12.idl d3d12sdklayers.idl d3dcommon.idl unknwn.idl d3d11shader.h; do
+for f in d3d11.idl d3d11_1.idl d3d11_2.idl d3d11_3.idl d3d11_4.idl dxgi.idl dxgi1_2.idl dxgi1_3.idl dxgi1_4.idl dxgi1_5.idl dxgi1_6.idl d3d12.idl d3d12sdklayers.idl d3dcommon.idl unknwn.idl d3d11shader.h; do
     [ -s out/idl/$f ] || curl -fsSL -o out/idl/$f https://raw.githubusercontent.com/wine-mirror/wine/$WINE_TAG/include/$f
 done
 [ -s out/gl.xml ] || curl -fsSL -o out/gl.xml https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/main/xml/gl.xml
