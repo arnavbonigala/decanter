@@ -343,7 +343,7 @@ class FnLifter:
                 ok = lo <= t < hi and self.owner_of(t) in (None, owner)
                 if not ok:
                     full = False
-                    if n:
+                    if n and bound and not dirty:
                         continue
                     break
                 mine.add(t)
@@ -371,7 +371,7 @@ class FnLifter:
         span_lo = min(addrs) - 0x100000
         span_hi = max(addrs) + 0x100000
         for _ in range(8):
-            new = [t for t in self.jt_targets(insns, max(text_lo, span_lo), min(text_hi, span_hi), owner) if t not in addrs]
+            new = [t for t in self.jt_targets(insns, max(text_lo, span_lo), min(text_hi, span_hi), owner) if t not in addrs and (t == owner or (t - self.img.base) not in (known_starts or ()))]
             if not new:
                 break
             for t in new:
@@ -405,7 +405,8 @@ class FnLifter:
         insns, addrs = self.add_jt(insns, addrs, known_starts, owner=start)
         eh = bool(func.get("unwind", {}).get("flags", 0) & 3)
         self.seh = eh and self.has_scope_table(func.get("unwind", {}), ranges)
-        return self._emit(name, insns, addrs, known_starts, eh=eh, ranges=ranges)
+        entry = start if insns and min(i.address for i in insns) < start else None
+        return self._emit(name, insns, addrs, known_starts, eh=eh, ranges=ranges, entry=entry)
 
     def has_scope_table(self, info, ranges):
         hd = info.get("hdata")
