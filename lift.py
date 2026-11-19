@@ -159,7 +159,7 @@ class Lifter:
         parts = []
         mark = "@P@" if insn.address in self.plain else ""
         if m.base == X.X86_REG_RIP:
-            tgt = insn.address + insn.size + m.disp
+            tgt = (insn.address + insn.size + m.disp) & 0xFFFFFFFFFFFFFFFF
             parts.append(f"0x{tgt:x}ULL")
             if self.ro_plain and not m.segment and self.img.is_ro(tgt - self.img.base):
                 mark = "@P@"

@@ -471,6 +471,7 @@ class FnLifter:
         return "\n".join([body_lines[0], pro, body, "}"])
 
     def tail(self, tgt, known_starts):
+        tgt &= 0xFFFFFFFFFFFFFFFF
         trva = tgt - self.img.base
         if known_starts is not None and trva in known_starts:
             return f"f_{trva + self.img.name_off:x}(c);return;"
@@ -755,11 +756,12 @@ class FnLifter:
                     push = f"c->rsp-=8;Y0_ST(uint64_t,c->rsp,0x{ret:x}ULL);"
                     chk = f"Y0_RETCHECK(c,_rs,0x{ret:x}ULL);"
                     if op.type == X.X86_OP_IMM:
-                        trva = op.imm - base
+                        imm = op.imm & 0xFFFFFFFFFFFFFFFF
+                        trva = imm - base
                         if known_starts is None or trva in known_starts:
                             callx = f"f_{trva + self.img.name_off:x}(c);"
                         else:
-                            callx = f"y0_dispatch(c,0x{op.imm:x}ULL);"
+                            callx = f"y0_dispatch(c,0x{imm:x}ULL);"
                         lines.append(f"{{uint64_t _rs;{push}_rs=c->rsp;{callx}{chk}}}")
                     else:
                         tgt = self.lift.rd_reg(op.reg) if op.type == X.X86_OP_REG else f"Y0_LD(uint64_t,{self.lift.addr(op, i)})"
