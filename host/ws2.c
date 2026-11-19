@@ -241,7 +241,17 @@ static void h_ioctlsocket(y0_ctx* c) {
     SETERR(10045);
     RET(c, SOCKET_ERROR);
 }
-static void h_WSAIoctl(y0_ctx* c) { SETERR(10045); RET(c, SOCKET_ERROR); }
+static void h_WSAIoctl(y0_ctx* c) {
+    uint32_t code = (uint32_t)c->rdx;
+    if (code == 0x9800000Cu || code == 0x9800000Fu || code == 0x98000004u) {
+        uint32_t* done = (uint32_t*)ARG(c, 6);
+        if (done) *done = 0;
+        RET(c, 0);
+        return;
+    }
+    SETERR(10045);
+    RET(c, SOCKET_ERROR);
+}
 static void name_call(y0_ctx* c, int peer) {
     FD_OR_FAIL(c->rcx, fd);
     struct sockaddr_storage a;
@@ -259,6 +269,12 @@ static int opt_map(int level, int opt, int* ml, int* mo) {
     *mo = opt;
     if (level == 0xffff && (opt == (int)~4u || opt == (int)~0x80u)) return 0;
     if (level == 0xffff && (opt == 0x1005 || opt == 0x1006)) *mo = opt == 0x1005 ? SO_SNDTIMEO : SO_RCVTIMEO;
+    if (level == IPPROTO_IP) {
+        if (opt == 14) *mo = IP_DONTFRAG;
+        else if (opt == 19) *mo = IP_PKTINFO;
+        else if (opt == 21) *mo = IP_RECVTTL;
+        else if (opt == 22 || opt == 31) return 0;
+    }
     return 1;
 }
 static void h_setsockopt(y0_ctx* c) {
@@ -321,11 +337,26 @@ static void h_getsockopt(y0_ctx* c) {
     RET(c, 0);
 }
 
+static int poll_retry(struct pollfd* p, nfds_t n, int ms) {
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (;;) {
+        int r = poll(p, n, ms);
+        if (r >= 0 || errno != EINTR) return r;
+        if (ms > 0) {
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            long el = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+            if (el >= ms) return 0;
+            ms -= (int)el;
+            t0 = t1;
+        }
+    }
+}
 static void h_select(y0_ctx* c) {
     uint8_t* sets[3] = { (uint8_t*)c->rdx, (uint8_t*)c->r8, (uint8_t*)c->r9 };
     const int32_t* tv = (const int32_t*)ARG(c, 4);
     struct pollfd p[192];
-    int np = 0, which[192], idx[192];
+    int np = 0, nu = 0, which[192], idx[192], slot[192];
     for (int s = 0; s < 3; s++) {
         if (!sets[s]) continue;
         uint32_t n = *(uint32_t*)sets[s];
@@ -333,31 +364,32 @@ static void h_select(y0_ctx* c) {
         for (uint32_t i = 0; i < n; i++) {
             int fd = sfd(*(uint64_t*)(sets[s] + 8 + 8 * i));
             if (fd < 0) { SETERR(10038); RET(c, SOCKET_ERROR); return; }
-            p[np].fd = fd;
-            p[np].events = (short)(s == 0 ? POLLIN : s == 1 ? POLLOUT : POLLPRI);
-            p[np].revents = 0;
             which[np] = s;
             idx[np] = (int)i;
+            slot[np] = -1;
+            for (int k = 0; k < nu; k++) if (p[k].fd == fd) slot[np] = k;
+            if (slot[np] < 0) { slot[np] = nu; p[nu].fd = fd; p[nu].events = 0; p[nu].revents = 0; nu++; }
+            p[slot[np]].events |= (short)(s == 0 ? POLLIN : s == 1 ? POLLOUT : POLLPRI);
             np++;
         }
     }
     if (!np) { SETERR(10022); RET(c, SOCKET_ERROR); return; }
     int ms = tv ? tv[0] * 1000 + tv[1] / 1000 : -1;
-    int r = poll(p, (nfds_t)np, ms);
+    int r = poll_retry(p, (nfds_t)nu, ms);
     if (r < 0) { RET(c, fail(errno)); return; }
     uint64_t keep[3][64];
     uint32_t kn[3] = { 0, 0, 0 };
     int total = 0;
     for (int i = 0; i < np; i++) {
-        short ev = p[i].revents;
+        short ev = p[slot[i]].revents;
         int s = which[i], hit;
         if (s == 0) hit = (ev & (POLLIN | POLLHUP | POLLERR)) != 0;
         else if (s == 1) {
             hit = (ev & POLLOUT) != 0;
-            if (ev & (POLLERR | POLLHUP)) { int e = 0; socklen_t el = sizeof e; getsockopt(p[i].fd, SOL_SOCKET, SO_ERROR, &e, &el); hit = !e; }
+            if (ev & (POLLERR | POLLHUP)) { int e = 0; socklen_t el = sizeof e; getsockopt(p[slot[i]].fd, SOL_SOCKET, SO_ERROR, &e, &el); hit = !e; }
         } else {
             hit = (ev & POLLPRI) != 0;
-            if (ev & (POLLERR | POLLHUP)) { int e = 0; socklen_t el = sizeof e; getsockopt(p[i].fd, SOL_SOCKET, SO_ERROR, &e, &el); if (e) hit = 1; }
+            if (ev & (POLLERR | POLLHUP)) { int e = 0; socklen_t el = sizeof e; getsockopt(p[slot[i]].fd, SOL_SOCKET, SO_ERROR, &e, &el); if (e) hit = 1; }
         }
         if (hit) { keep[s][kn[s]++] = *(uint64_t*)(sets[s] + 8 + 8 * idx[i]); total++; }
     }
@@ -387,7 +419,7 @@ static void h_WSAPoll(y0_ctx* c) {
         p[i].events = (short)(((w & 0x100) ? POLLRDNORM | POLLIN : 0) | ((w & 0x200) ? POLLRDBAND : 0) | ((w & 0x400) ? POLLPRI : 0) | ((w & 0x10) ? POLLOUT : 0) | ((w & 0x20) ? POLLWRBAND : 0));
         p[i].revents = 0;
     }
-    int r = poll(p, n, (int)c->r8);
+    int r = poll_retry(p, n, (int)c->r8);
     if (r < 0) { RET(c, fail(errno)); return; }
     int cnt = 0;
     for (uint32_t i = 0; i < n; i++) {
