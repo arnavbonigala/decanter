@@ -12,3 +12,4 @@ h32 /MT user32.lib setupapi.lib hid.lib cfgmgr32.lib
 t32 /MT user32.lib ws2_32.lib winhttp.lib
 g32 /MT user32.lib gdi32.lib
 v32 /MT user32.lib oleaut32.lib version.lib ws2_32.lib iphlpapi.lib advapi32.lib
+z32 /MT user32.lib xaudio2.lib ole32.lib

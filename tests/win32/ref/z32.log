@@ -1,0 +1,17 @@
+== x3daudio
+init stereo 0
+init 5.1 0
+front dist 1000 707 707
+right4 dist 4000 0 250
+right4 lpf 750 rlpf 750 reverb 0
+left2 dist 2000 500 0
+front51 dist 3000 0 0 333 0 0 0
+zerocenter51 dist 3000 236 236 0 0 0 0
+approach dist 500 0 0
+approach doppler 1111 lv 0 ev 34350
+approach angle 3142
+recede dist 500 0 0
+recede doppler 900 lv 34350 ev 0
+curve dist 5000 354 354
+curve lpf 875 rlpf 0 reverb 0
+== done

@@ -606,7 +606,261 @@ static void h_XAudio2Create(y0_ctx* c) {
 static void h_XAudio2CreateWithVersionInfo(y0_ctx* c) { h_XAudio2Create(c); }
 static void h_CreateAudioVolumeMeter(y0_ctx* c) { RET(c, 0x80004001u); }
 static void h_CreateAudioReverb(y0_ctx* c) { RET(c, 0x80004001u); }
+typedef struct { float x, y, z; } v3;
+typedef struct { float inner_angle, outer_angle, inner_vol, outer_vol, inner_lpf, outer_lpf, inner_rev, outer_rev; } x3cone;
+typedef struct { float dist, val; } x3pt;
+typedef struct { const x3pt* pts; uint32_t n; } x3curve;
+typedef struct { v3 front, top, pos, vel; const x3cone* cone; } x3listener;
+typedef struct {
+    const x3cone* cone;
+    v3 front, top, pos, vel;
+    float inner_radius, inner_radius_angle;
+    uint32_t nch;
+    float ch_radius;
+    const float* azimuths;
+    const x3curve *vol_curve, *lfe_curve, *lpf_direct_curve, *lpf_reverb_curve, *reverb_curve;
+    float curve_scaler, doppler_scaler;
+} x3emitter;
+typedef struct {
+    float* matrix;
+    float* delays;
+    uint32_t src_ch, dst_ch;
+    float lpf_direct, lpf_reverb, reverb, doppler, angle, distance, emitter_vel, listener_vel;
+} x3dsp;
+typedef struct { uint32_t mask; float speed, speed_eps; uint32_t nspk; int32_t lfe; } x3handle;
+
+#define X3_PI 3.141592654f
+#define X3_2PI 6.283185307f
+
+static v3 v_sub(v3 a, v3 b) { return (v3){ a.x - b.x, a.y - b.y, a.z - b.z }; }
+static v3 v_add(v3 a, v3 b) { return (v3){ a.x + b.x, a.y + b.y, a.z + b.z }; }
+static v3 v_mul(v3 a, float s) { return (v3){ a.x * s, a.y * s, a.z * s }; }
+static float v_dot(v3 a, v3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static float v_len(v3 a) { return sqrtf(v_dot(a, a)); }
+static v3 v_cross(v3 a, v3 b) { return (v3){ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
+
+static float spk_azimuth(uint32_t bit) {
+    switch (bit) {
+    case 0x1: case 0x1000: return X3_PI * 7 / 4;
+    case 0x2: case 0x4000: return X3_PI / 4;
+    case 0x10: case 0x8000: return X3_PI * 5 / 4;
+    case 0x20: case 0x20000: return X3_PI * 3 / 4;
+    case 0x40: return X3_PI * 15 / 8;
+    case 0x80: return X3_PI / 8;
+    case 0x100: case 0x10000: return X3_PI;
+    case 0x200: return X3_PI * 3 / 2;
+    case 0x400: return X3_PI / 2;
+    }
+    return 0;
+}
+
+static float x3_curve(const x3curve* c, float d, float y0, float y1) {
+    x3pt def[2] = { { 0, y0 }, { 1, y1 } };
+    const x3pt* p = c && c->n ? c->pts : def;
+    uint32_t n = c && c->n ? c->n : 2;
+    if (d <= p[0].dist) return p[0].val;
+    for (uint32_t i = 1; i < n; i++)
+        if (d <= p[i].dist) {
+            float span = p[i].dist - p[i - 1].dist;
+            float t = span > 0 ? (d - p[i - 1].dist) / span : 1;
+            return p[i - 1].val + t * (p[i].val - p[i - 1].val);
+        }
+    return p[n - 1].val;
+}
+
+static float x3_inverse(const x3curve* c, float d) {
+    if (c && c->n) return x3_curve(c, d, 0, 0);
+    return d > 1 ? 1 / d : 1;
+}
+
+static float x3_cone(const x3cone* k, float dist, float angle, float inner, float outer) {
+    if (dist <= 1e-7f) return inner;
+    float hi = k->inner_angle / 2, ho = k->outer_angle / 2;
+    if (angle <= hi) return inner;
+    if (angle <= ho && ho > hi) return inner + (angle - hi) / (ho - hi) * (outer - inner);
+    return outer;
+}
+
+static float x3_angle(v3 a, v3 b) {
+    float la = v_len(a), lb = v_len(b);
+    if (la <= 0 || lb <= 0) return 0;
+    float d = v_dot(a, b) / (la * lb);
+    return acosf(d > 1 ? 1 : d < -1 ? -1 : d);
+}
+
+static float wrap2pi(float a) {
+    a = fmodf(a, X3_2PI);
+    return a < 0 ? a + X3_2PI : a;
+}
+
+static void x3_pan(const float* az, const int* idx, int n, float a, float w, float* g) {
+    if (n == 1) { g[idx[0]] += w; return; }
+    for (int pass = 0; pass < 2; pass++) {
+        a = wrap2pi(a);
+        for (int i = 0; i < n; i++) {
+            int j = (i + 1) % n;
+            float span = wrap2pi(az[j] - az[i]);
+            if (span == 0) span = X3_2PI;
+            float off = wrap2pi(a - az[i]);
+            if (off > span) continue;
+            if (span > X3_PI + 1e-4f) {
+                if (pass == 0) { a = asinf(sinf(a)); break; }
+                float g0 = off < span / 2 ? 1.0f : 0.0f;
+                g[idx[i]] += w * g0;
+                g[idx[j]] += w * (1 - g0);
+                return;
+            }
+            float g0, g1;
+            if (span > X3_PI - 1e-4f) { g0 = cosf(off / span * X3_PI / 2); g1 = sinf(off / span * X3_PI / 2); }
+            else {
+                float s = sinf(span);
+                g0 = sinf(span - off) / s;
+                g1 = sinf(off) / s;
+                float p = sqrtf(g0 * g0 + g1 * g1);
+                if (p > 0) { g0 /= p; g1 /= p; }
+            }
+            g[idx[i]] += w * g0;
+            g[idx[j]] += w * g1;
+            return;
+        }
+    }
+}
+
+static void h_X3DAudioInitialize(y0_ctx* c) {
+    uint32_t mask = (uint32_t)c->rcx;
+    float speed;
+    memcpy(&speed, &c->xmm[1].f[0], 4);
+    x3handle* h = (x3handle*)c->r8;
+    if (!h || !mask || !(speed >= 1.175494351e-38f)) { RET(c, 0x88960001u); return; }
+    memset(h, 0, 20);
+    h->mask = mask;
+    h->speed = speed;
+    h->speed_eps = speed * 1.1920929e-7f;
+    h->nspk = (uint32_t)__builtin_popcount(mask);
+    h->lfe = -1;
+    if (mask & 8) h->lfe = __builtin_popcount(mask & 7);
+    RET(c, 0);
+}
+
+static void x3_matrix(const x3handle* h, uint32_t flags, const x3listener* L, const x3emitter* E, const x3dsp* D, v3 e2l, float dist, float nd) {
+    uint32_t sc = D->src_ch, dc = D->dst_ch;
+    float* m = D->matrix;
+    memset(m, 0, sizeof(float) * sc * dc);
+    float az[32];
+    int idx[32], n = 0, k = 0;
+    for (uint32_t bit = 1; bit && k < (int)dc; bit <<= 1) {
+        if (!(h->mask & bit)) continue;
+        if (bit != 8 && !(bit == 4 && (flags & 0x10000)) && !(h->mask == 4)) {
+            float a = spk_azimuth(bit);
+            int at = n;
+            while (at > 0 && az[at - 1] > a) { az[at] = az[at - 1]; idx[at] = idx[at - 1]; at--; }
+            az[at] = a;
+            idx[at] = k;
+            n++;
+        }
+        k++;
+    }
+    if (h->mask == 4) { az[0] = 0; idx[0] = 0; n = 1; }
+    float att = x3_inverse(E->vol_curve, nd);
+    float lfe_att = x3_inverse(E->lfe_curve, nd);
+    v3 l2e = v_mul(e2l, -1);
+    if (E->cone && E->nch == 1) att *= x3_cone(E->cone, dist, x3_angle(E->front, e2l), E->cone->inner_vol, E->cone->outer_vol);
+    if (L->cone) att *= x3_cone(L->cone, dist, x3_angle(L->front, l2e), L->cone->inner_vol, L->cone->outer_vol);
+    v3 lf = L->front, lt = L->top, lr = v_cross(lt, lf);
+    v3 ef = E->front, et = E->top, er = v_cross(et, ef);
+    int lfe = h->lfe >= 0 && h->lfe < (int)dc ? h->lfe : -1;
+    for (uint32_t s = 0; s < sc && s < E->nch; s++) {
+        float caz = E->azimuths ? E->azimuths[s] : 0;
+        if (caz == X3_2PI) { if (lfe >= 0) m[lfe * sc + s] = lfe_att; continue; }
+        v3 dir = l2e;
+        if (E->nch > 1 && E->ch_radius > 0) dir = v_add(l2e, v_mul(v_add(v_mul(ef, cosf(caz)), v_mul(er, sinf(caz))), E->ch_radius));
+        float x = v_dot(dir, lr), z = v_dot(dir, lf);
+        float hd = sqrtf(x * x + z * z);
+        float g[32] = { 0 };
+        float diffuse = 0;
+        if (E->inner_radius > 0 && dist < E->inner_radius) diffuse = 1 - dist / E->inner_radius;
+        if (hd <= 1e-7f) diffuse = 1;
+        float a = atan2f(x, z);
+        if (diffuse < 1) {
+            float spread = E->inner_radius_angle;
+            if (spread > 0) {
+                x3_pan(az, idx, n, a - spread, (1 - diffuse) * 0.5f, g);
+                x3_pan(az, idx, n, a + spread, (1 - diffuse) * 0.5f, g);
+            } else x3_pan(az, idx, n, a, 1 - diffuse, g);
+        }
+        if (diffuse > 0) for (int i = 0; i < n; i++) g[idx[i]] += diffuse / sqrtf((float)n);
+        float p = 0;
+        for (int i = 0; i < n; i++) p += g[idx[i]] * g[idx[i]];
+        p = p > 0 ? 1 / sqrtf(p) : 0;
+        for (int i = 0; i < n; i++) m[idx[i] * sc + s] = g[idx[i]] * p * att;
+        if ((flags & 0x20000) && lfe >= 0) m[lfe * sc + s] = lfe_att / (float)sc;
+    }
+}
+
+static void h_X3DAudioCalculate(y0_ctx* c) {
+    const x3handle* h = (const x3handle*)c->rcx;
+    const x3listener* L = (const x3listener*)c->rdx;
+    const x3emitter* E = (const x3emitter*)c->r8;
+    uint32_t flags = (uint32_t)c->r9;
+    x3dsp* D = (x3dsp*)ARG(c, 4);
+    if (!h || !L || !E || !D) { y0_log("X3DAudioCalculate: NULL argument"); return; }
+    v3 e2l = v_sub(L->pos, E->pos);
+    float dist = v_len(e2l);
+    D->distance = dist;
+    float nd = dist / (E->curve_scaler > 0 ? E->curve_scaler : 1);
+    if ((flags & 1) && D->matrix) x3_matrix(h, flags, L, E, D, e2l, dist, nd);
+    float ang = E->cone ? x3_angle(E->front, e2l) : 0;
+    v3 l2e = v_mul(e2l, -1);
+    float lang = L->cone ? x3_angle(L->front, l2e) : 0;
+    if (flags & 4) {
+        float v = x3_curve(E->lpf_direct_curve, nd, 1, 0.75f);
+        if (E->cone && E->nch == 1) v *= 1 - x3_cone(E->cone, dist, ang, E->cone->inner_lpf, E->cone->outer_lpf);
+        if (L->cone) v *= 1 - x3_cone(L->cone, dist, lang, L->cone->inner_lpf, L->cone->outer_lpf);
+        D->lpf_direct = v;
+    }
+    if (flags & 8) {
+        float v = x3_curve(E->lpf_reverb_curve, nd, 0.75f, 0.75f);
+        if (E->cone && E->nch == 1) v *= 1 - x3_cone(E->cone, dist, ang, E->cone->inner_lpf, E->cone->outer_lpf);
+        if (L->cone) v *= 1 - x3_cone(L->cone, dist, lang, L->cone->inner_lpf, L->cone->outer_lpf);
+        D->lpf_reverb = v;
+    }
+    if (flags & 0x10) {
+        float v = x3_curve(E->reverb_curve, nd, 1, 0);
+        if (E->cone && E->nch == 1) v *= x3_cone(E->cone, dist, ang, E->cone->inner_rev, E->cone->outer_rev);
+        if (L->cone) v *= x3_cone(L->cone, dist, lang, L->cone->inner_rev, L->cone->outer_rev);
+        D->reverb = v;
+    }
+    if (flags & 0x40) D->angle = x3_angle(E->front, e2l);
+    if (flags & 0x20) {
+        D->listener_vel = D->emitter_vel = 0;
+        D->doppler = 1;
+        if (E->doppler_scaler > 0 && dist > 0) {
+            v3 u = v_mul(e2l, 1 / dist);
+            float sos = h->speed / E->doppler_scaler;
+            float lv = v_dot(u, L->vel), ev = v_dot(u, E->vel);
+            if (lv > sos) lv = sos;
+            if (ev > sos - h->speed_eps) ev = sos - h->speed_eps;
+            D->listener_vel = lv;
+            D->emitter_vel = ev;
+            float f = (h->speed - E->doppler_scaler * lv) / (h->speed - E->doppler_scaler * ev);
+            D->doppler = isfinite(f) && f > 0 ? f : 0;
+        }
+    }
+    if ((flags & 2) && D->delays && h->mask == 3 && D->dst_ch >= 2) {
+        v3 lr = v_cross(L->top, L->front);
+        float x = dist > 0 ? v_dot(l2e, lr) / dist : 0;
+        D->delays[0] = x > 0 ? x * 0.66f : 0;
+        D->delays[1] = x < 0 ? -x * 0.66f : 0;
+    }
+}
+
 const y0_export y0_xaudio_exports[] = {
+    { "x3daudio1_7", "X3DAudioInitialize", h_X3DAudioInitialize }, { "x3daudio1_7", "X3DAudioCalculate", h_X3DAudioCalculate },
+    { "x3daudio1_6", "X3DAudioInitialize", h_X3DAudioInitialize }, { "x3daudio1_6", "X3DAudioCalculate", h_X3DAudioCalculate },
+    { "x3daudio1_5", "X3DAudioInitialize", h_X3DAudioInitialize }, { "x3daudio1_5", "X3DAudioCalculate", h_X3DAudioCalculate },
+    { "xaudio2_8", "X3DAudioInitialize", h_X3DAudioInitialize }, { "xaudio2_8", "X3DAudioCalculate", h_X3DAudioCalculate },
+    { "xaudio2_9", "X3DAudioInitialize", h_X3DAudioInitialize }, { "xaudio2_9", "X3DAudioCalculate", h_X3DAudioCalculate },
+    { "xaudio2_9redist", "X3DAudioInitialize", h_X3DAudioInitialize }, { "xaudio2_9redist", "X3DAudioCalculate", h_X3DAudioCalculate },
     { "xaudio2_9", "XAudio2Create", h_XAudio2Create }, { "xaudio2_8", "XAudio2Create", h_XAudio2Create },
     { "xaudio2_9redist", "XAudio2Create", h_XAudio2Create }, { "xaudio2_9", "XAudio2CreateWithVersionInfo", h_XAudio2CreateWithVersionInfo },
     { "xaudio2_9redist", "XAudio2CreateWithVersionInfo", h_XAudio2CreateWithVersionInfo }, { "xaudio2_9", "CreateAudioVolumeMeter", h_CreateAudioVolumeMeter },
