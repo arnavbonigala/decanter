@@ -1,3 +1,4 @@
+#include <pthread.h>
 #include "k32.h"
 #include <errno.h>
 #include <string.h>
@@ -862,7 +863,39 @@ static void h_StrDupW(y0_ctx* c) {
 }
 
 #define E(d, n) { #d, #n, h_##n },
+typedef struct { uint64_t hwnd, target; } drop_reg;
+static drop_reg drops[64];
+static int ndrops;
+static pthread_mutex_t drop_lk = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t guest_vcall(y0_ctx* c, uint64_t obj, int slot) {
+    uint64_t fn = ((uint64_t*)*(uint64_t*)obj)[slot];
+    uint64_t a[1] = { obj };
+    return y0_guest_call(c, fn, 1, a);
+}
+static void h_RegisterDragDrop(y0_ctx* c) {
+    if (!c->rdx) { RET(c, 0x80070057u); return; }
+    if (!c->rcx) { RET(c, 0x80040102u); return; }
+    pthread_mutex_lock(&drop_lk);
+    for (int i = 0; i < ndrops; i++) if (drops[i].hwnd == c->rcx) { pthread_mutex_unlock(&drop_lk); RET(c, 0x80040101u); return; }
+    if (ndrops >= 64) { pthread_mutex_unlock(&drop_lk); RET(c, 0x8007000Eu); return; }
+    drops[ndrops++] = (drop_reg){ c->rcx, c->rdx };
+    pthread_mutex_unlock(&drop_lk);
+    guest_vcall(c, c->rdx, 1);
+    static int warned;
+    if (!warned++) fprintf(stderr, "[y0 ole] RegisterDragDrop: target registered; files dropped from macOS are not delivered to IDropTarget yet\n");
+    RET(c, 0);
+}
+static void h_RevokeDragDrop(y0_ctx* c) {
+    uint64_t t = 0;
+    pthread_mutex_lock(&drop_lk);
+    for (int i = 0; i < ndrops; i++) if (drops[i].hwnd == c->rcx) { t = drops[i].target; drops[i] = drops[--ndrops]; break; }
+    pthread_mutex_unlock(&drop_lk);
+    if (!t) { RET(c, 0x80040100u); return; }
+    guest_vcall(c, t, 2);
+    RET(c, 0);
+}
 const y0_export y0_ole_exports[] = {
+    { "ole32", "RegisterDragDrop", h_RegisterDragDrop }, { "ole32", "RevokeDragDrop", h_RevokeDragDrop },
     E(ole32, CoInitializeEx) E(ole32, CoGetContextToken) E(ole32, CoGetApartmentType) E(ole32, CoInitialize) E(ole32, OleInitialize) E(ole32, CoUninitialize) E(ole32, OleUninitialize)
     E(ole32, CoSetProxyBlanket) E(ole32, CoInitializeSecurity) E(ole32, CoTaskMemAlloc) E(ole32, CoTaskMemRealloc) E(ole32, CoTaskMemFree)
     E(ole32, CoCreateInstance) E(ole32, CoGetClassObject) E(ole32, CoWaitForMultipleHandles) E(ole32, CoCreateGuid) E(rpcrt4, UuidCreate)

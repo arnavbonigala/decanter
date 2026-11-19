@@ -1494,6 +1494,12 @@ static void h_DrawTextW(y0_ctx* c) { drawtext(c, 1); }
 static void h_DrawTextA(y0_ctx* c) { drawtext(c, 0); }
 static void h_DrawTextExW(y0_ctx* c) { drawtext(c, 1); }
 
+static void icm_none(const char* fn) {
+    static int warned;
+    if (!warned++) fprintf(stderr, "[y0 gdi] %s: no ICC profile file is exposed for macOS displays\n", fn);
+}
+static void h_GetICMProfileW(y0_ctx* c) { icm_none("GetICMProfileW"); SETERR(2); RET(c, 0); }
+static void h_GetICMProfileA(y0_ctx* c) { icm_none("GetICMProfileA"); SETERR(2); RET(c, 0); }
 static void h_GetDeviceCaps(y0_ctx* c) {
     gobj* d = DC(c->rcx);
     if (!d) { RET(c, 0); return; }
@@ -1780,7 +1786,7 @@ const y0_export y0_gdi_exports[] = {
     GD(CreateFontIndirectExW) GD(CreateFontW) GD(CreateFontA) GD(GetTextMetricsW) GD(GetTextMetricsA) GD(GetTextExtentPoint32W) GD(GetTextExtentPoint32A)
     GD(GetTextExtentPointW) GD(GetTextExtentPointA) GD(GetTextExtentExPointW) GD(GetTextFaceW) GD(GetTextFaceA) GD(GetCharABCWidthsW)
     GD(GetCharWidth32W) GD(GetCharWidthW) GD(GetCharWidth32A) GD(GetGlyphIndicesW) GD(TextOutW) GD(TextOutA) GD(ExtTextOutW) GD(ExtTextOutA)
-    GD(GetDeviceCaps) GD(GetDeviceGammaRamp) GD(SetDeviceGammaRamp)
+    GD(GetDeviceCaps) GD(GetICMProfileW) GD(GetICMProfileA) GD(GetDeviceGammaRamp) GD(SetDeviceGammaRamp)
     GD(CreateRectRgn) GD(CreateRectRgnIndirect) GD(SetRectRgn) GD(GetRgnBox) GD(CombineRgn) GD(SelectClipRgn)
     GD(ExtSelectClipRgn) GD(IntersectClipRect) GD(GetClipBox) GD(GetClipRgn) GD(StartDocW) GD(StartDocA) GD(StartPage) GD(EndPage) GD(EndDoc)
     GD(AbortDoc) GD(GetFontData) GD(EnumFontFamiliesExW) GD(EnumFontFamiliesExA) GD(AddFontResourceExW) GD(AddFontResourceExA) GD(AddFontResourceW)

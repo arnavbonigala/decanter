@@ -244,6 +244,17 @@ static void h_RoUninitialize(y0_ctx* c) { (void)c; }
 static void h_RoActivateInstance(y0_ctx* c) { if (c->rdx) *(uint64_t*)c->rdx = 0; RET(c, CLASS_E_NOTREG); }
 static void h_RoGetActivationFactory(y0_ctx* c) { if (c->r8) *(uint64_t*)c->r8 = 0; RET(c, CLASS_E_NOTREG); }
 
+static _Atomic uint32_t sym_opts = 0x16;
+static void h_SymSetOptions(y0_ctx* c) { sym_opts = (uint32_t)c->rcx; RET(c, sym_opts); }
+static void h_SymGetOptions(y0_ctx* c) { RET(c, sym_opts); }
+static void h_SymInitialize(y0_ctx* c) { RET(c, 1); }
+static void h_SymInitializeW(y0_ctx* c) { RET(c, 1); }
+static void h_SymCleanup(y0_ctx* c) { RET(c, 1); }
+static void h_SymFromAddr(y0_ctx* c) { if (c->r8) *(uint64_t*)c->r8 = 0; SETERR(126); RET(c, 0); }
+static void h_SymFromAddrW(y0_ctx* c) { if (c->r8) *(uint64_t*)c->r8 = 0; SETERR(126); RET(c, 0); }
+static void h_SymGetLineFromAddr64(y0_ctx* c) { if (c->r8) *(uint32_t*)c->r8 = 0; SETERR(126); RET(c, 0); }
+static void h_SymGetLineFromAddrW64(y0_ctx* c) { if (c->r8) *(uint32_t*)c->r8 = 0; SETERR(126); RET(c, 0); }
+
 static _Atomic uint32_t ro_err_flags;
 static void h_RoSetErrorReportingFlags(y0_ctx* c) { ro_err_flags = (uint32_t)c->rcx; RET(c, 0); }
 static void h_RoGetErrorReportingFlags(y0_ctx* c) { if (!c->rcx) { RET(c, 0x80004003u); return; } *(uint32_t*)c->rcx = ro_err_flags; RET(c, 0); }
@@ -378,6 +389,8 @@ const y0_export y0_winextra_exports[] = {
     { "oleaut32", "#12", h_VariantChangeType }, X("oleaut32", VariantChangeType)
 
     X("hid", HidP_GetData) X("hid", HidP_MaxDataListLength)
+    X("dbghelp", SymSetOptions) X("dbghelp", SymGetOptions) X("dbghelp", SymInitialize) X("dbghelp", SymInitializeW) X("dbghelp", SymCleanup)
+    X("dbghelp", SymFromAddr) X("dbghelp", SymFromAddrW) X("dbghelp", SymGetLineFromAddr64) X("dbghelp", SymGetLineFromAddrW64)
     X("combase", RoSetErrorReportingFlags) X("combase", RoGetErrorReportingFlags) X("combase", RoOriginateError) X("combase", RoOriginateErrorW)
     X("combase", RoOriginateLanguageException) X("combase", RoTransformError) X("combase", RoTransformErrorW) X("combase", GetRestrictedErrorInfo)
     X("combase", SetRestrictedErrorInfo) X("combase", RoClearError) X("combase", RoCaptureErrorContext) X("combase", RoFailFastWithErrorContext)
