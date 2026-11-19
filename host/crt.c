@@ -391,7 +391,9 @@ static void fp_apply(y0_ctx* c, uint32_t m) {
     }
     c->mxcsr = m;
     y0_set_mxcsr(c);
-    if (y0_tls_ctx && y0_tls_ctx != c) { y0_tls_ctx->mxcsr = m; }
+    uint16_t* fcw = (uint16_t*)(c->x87 + 72);
+    *fcw = (uint16_t)((((*fcw ^ 0x27f) & ~0xc00) | (((m >> 13) & 3) << 10)) ^ 0x27f);
+    if (y0_tls_ctx && y0_tls_ctx != c) { y0_tls_ctx->mxcsr = m; *(uint16_t*)(y0_tls_ctx->x87 + 72) = *fcw; }
 }
 static uint32_t fp_control(y0_ctx* c, uint32_t cw, uint32_t mask) {
     mask &= 0x8001f | 0x300 | 0x03000000;
