@@ -3365,6 +3365,7 @@ M(swap_GetSourceSize) {
 M(swap_CheckColorSpaceSupport) { if (c->r8) *(uint32_t*)c->r8 = (uint32_t)c->rdx == 0 ? 1 : 0; RET(c, HR_OK); }
 M(swap_SetColorSpace1) { RET(c, (uint32_t)c->rdx == 0 ? HR_OK : E_INVALIDARG_); }
 M(swap_Ok) { RET(c, HR_OK); }
+M(swap_GetFrameStatistics) { RET(c, 0x887A000Bu); }
 static const com_method swap_methods[] = {
     { "GetBuffer", swap_GetBuffer }, { "Present", front_Present }, { "GetDesc", swap_GetDesc }, { "ResizeBuffers", front_ResizeBuffers },
     { "SetFullscreenState", swap_SetFullscreenState }, { "GetFullscreenState", swap_GetFullscreenState },
@@ -3373,7 +3374,7 @@ static const com_method swap_methods[] = {
     { "Present1", front_Present }, { "ResizeBuffers1", front_ResizeBuffers },
     { "SetMaximumFrameLatency", swap_SetMaximumFrameLatency }, { "GetMaximumFrameLatency", swap_GetMaximumFrameLatency },
     { "GetFrameLatencyWaitableObject", swap_GetFrameLatencyWaitableObject }, { "GetCurrentBackBufferIndex", swap_GetCurrentBackBufferIndex },
-    { "SetSourceSize", swap_Ok }, { "GetSourceSize", swap_GetSourceSize }, { "CheckColorSpaceSupport", swap_CheckColorSpaceSupport },
+    { "GetFrameStatistics", swap_GetFrameStatistics }, { "SetSourceSize", swap_Ok }, { "GetSourceSize", swap_GetSourceSize }, { "CheckColorSpaceSupport", swap_CheckColorSpaceSupport },
     { "SetColorSpace1", swap_SetColorSpace1 }, { "SetHDRMetaData", swap_Ok }, { "SetBackgroundColor", swap_Ok }, { "SetRotation", swap_Ok },
     { NULL, NULL } };
 static const com_class cls_swap = { "SwapChain", "IDXGISwapChain4", swap_methods, NULL, NULL, 2 };
