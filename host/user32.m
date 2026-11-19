@@ -1522,10 +1522,59 @@ static void h_GetDlgItem(y0_ctx* c) { RET(c, 0); }
 static void h_GetDlgCtrlID(y0_ctx* c) { RET(c, 0); }
 static void h_EndDialog(y0_ctx* c) { RET(c, 1); }
 static void h_DialogBoxParamW(y0_ctx* c) { y0_log("DialogBoxParamW template %llx", (unsigned long long)c->rdx); RET(c, (uint64_t)-1); }
-static void h_MessageBoxA(y0_ctx* c) {
-    fprintf(stderr, "[MessageBox] %s: %s\n", c->r8 ? (const char*)c->r8 : "", c->rdx ? (const char*)c->rdx : "");
-    RET(c, 1);
+static CFStringRef cf_w(const uint16_t* w) { return w ? CFStringCreateWithCharacters(NULL, (const UniChar*)w, (CFIndex)w16len(w)) : NULL; }
+static CFStringRef cf_a(const char* a) {
+    if (!a) return NULL;
+    int n = k32_a2w(a, -1, NULL, 0);
+    uint16_t* w = malloc((size_t)(n > 0 ? n : 1) * 2);
+    k32_a2w(a, -1, w, n);
+    CFStringRef r = CFStringCreateWithCharacters(NULL, (const UniChar*)w, n > 0 ? n - 1 : 0);
+    free(w);
+    return r;
 }
+static uint32_t msgbox(CFStringRef text, CFStringRef caption, uint32_t type, uint32_t ms) {
+    static const struct { int n; const char* label[3]; int id[3]; } sets[7] = {
+        { 1, { "OK" }, { 1 } }, { 2, { "OK", "Cancel" }, { 1, 2 } }, { 3, { "Abort", "Retry", "Ignore" }, { 3, 4, 5 } },
+        { 3, { "Yes", "No", "Cancel" }, { 6, 7, 2 } }, { 2, { "Yes", "No" }, { 6, 7 } }, { 2, { "Retry", "Cancel" }, { 4, 2 } },
+        { 3, { "Cancel", "Try Again", "Continue" }, { 2, 10, 11 } },
+    };
+    uint32_t kind = type & 0xf, icon = type & 0xf0, def = (type >> 8) & 0xf;
+    if (kind > 6 || def > 3 || (icon && icon != 0x10 && icon != 0x20 && icon != 0x30 && icon != 0x40)) { if (text) CFRelease(text); if (caption) CFRelease(caption); SETERR(1438); return 0; }
+    if (type & 0x4000) fprintf(stderr, "[y0 user32] MessageBox MB_HELP: macOS alerts have no Help button; WM_HELP is never sent\n");
+    int n = sets[kind].n, order[3] = { 0, 1, 2 };
+    if ((int)def >= n) def = 0;
+    order[0] = (int)def;
+    for (int i = 0, k = 1; i < n; i++) if (i != (int)def) order[k++] = i;
+    CFStringRef b[3] = { NULL, NULL, NULL };
+    for (int i = 0; i < n; i++) b[i] = CFStringCreateWithCString(NULL, sets[kind].label[order[i]], kCFStringEncodingUTF8);
+    CFOptionFlags level = icon == 0x10 ? kCFUserNotificationStopAlertLevel : icon == 0x30 ? kCFUserNotificationCautionAlertLevel : icon ? kCFUserNotificationNoteAlertLevel : kCFUserNotificationPlainAlertLevel;
+    CFOptionFlags resp = 0;
+    CFStringRef head = caption ? caption : CFSTR("Error");
+    SInt32 r = CFUserNotificationDisplayAlert(ms ? ms / 1000.0 : 0, level, NULL, NULL, NULL, head, text ? text : CFSTR(""), b[0], b[1], b[2], &resp);
+    for (int i = 0; i < n; i++) CFRelease(b[i]);
+    if (text) CFRelease(text);
+    if (caption) CFRelease(caption);
+    if (r) { fprintf(stderr, "[y0 user32] MessageBox could not be shown (CFUserNotification error %d)\n", (int)r); SETERR(1400); return 0; }
+    int slot = (int)(resp & 3);
+    if (slot == kCFUserNotificationCancelResponse) {
+        if (ms) return 32000;
+        for (int i = 0; i < n; i++) if (sets[kind].id[i] == 2) return 2;
+        return kind == 0 ? 1 : (uint32_t)sets[kind].id[def];
+    }
+    return slot < n ? (uint32_t)sets[kind].id[order[slot]] : 0;
+}
+static void h_MessageBoxA(y0_ctx* c) { RET(c, msgbox(cf_a((const char*)c->rdx), cf_a((const char*)c->r8), (uint32_t)c->r9, 0)); }
+static void h_MessageBoxTimeoutA(y0_ctx* c) { RET(c, msgbox(cf_a((const char*)c->rdx), cf_a((const char*)c->r8), (uint32_t)c->r9, (uint32_t)ARG(c, 5))); }
+static void h_MessageBoxTimeoutW(y0_ctx* c) { RET(c, msgbox(cf_w((const uint16_t*)c->rdx), cf_w((const uint16_t*)c->r8), (uint32_t)c->r9, (uint32_t)ARG(c, 5))); }
+static void msgbox_indirect(y0_ctx* c, int wide) {
+    const uint8_t* p = (const uint8_t*)c->rcx;
+    if (!p || *(const uint32_t*)p != 80) { SETERR(87); RET(c, 0); return; }
+    uint64_t t = *(const uint64_t*)(p + 24), cap = *(const uint64_t*)(p + 32);
+    uint32_t style = *(const uint32_t*)(p + 40);
+    RET(c, msgbox(wide ? cf_w((const uint16_t*)t) : cf_a((const char*)t), wide ? cf_w((const uint16_t*)cap) : cf_a((const char*)cap), style & ~0x80u, 0));
+}
+static void h_MessageBoxIndirectW(y0_ctx* c) { msgbox_indirect(c, 1); }
+static void h_MessageBoxIndirectA(y0_ctx* c) { msgbox_indirect(c, 0); }
 
 
 
@@ -2147,18 +2196,9 @@ static void h_DrawMenuBar(y0_ctx* c) { RET(c, 1); }
 static void h_GetMenuItemCount(y0_ctx* c) { RET(c, 0); }
 static void h_DeleteMenu(y0_ctx* c) { RET(c, 1); }
 static void h_RemoveMenu(y0_ctx* c) { RET(c, 1); }
-static void h_MessageBoxW(y0_ctx* c) {
-    char t[512] = "", m[2048] = "";
-    if (c->r8) put_str((const uint16_t*)c->r8, t, sizeof t, 1);
-    if (c->rdx) put_str((const uint16_t*)c->rdx, m, sizeof m, 1);
-    fprintf(stderr, "[MessageBox] %s: %s\n", t, m);
-    RET(c, 1);
-}
+static void h_MessageBoxW(y0_ctx* c) { RET(c, msgbox(cf_w((const uint16_t*)c->rdx), cf_w((const uint16_t*)c->r8), (uint32_t)c->r9, 0)); }
 static void h_MessageBoxExW(y0_ctx* c) { h_MessageBoxW(c); }
-static void h_MessageBoxExA(y0_ctx* c) {
-    fprintf(stderr, "[MessageBox] %s: %s\n", c->r8 ? (const char*)c->r8 : "", c->rdx ? (const char*)c->rdx : "");
-    RET(c, 1);
-}
+static void h_MessageBoxExA(y0_ctx* c) { h_MessageBoxA(c); }
 static void h_GetMonitorInfoA(y0_ctx* c) {
     uint8_t* mi = (uint8_t*)c->rdx;
     if (!mi) { RET(c, 0); return; }
@@ -2245,6 +2285,262 @@ void* y0_metal_layer(uint64_t hwnd) {
 }
 
 #define U(n) { "user32", #n, h_##n },
+y0_hostfn y0_host_impl(const char* dll, const char* name);
+static uint64_t kcall(const char* name, uint64_t a, uint64_t b) {
+    static y0_hostfn fn[8];
+    static const char* names[8] = { "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalSize", "GlobalFree" };
+    int i = 0;
+    while (i < 5 && strcmp(names[i], name)) i++;
+    if (!fn[i]) fn[i] = y0_host_impl("kernel32", name);
+    y0_ctx t = { 0 };
+    t.rcx = a;
+    t.rdx = b;
+    fn[i](&t);
+    return t.rax;
+}
+typedef struct { uint32_t fmt; uint64_t h; } clipent;
+static pthread_mutex_t clip_m = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t clip_tid;
+static int clip_is_open;
+static uint64_t clip_hwnd, clip_owner;
+static clipent clips[64], synth[16];
+static int nclips, nsynth;
+static long clip_change = -1;
+static char clip_names[256][128];
+static int nclipnames;
+
+static uint32_t my_tid(void) { return k32_self()->tid; }
+static long pb_count(void) { @autoreleasepool { return (long)[NSPasteboard generalPasteboard].changeCount; } }
+static int ours(void) { return clip_change >= 0 && pb_count() == clip_change; }
+static NSString* pb_text(void) {
+    @autoreleasepool {
+        NSString* s = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        return s ? [s copy] : nil;
+    }
+}
+static int text_fmt(uint32_t f) { return f == 1 || f == 7 || f == 13 || f == 16; }
+static int fmt_present(uint32_t f) {
+    if (ours()) {
+        for (int i = 0; i < nclips; i++) if (clips[i].fmt == f) return 1;
+        if (text_fmt(f)) for (int i = 0; i < nclips; i++) if (text_fmt(clips[i].fmt)) return 1;
+        return 0;
+    }
+    return text_fmt(f) && pb_text() != nil;
+}
+static void free_synth(void) {
+    for (int i = 0; i < nsynth; i++) kcall("GlobalFree", synth[i].h, 0);
+    nsynth = 0;
+}
+static int clip_mine(void) { return clip_is_open; }
+static void h_OpenClipboard(y0_ctx* c) {
+    pthread_mutex_lock(&clip_m);
+    if (clip_is_open && clip_hwnd && clip_hwnd != c->rcx) { pthread_mutex_unlock(&clip_m); SETERR(5); RET(c, 0); return; }
+    clip_is_open = 1;
+    clip_tid = my_tid();
+    clip_hwnd = c->rcx;
+    pthread_mutex_unlock(&clip_m);
+    RET(c, 1);
+}
+static void h_CloseClipboard(y0_ctx* c) {
+    pthread_mutex_lock(&clip_m);
+    if (!clip_mine()) { pthread_mutex_unlock(&clip_m); SETERR(1418); RET(c, 0); return; }
+    clip_is_open = 0;
+    clip_hwnd = 0;
+    pthread_mutex_unlock(&clip_m);
+    RET(c, 1);
+}
+static void h_EmptyClipboard(y0_ctx* c) {
+    pthread_mutex_lock(&clip_m);
+    if (!clip_mine()) { pthread_mutex_unlock(&clip_m); SETERR(1418); RET(c, 0); return; }
+    for (int i = 0; i < nclips; i++) if (clips[i].h) kcall("GlobalFree", clips[i].h, 0);
+    nclips = 0;
+    free_synth();
+    @autoreleasepool { clip_change = (long)[[NSPasteboard generalPasteboard] clearContents]; }
+    clip_owner = clip_hwnd;
+    pthread_mutex_unlock(&clip_m);
+    RET(c, 1);
+}
+static NSString* handle_text(uint32_t fmt, uint64_t h) {
+    if (!h) return nil;
+    void* p = (void*)kcall("GlobalLock", h, 0);
+    if (!p) return nil;
+    uint64_t sz = kcall("GlobalSize", h, 0);
+    NSString* s = nil;
+    if (fmt == 13) {
+        const uint16_t* w = p;
+        size_t n = 0;
+        while (n * 2 + 1 < sz && w[n]) n++;
+        s = [[NSString alloc] initWithCharacters:w length:n];
+    } else {
+        const char* a = p;
+        size_t n = strnlen(a, (size_t)sz);
+        uint16_t* w = malloc((n + 1) * 2);
+        int k = k32_a2w(a, (int)n, w, (int)n + 1);
+        s = [[NSString alloc] initWithCharacters:w length:(NSUInteger)(k > 0 ? k : 0)];
+        free(w);
+    }
+    kcall("GlobalUnlock", h, 0);
+    return s;
+}
+static void h_SetClipboardData(y0_ctx* c) {
+    uint32_t fmt = (uint32_t)c->rcx;
+    uint64_t h = c->rdx;
+    pthread_mutex_lock(&clip_m);
+    if (!clip_mine()) { pthread_mutex_unlock(&clip_m); SETERR(1418); RET(c, 0); return; }
+    if (!ours()) {
+        @autoreleasepool { clip_change = (long)[[NSPasteboard generalPasteboard] clearContents]; }
+        nclips = 0;
+    }
+    int k = 0;
+    while (k < nclips && clips[k].fmt != fmt) k++;
+    if (k == nclips && nclips < 64) nclips++;
+    if (k < nclips) {
+        if (clips[k].h && clips[k].h != h && clips[k].fmt == fmt) kcall("GlobalFree", clips[k].h, 0);
+        clips[k] = (clipent){ fmt, h };
+    }
+    free_synth();
+    if (text_fmt(fmt) && fmt != 16 && h) {
+        NSString* s = handle_text(fmt, h);
+        if (s) @autoreleasepool {
+            NSPasteboard* pb = [NSPasteboard generalPasteboard];
+            [pb setString:s forType:NSPasteboardTypeString];
+            clip_change = (long)pb.changeCount;
+        }
+    }
+    pthread_mutex_unlock(&clip_m);
+    RET(c, h);
+}
+static uint64_t text_handle(uint32_t fmt, NSString* s) {
+    NSUInteger n = s.length;
+    uint16_t* w = malloc((n + 1) * 2);
+    [s getCharacters:w range:NSMakeRange(0, n)];
+    w[n] = 0;
+    uint64_t h;
+    if (fmt == 13) {
+        h = kcall("GlobalAlloc", 0x42, (n + 1) * 2);
+        void* p = (void*)kcall("GlobalLock", h, 0);
+        memcpy(p, w, (n + 1) * 2);
+    } else if (fmt == 16) {
+        h = kcall("GlobalAlloc", 0x42, 4);
+        uint32_t* p = (uint32_t*)kcall("GlobalLock", h, 0);
+        static y0_hostfn lc;
+        if (!lc) lc = y0_host_impl("kernel32", "GetUserDefaultLCID");
+        y0_ctx t = { 0 };
+        lc(&t);
+        *p = (uint32_t)t.rax;
+    } else {
+        int need = k32_w2a(w, (int)n + 1, NULL, 0);
+        h = kcall("GlobalAlloc", 0x42, (uint64_t)(need > 0 ? need : 1));
+        char* p = (char*)kcall("GlobalLock", h, 0);
+        k32_w2a(w, (int)n + 1, p, need);
+    }
+    kcall("GlobalUnlock", h, 0);
+    free(w);
+    return h;
+}
+static void h_GetClipboardData(y0_ctx* c) {
+    uint32_t fmt = (uint32_t)c->rcx;
+    pthread_mutex_lock(&clip_m);
+    if (!clip_mine()) { pthread_mutex_unlock(&clip_m); SETERR(1418); RET(c, 0); return; }
+    uint64_t r = 0;
+    NSString* s = nil;
+    if (ours()) {
+        for (int i = 0; i < nclips; i++) if (clips[i].fmt == fmt) r = clips[i].h;
+        if (!r && text_fmt(fmt)) for (int i = 0; i < nclips && !s; i++) if (text_fmt(clips[i].fmt) && clips[i].fmt != 16) s = handle_text(clips[i].fmt, clips[i].h);
+    } else if (text_fmt(fmt)) s = pb_text();
+    if (!r && s) {
+        for (int i = 0; i < nsynth; i++) if (synth[i].fmt == fmt) { kcall("GlobalFree", synth[i].h, 0); synth[i] = synth[--nsynth]; break; }
+        r = text_handle(fmt, s);
+        if (nsynth < 16) synth[nsynth++] = (clipent){ fmt, r };
+    }
+    pthread_mutex_unlock(&clip_m);
+    if (!r) SETERR(0);
+    RET(c, r);
+}
+static void h_IsClipboardFormatAvailable(y0_ctx* c) {
+    pthread_mutex_lock(&clip_m);
+    int r = fmt_present((uint32_t)c->rcx);
+    pthread_mutex_unlock(&clip_m);
+    SETERR(r ? 0 : 1168);
+    RET(c, r);
+}
+static int list_formats(uint32_t* out) {
+    int n = 0;
+    if (ours()) {
+        for (int i = 0; i < nclips; i++) out[n++] = clips[i].fmt;
+        int t = 0;
+        for (int i = 0; i < nclips; i++) t |= text_fmt(clips[i].fmt);
+        if (t) {
+            static const uint32_t tf[4] = { 13, 16, 1, 7 };
+            for (int k = 0; k < 4; k++) {
+                int have = 0;
+                for (int i = 0; i < n; i++) have |= out[i] == tf[k];
+                if (!have) out[n++] = tf[k];
+            }
+        }
+    } else if (pb_text()) { out[n++] = 13; out[n++] = 16; out[n++] = 1; out[n++] = 7; }
+    return n;
+}
+static void h_CountClipboardFormats(y0_ctx* c) {
+    uint32_t f[80];
+    pthread_mutex_lock(&clip_m);
+    int n = list_formats(f);
+    pthread_mutex_unlock(&clip_m);
+    SETERR(0);
+    RET(c, n);
+}
+static void h_EnumClipboardFormats(y0_ctx* c) {
+    uint32_t f[80], cur = (uint32_t)c->rcx;
+    pthread_mutex_lock(&clip_m);
+    if (!clip_mine()) { pthread_mutex_unlock(&clip_m); SETERR(1418); RET(c, 0); return; }
+    int n = list_formats(f);
+    pthread_mutex_unlock(&clip_m);
+    uint32_t r = 0;
+    if (!cur) r = n ? f[0] : 0;
+    else for (int i = 0; i + 1 < n; i++) if (f[i] == cur) { r = f[i + 1]; break; }
+    SETERR(0);
+    RET(c, r);
+}
+static void h_GetClipboardSequenceNumber(y0_ctx* c) { RET(c, (uint32_t)pb_count()); }
+static void h_GetClipboardOwner(y0_ctx* c) { pthread_mutex_lock(&clip_m); uint64_t o = ours() ? clip_owner : 0; pthread_mutex_unlock(&clip_m); RET(c, o); }
+static void h_GetOpenClipboardWindow(y0_ctx* c) { pthread_mutex_lock(&clip_m); uint64_t o = clip_is_open ? clip_hwnd : 0; pthread_mutex_unlock(&clip_m); RET(c, o); }
+static uint32_t reg_format(const char* name) {
+    if (!name || !*name) { SETERR(87); return 0; }
+    pthread_mutex_lock(&clip_m);
+    for (int i = 0; i < nclipnames; i++) if (!strcasecmp(clip_names[i], name)) { pthread_mutex_unlock(&clip_m); return 0xc000u + (uint32_t)i; }
+    if (nclipnames >= 256) { pthread_mutex_unlock(&clip_m); SETERR(8); return 0; }
+    snprintf(clip_names[nclipnames], sizeof clip_names[0], "%s", name);
+    uint32_t r = 0xc000u + (uint32_t)nclipnames++;
+    pthread_mutex_unlock(&clip_m);
+    return r;
+}
+static void h_RegisterClipboardFormatA(y0_ctx* c) { RET(c, reg_format((const char*)c->rcx)); }
+static void h_RegisterClipboardFormatW(y0_ctx* c) { char b[128] = ""; if (c->rcx) k32_w2u((const uint16_t*)c->rcx, b, sizeof b); RET(c, reg_format(c->rcx ? b : NULL)); }
+static void clip_name(y0_ctx* c, int wide) {
+    uint32_t f = (uint32_t)c->rcx;
+    int cap = (int)c->r8;
+    if (f < 0xc000u || f - 0xc000u >= (uint32_t)nclipnames || cap <= 0 || !c->rdx) { SETERR(f < 0xc000u ? 87 : 1418); RET(c, 0); return; }
+    const char* n = clip_names[f - 0xc000u];
+    int l = (int)strlen(n);
+    if (l > cap - 1) l = cap - 1;
+    if (wide) { for (int i = 0; i < l; i++) ((uint16_t*)c->rdx)[i] = (uint8_t)n[i]; ((uint16_t*)c->rdx)[l] = 0; }
+    else { memcpy((void*)c->rdx, n, (size_t)l); ((char*)c->rdx)[l] = 0; }
+    RET(c, l);
+}
+static void h_GetClipboardFormatNameA(y0_ctx* c) { clip_name(c, 0); }
+static void h_GetClipboardFormatNameW(y0_ctx* c) { clip_name(c, 1); }
+static void h_GetPriorityClipboardFormat(y0_ctx* c) {
+    const uint32_t* list = (const uint32_t*)c->rcx;
+    int n = (int)c->rdx;
+    uint32_t f[80];
+    pthread_mutex_lock(&clip_m);
+    int cnt = list_formats(f);
+    int r = cnt ? -1 : 0;
+    for (int i = 0; list && i < n && r <= 0; i++) if (fmt_present(list[i])) r = (int)list[i];
+    pthread_mutex_unlock(&clip_m);
+    RET(c, (uint32_t)r);
+}
+
 const y0_export y0_user32_exports[] = {
     U(RegisterClassW) U(RegisterClassA) U(RegisterClassExW) U(RegisterClassExA) U(UnregisterClassW) U(UnregisterClassA) U(GetClassInfoW)
     U(GetClassInfoA) U(GetClassInfoExW) U(GetClassInfoExA) U(GetClassNameW) U(GetClassNameA) U(GetClassLongPtrW) U(GetClassLongPtrA)
@@ -2287,7 +2583,7 @@ const y0_export y0_user32_exports[] = {
     U(LoadImageA) U(SetCursor) U(GetCursor) U(DestroyCursor) U(DestroyIcon) U(CreateIconIndirect) U(CopyIcon) U(GetIconInfo) U(DrawIconEx)
     U(MessageBeep) U(LoadStringW) U(LoadStringA) U(LoadAcceleratorsW) U(LoadAcceleratorsA) U(TranslateAcceleratorW) U(TranslateAcceleratorA)
     U(DestroyAcceleratorTable) U(CreateMenu) U(CreatePopupMenu) U(DestroyMenu) U(AppendMenuW) U(AppendMenuA) U(SetMenu) U(DrawMenuBar)
-    U(GetMenuItemCount) U(DeleteMenu) U(RemoveMenu) U(MessageBoxW) U(MessageBoxExW) U(MessageBoxExA) U(GetMonitorInfoA)
+    U(GetMenuItemCount) U(DeleteMenu) U(RemoveMenu) U(MessageBoxW) U(MessageBoxExW) U(MessageBoxExA) U(MessageBoxTimeoutA) U(MessageBoxTimeoutW) U(MessageBoxIndirectA) U(MessageBoxIndirectW) U(OpenClipboard) U(CloseClipboard) U(EmptyClipboard) U(SetClipboardData) U(GetClipboardData) U(IsClipboardFormatAvailable) U(CountClipboardFormats) U(EnumClipboardFormats) U(GetClipboardSequenceNumber) U(GetClipboardOwner) U(GetOpenClipboardWindow) U(RegisterClipboardFormatA) U(RegisterClipboardFormatW) U(GetClipboardFormatNameA) U(GetClipboardFormatNameW) U(GetPriorityClipboardFormat) U(GetMonitorInfoA)
     U(EnumDisplaySettingsW) U(EnumDisplaySettingsA) U(EnumDisplaySettingsExW) U(EnumDisplaySettingsExA) U(EnumDisplayDevicesW)
     U(EnumDisplayDevicesA)
 };

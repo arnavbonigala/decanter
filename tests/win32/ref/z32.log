@@ -104,4 +104,33 @@ eof via event wait 0
 eof result 1 bytes 0
 async select 0
 async message 108
+== shell
+msgbox timeout 32000 waited 1
+msgbox bad style 0 err 1438
+shellexec missing 2
+shellexec missing file 2
+shellexecex size 112 ok 0 err 2 inst 2
+shellexecex bad size 0 err 5
+== clipboard
+empty closed 0 err 1418
+set closed 0 err 1418
+open 1
+other thread open err 0
+closed by other thread empty 0 err 1418
+reopen 1
+empty 1
+set text same 1
+register 1 again 1
+format name 11 z32 private
+set private 1
+close 1
+close again 0 err 1418
+seq advanced 1
+avail text 1 unicode 1 private 1 bitmap 0
+ansi z32 clip ü
+unicode last fc
+private 12345678
+enum 13 priv 16 1 7
+count 5
+priority 1
 == done

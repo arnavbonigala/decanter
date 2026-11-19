@@ -9,6 +9,8 @@
 #include <xaudio2fx.h>
 #include <mmreg.h>
 #include <xinput.h>
+#include <shellapi.h>
+int WINAPI MessageBoxTimeoutA(HWND, LPCSTR, LPCSTR, UINT, WORD, DWORD);
 
 #ifdef __MINGW32__
 void* memset(void* d, int v, size_t n) { volatile unsigned char* p = d; while (n--) *p++ = (unsigned char)v; return d; }
@@ -517,6 +519,110 @@ static void test_net(void) {
     WSACleanup();
 }
 
+static void test_shell_ui(void) {
+    DWORD t0 = GetTickCount();
+    int r = MessageBoxTimeoutA(NULL, "z32 timeout test", "z32", MB_YESNO | MB_ICONQUESTION, 0, 400);
+    DWORD dt = GetTickCount() - t0;
+    L("msgbox timeout %d waited %d", r, dt >= 300 && dt < 3000);
+    SetLastError(0);
+    L("msgbox bad style %d err %lu", MessageBoxA(NULL, "x", "y", 0xf), GetLastError());
+    L("shellexec missing %d", (int)(INT_PTR)ShellExecuteA(NULL, "open", "C:\\no_such_dir_z32\\file.txt", NULL, NULL, SW_SHOW));
+    L("shellexec missing file %d", (int)(INT_PTR)ShellExecuteA(NULL, "open", "C:\\Windows\\no_such_file_z32.txt", NULL, NULL, SW_SHOW));
+    SHELLEXECUTEINFOA si = { sizeof si };
+    si.fMask = SEE_MASK_FLAG_NO_UI;
+    si.lpVerb = "open";
+    si.lpFile = "C:\\Windows\\no_such_file_z32.txt";
+    SetLastError(0);
+    BOOL ok = ShellExecuteExA(&si);
+    L("shellexecex size %d ok %d err %lu inst %d", (int)sizeof si, ok, GetLastError(), (int)(INT_PTR)si.hInstApp);
+    SHELLEXECUTEINFOA bad = { 7, SEE_MASK_FLAG_NO_UI };
+    SetLastError(0);
+    L("shellexecex bad size %d err %lu", ShellExecuteExA(&bad), GetLastError());
+}
+
+static DWORD WINAPI clip_thread(LPVOID p) {
+    SetLastError(0);
+    BOOL ok = OpenClipboard(NULL);
+    *(DWORD*)p = ok ? 0 : GetLastError();
+    if (ok) CloseClipboard();
+    return 0;
+}
+static HGLOBAL make_text(const wchar_t* t) {
+    size_t n = 0;
+    while (t[n]) n++;
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (n + 1) * 2);
+    wchar_t* p = GlobalLock(h);
+    for (size_t i = 0; i <= n; i++) p[i] = t[i];
+    GlobalUnlock(h);
+    return h;
+}
+static void test_clipboard(void) {
+    static wchar_t saved[4096];
+    int have_saved = 0;
+    if (OpenClipboard(NULL)) {
+        HANDLE h = GetClipboardData(CF_UNICODETEXT);
+        const wchar_t* p = h ? GlobalLock(h) : NULL;
+        if (p) { int i = 0; for (; p[i] && i < 4095; i++) saved[i] = p[i]; saved[i] = 0; have_saved = 1; GlobalUnlock(h); }
+        CloseClipboard();
+    }
+    SetLastError(0);
+    L("empty closed %d err %lu", EmptyClipboard(), GetLastError());
+    SetLastError(0);
+    L("set closed %d err %lu", SetClipboardData(CF_UNICODETEXT, NULL) != NULL, GetLastError());
+    DWORD seq0 = GetClipboardSequenceNumber();
+    L("open %d", OpenClipboard(NULL));
+    DWORD terr = 99;
+    HANDLE th = CreateThread(NULL, 0, clip_thread, &terr, 0, NULL);
+    WaitForSingleObject(th, 2000);
+    CloseHandle(th);
+    L("other thread open err %lu", terr);
+    SetLastError(0);
+    L("closed by other thread empty %d err %lu", EmptyClipboard(), GetLastError());
+    L("reopen %d", OpenClipboard(NULL));
+    L("empty %d", EmptyClipboard());
+    HGLOBAL h = make_text(L"z32 clip \x00fc");
+    L("set text same %d", SetClipboardData(CF_UNICODETEXT, h) == h);
+    UINT f = RegisterClipboardFormatA("z32 private");
+    L("register %d again %d", f >= 0xc000, RegisterClipboardFormatA("Z32 PRIVATE") == f);
+    char nm[64] = "";
+    L("format name %d %s", GetClipboardFormatNameA(f, nm, sizeof nm), nm);
+    HGLOBAL ph = GlobalAlloc(GMEM_MOVEABLE, 4);
+    *(DWORD*)GlobalLock(ph) = 0x12345678;
+    GlobalUnlock(ph);
+    L("set private %d", SetClipboardData(f, ph) == ph);
+    L("close %d", CloseClipboard());
+    L("close again %d err %lu", CloseClipboard(), GetLastError());
+    L("seq advanced %d", GetClipboardSequenceNumber() != seq0);
+    L("avail text %d unicode %d private %d bitmap %d", IsClipboardFormatAvailable(CF_TEXT), IsClipboardFormatAvailable(CF_UNICODETEXT), IsClipboardFormatAvailable(f), IsClipboardFormatAvailable(CF_BITMAP));
+    OpenClipboard(NULL);
+    HANDLE a = GetClipboardData(CF_TEXT);
+    const char* at = a ? GlobalLock(a) : NULL;
+    L("ansi %s", at ? at : "(none)");
+    if (a) GlobalUnlock(a);
+    HANDLE w = GetClipboardData(CF_UNICODETEXT);
+    const wchar_t* wt = w ? GlobalLock(w) : NULL;
+    L("unicode last %x", wt ? wt[9] : 0);
+    if (w) GlobalUnlock(w);
+    HANDLE pv = GetClipboardData(f);
+    L("private %lx", pv ? *(DWORD*)GlobalLock(pv) : 0);
+    if (pv) GlobalUnlock(pv);
+    char order[200];
+    int n = 0;
+    UINT e = 0;
+    while ((e = EnumClipboardFormats(e))) n += wsprintfA(order + n, " %s", e == f ? "priv" : (char[8]){ 0 }), (e != f ? n += wsprintfA(order + n, "%u", e) : 0);
+    order[n] = 0;
+    L("enum%s", order);
+    L("count %d", CountClipboardFormats());
+    UINT pri[2] = { CF_BITMAP, CF_TEXT };
+    L("priority %d", GetPriorityClipboardFormat(pri, 2));
+    CloseClipboard();
+    if (OpenClipboard(NULL)) {
+        EmptyClipboard();
+        if (have_saved) SetClipboardData(CF_UNICODETEXT, make_text(saved));
+        CloseClipboard();
+    }
+}
+
 int main(void) {
     lg = CreateFileA("z32.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     L("== x3daudio");
@@ -527,6 +633,10 @@ int main(void) {
     test_xinput();
     L("== winsock");
     test_net();
+    L("== shell");
+    test_shell_ui();
+    L("== clipboard");
+    test_clipboard();
     L("== done");
     CloseHandle(lg);
     return 0;

@@ -64,13 +64,6 @@ static void h_SetDlgItemTextA(y0_ctx* c) { RET(c, 0); }
 static void h_SendDlgItemMessageW(y0_ctx* c) { RET(c, 0); }
 static void h_GetUserObjectInformationA(y0_ctx* c) { SETERR(50); RET(c, 0); }
 static void h_GetThreadDesktop(y0_ctx* c) { RET(c, 0x7d0); }
-static int clip_open;
-static void h_OpenClipboard(y0_ctx* c) { RET(c, clip_open ? 0 : (clip_open = 1)); }
-static void h_CloseClipboard(y0_ctx* c) { RET(c, clip_open ? !(clip_open = 0) : 0); }
-static void h_EmptyClipboard(y0_ctx* c) { RET(c, clip_open); }
-static void h_IsClipboardFormatAvailable(y0_ctx* c) { RET(c, 0); }
-static void h_GetClipboardData(y0_ctx* c) { SETERR(1418); RET(c, 0); }
-static void h_SetClipboardData(y0_ctx* c) { RET(c, clip_open ? c->rdx : 0); }
 static void h_GetDisplayConfigBufferSizes(y0_ctx* c) { RET(c, 50); }
 static void h_QueryDisplayConfig(y0_ctx* c) { RET(c, 50); }
 static void h_DisplayConfigGetDeviceInfo(y0_ctx* c) { RET(c, 50); }
@@ -435,8 +428,7 @@ const y0_export y0_winextra_exports[] = {
     X("kernel32", K32GetProcessMemoryInfo) X("psapi", K32GetProcessMemoryInfo) { "psapi", "GetProcessMemoryInfo", h_K32GetProcessMemoryInfo }, X("kernel32", FreeLibraryAndExitThread)
     X("user32", GetRawInputBuffer) X("user32", GetRawInputDeviceList) X("user32", GetRawInputDeviceInfoW) { "user32", "GetRawInputDeviceInfoA", h_GetRawInputDeviceInfoW }, X("user32", SetDlgItemTextW)
     X("user32", SetDlgItemTextA) X("user32", SendDlgItemMessageW) X("user32", GetUserObjectInformationA) X("user32", GetThreadDesktop)
-    X("user32", OpenClipboard) X("user32", CloseClipboard) X("user32", EmptyClipboard) X("user32", IsClipboardFormatAvailable)
-    X("user32", GetClipboardData) X("user32", SetClipboardData) X("user32", GetDisplayConfigBufferSizes) X("user32", QueryDisplayConfig)
+    X("user32", GetDisplayConfigBufferSizes) X("user32", QueryDisplayConfig)
     X("user32", DisplayConfigGetDeviceInfo) X("user32", DragDetect)
     X("version", GetFileVersionInfoSizeA) X("version", GetFileVersionInfoA) X("version", VerQueryValueA)
     X("version", GetFileVersionInfoSizeW) X("version", GetFileVersionInfoW) X("version", VerQueryValueW)

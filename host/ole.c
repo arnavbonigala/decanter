@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <CoreServices/CoreServices.h>
 
 static __thread int com_count, com_model;
 static void co_init(y0_ctx* c, uint32_t flags) {
@@ -528,9 +529,81 @@ static int mkdirs(const char* win) {
 static void h_SHCreateDirectoryExW(y0_ctx* c) { if (!c->rdx) { RET(c, 161); return; } W2U(c->rdx, p); RET(c, mkdirs(p)); }
 static void h_SHCreateDirectoryExA(y0_ctx* c) { RET(c, c->rdx ? mkdirs((const char*)c->rdx) : 161); }
 static void h_SHCreateDirectory(y0_ctx* c) { h_SHCreateDirectoryExW(c); }
-static void h_ShellExecuteW(y0_ctx* c) { y0_log("ShellExecute ignored"); RET(c, 42); }
-static void h_ShellExecuteA(y0_ctx* c) { y0_log("ShellExecute ignored: %s", c->r8 ? (const char*)c->r8 : ""); RET(c, 42); }
-static void h_ShellExecuteExW(y0_ctx* c) { RET(c, 1); }
+static int is_url(const char* s) {
+    size_t i = 0;
+    while (s[i] && (isalnum((unsigned char)s[i]) || s[i] == '+' || s[i] == '-' || s[i] == '.')) i++;
+    return i > 1 && s[i] == ':';
+}
+static uint32_t shell_exec(const char* verb, const char* file, const char* params, const char* dir) {
+    if (!file || !*file) return 2;
+    if (verb && *verb && strcasecmp(verb, "open") && strcasecmp(verb, "explore") && strcasecmp(verb, "edit") && strcasecmp(verb, "opennew")) {
+        fprintf(stderr, "[y0 shell] ShellExecute verb \"%s\" has no macOS handler for %s\n", verb, file);
+        return 31;
+    }
+    CFURLRef url = NULL;
+    if (is_url(file) && !(isalpha((unsigned char)file[0]) && file[1] == ':')) {
+        url = CFURLCreateWithBytes(NULL, (const UInt8*)file, (CFIndex)strlen(file), kCFStringEncodingUTF8, NULL);
+        if (!url) return 2;
+    } else {
+        char win[2048], hp[2048];
+        if (dir && *dir && !(file[0] == '\\' || file[0] == '/' || (file[0] && file[1] == ':'))) snprintf(win, sizeof win, "%s\\%s", dir, file);
+        else snprintf(win, sizeof win, "%s", file);
+        if (!k32_to_host(win, hp)) return 3;
+        struct stat st;
+        if (stat(hp, &st)) return 2;
+        size_t l = strlen(hp);
+        if (!S_ISDIR(st.st_mode) && l > 4 && (!strcasecmp(hp + l - 4, ".exe") || !strcasecmp(hp + l - 4, ".bat") || !strcasecmp(hp + l - 4, ".cmd") || !strcasecmp(hp + l - 4, ".com"))) {
+            fprintf(stderr, "[y0 shell] ShellExecute cannot start Windows program %s%s%s\n", file, params ? " " : "", params ? params : "");
+            return 31;
+        }
+        url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8*)hp, (CFIndex)l, S_ISDIR(st.st_mode));
+    }
+    OSStatus e = LSOpenCFURLRef(url, NULL);
+    CFRelease(url);
+    if (e == kLSApplicationNotFoundErr) return 31;
+    if (e) { fprintf(stderr, "[y0 shell] LaunchServices could not open %s (%d)\n", file, (int)e); return e == fnfErr ? 2 : 5; }
+    return 42;
+}
+static void h_ShellExecuteW(y0_ctx* c) {
+    char v[64] = "", f[2048] = "", p[2048] = "", d[2048] = "";
+    if (c->rdx) k32_w2u((const uint16_t*)c->rdx, v, sizeof v);
+    if (c->r8) k32_w2u((const uint16_t*)c->r8, f, sizeof f);
+    if (c->r9) k32_w2u((const uint16_t*)c->r9, p, sizeof p);
+    if (ARG(c, 4)) k32_w2u((const uint16_t*)ARG(c, 4), d, sizeof d);
+    RET(c, shell_exec(v, f, c->r9 ? p : NULL, d));
+}
+static void h_ShellExecuteA(y0_ctx* c) {
+    char v[64] = "", f[2048] = "", p[2048] = "", d[2048] = "";
+    uint16_t w[2048];
+    if (c->rdx) { k32_a2w((const char*)c->rdx, -1, w, 2048); k32_w2u(w, v, sizeof v); }
+    if (c->r8) { k32_a2w((const char*)c->r8, -1, w, 2048); k32_w2u(w, f, sizeof f); }
+    if (c->r9) { k32_a2w((const char*)c->r9, -1, w, 2048); k32_w2u(w, p, sizeof p); }
+    if (ARG(c, 4)) { k32_a2w((const char*)ARG(c, 4), -1, w, 2048); k32_w2u(w, d, sizeof d); }
+    RET(c, shell_exec(v, f, c->r9 ? p : NULL, d));
+}
+static void shell_exec_ex(y0_ctx* c, int wide) {
+    uint8_t* i = (uint8_t*)c->rcx;
+    if (!i || *(uint32_t*)i != 112) { SETERR(5); RET(c, 0); return; }
+    char s[4][2048] = { "", "", "", "" };
+    int have[4] = { 0 };
+    static const int off[4] = { 16, 24, 32, 40 };
+    for (int k = 0; k < 4; k++) {
+        uint64_t ptr = *(uint64_t*)(i + off[k]);
+        if (!ptr) continue;
+        have[k] = 1;
+        if (wide) k32_w2u((const uint16_t*)ptr, s[k], sizeof s[k]);
+        else { uint16_t w[2048]; k32_a2w((const char*)ptr, -1, w, 2048); k32_w2u(w, s[k], sizeof s[k]); }
+    }
+    uint32_t mask = *(uint32_t*)(i + 4);
+    if ((mask & 0x4) && *(uint64_t*)(i + 64) && !have[1]) { fprintf(stderr, "[y0 shell] ShellExecuteEx with only an ITEMIDLIST is not supported\n"); SETERR(2); RET(c, 0); return; }
+    uint32_t r = shell_exec(s[0], s[1], have[2] ? s[2] : NULL, s[3]);
+    *(uint64_t*)(i + 56) = r;
+    if (mask & 0x40) *(uint64_t*)(i + 104) = 0;
+    if (r <= 32) { SETERR(r == 31 ? 1155 : r); RET(c, 0); return; }
+    RET(c, 1);
+}
+static void h_ShellExecuteExW(y0_ctx* c) { shell_exec_ex(c, 1); }
+static void h_ShellExecuteExA(y0_ctx* c) { shell_exec_ex(c, 0); }
 static void h_CommandLineToArgvW(y0_ctx* c) {
     const uint16_t* s = (const uint16_t*)c->rcx;
     int32_t* argc = (int32_t*)c->rdx;
@@ -799,7 +872,7 @@ const y0_export y0_ole_exports[] = {
     E(oleaut32, SysReAllocStringLen) E(oleaut32, VariantInit) E(oleaut32, VariantClear) E(oleaut32, VariantCopy)
     E(shell32, SHGetFolderPathW) E(shell32, SHGetFolderPathA) E(shell32, SHGetSpecialFolderPathW) E(shell32, SHGetSpecialFolderPathA)
     E(shell32, SHGetKnownFolderPath) E(shell32, SHCreateDirectoryExW) E(shell32, SHCreateDirectoryExA) E(shell32, SHCreateDirectory)
-    E(shell32, ShellExecuteW) E(shell32, ShellExecuteA) E(shell32, ShellExecuteExW) E(shell32, CommandLineToArgvW)
+    E(shell32, ShellExecuteW) E(shell32, ShellExecuteA) E(shell32, ShellExecuteExW) E(shell32, ShellExecuteExA) E(shell32, CommandLineToArgvW)
     E(shlwapi, PathFindFileNameW) E(shlwapi, PathFindFileNameA) E(shlwapi, PathFindExtensionW) E(shlwapi, PathFindExtensionA)
     E(shlwapi, PathCanonicalizeW) E(shlwapi, PathCanonicalizeA) E(shlwapi, PathCombineW) E(shlwapi, PathCombineA) E(shlwapi, PathAppendW)
     E(shlwapi, PathAppendA) E(shlwapi, PathRemoveFileSpecW) E(shlwapi, PathRemoveFileSpecA) E(shlwapi, PathIsRelativeW)
