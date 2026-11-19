@@ -217,7 +217,7 @@ static void h_GetSystemInfo(y0_ctx* c) {
 static void h_GetNativeSystemInfo(y0_ctx* c) { h_GetSystemInfo(c); }
 static void h_IsProcessorFeaturePresent(y0_ctx* c) {
     uint32_t f = (uint32_t)c->rcx;
-    static const uint8_t yes[] = { 2, 3, 6, 7, 8, 9, 10, 12, 13, 17, 18, 20, 23, 28, 36, 37 };
+    static const uint8_t yes[] = { 2, 3, 6, 7, 8, 9, 10, 12, 13, 17, 18, 20, 23, 28, 36, 37, 38, 39, 40 };
     int r = 0;
     for (size_t i = 0; i < sizeof yes; i++) if (yes[i] == f) r = 1;
     RET(c, r);
