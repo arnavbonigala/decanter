@@ -14,6 +14,7 @@ import harness
 OUT = harness.OUT
 SLOT = 256
 KNOWN_REF_DIVERGENCE = {"rcpss": "RCPSS and RSQRTSS are approximations whose low bits differ between Intel, AMD and Rosetta 2; the lifter returns the exact result", "rsqrtss": "see rcpss", "popfq": "Unicorn emulates at CPL0 so POPF may change IOPL; user mode (CPL3) cannot; lifter implements CPL3 semantics",
+                        "fnstenv": "Rosetta 2 stores zeros in the reserved upper halves of the FNSTENV image; Intel silicon (verified 2026-11-19) stores 0xffff there, as the lifter does",
                         "vpsrlvq": "Rosetta 2 uses only the low 32 bits of each 64-bit shift count; Intel silicon (verified 2026-11-19) and the SDM return 0 for any count above 63, as the lifter does",
                         "cmpxchg dword ptr": "on success Unicorn/QEMU writes EAX (zero-extending RAX); Intel SDM pseudocode writes the accumulator only on failure; lifter follows the SDM; unverified on silicon"}
 KNOWN_REF_BUGS = {"lock neg": "Unicorn 2.1.4 computes different flags for LOCK NEG than for NEG on the same value; LOCK does not change flag semantics on hardware",
@@ -316,6 +317,8 @@ def native_snippets():
         s += [f"pcmpistri xmm0, xmm1, {imm}", f"pcmpistrm xmm2, xmm3, {imm}", f"pcmpistri xmm4, xmmword ptr [rcx+16], {imm}",
               f"mov eax, 5\nmov edx, 9\npcmpestri xmm0, xmm1, {imm}", f"mov eax, -3\nmov edx, 20\npcmpestrm xmm5, xmm6, {imm}",
               f"mov rax, 7\nmov rdx, -2\npcmpestri xmm1, xmm2, {imm}", "pxor xmm7, xmm7\nmovss xmm7, xmm1\n" + f"pcmpistri xmm0, xmm7, {imm}"]
+    s += ["lea rdi, [rsp-0x100]\nand rdi, -16\nfnstenv [rdi]\nmov eax, dword ptr [rdi]\nmov edx, dword ptr [rdi+4]\nfldenv [rdi]\nfnstcw word ptr [rdi]\nmovzx esi, word ptr [rdi]",
+          "lea rdi, [rsp-0x100]\nand rdi, -16\nmov word ptr [rdi-4], 0xc7f\nfldcw word ptr [rdi-4]\nfnstenv [rdi]\nmov eax, dword ptr [rdi]\nfnstcw word ptr [rdi]\nmovzx esi, word ptr [rdi]\nmov word ptr [rdi], 0x37f\nfldenv [rdi]\nfnstcw word ptr [rdi]\nmovzx edx, word ptr [rdi]"]
     s += ["movbe ax, word ptr [rcx+2]", "movbe word ptr [rcx+2], si", "crc32 eax, si", "crc32 eax, sil", "crc32 rax, sil", "crc32 eax, word ptr [rcx+2]"]
     return s
 

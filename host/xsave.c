@@ -24,6 +24,18 @@ static double f802d(const uint8_t* p) {
 
 void y0_xsave(y0_ctx* c, uint64_t va, int kind, uint64_t rfbm) {
     uint8_t* p = (uint8_t*)va;
+    if (kind & 8) {
+        if (kind & 1) {
+            uint16_t cw, sw; memcpy(&cw, p, 2); memcpy(&sw, p + 4, 2);
+            Y0_FCW_(c) = cw ^ 0x27f; Y0_FTOP(c) = (sw >> 11) & 7; *(uint16_t*)(c->x87 + 68) = sw & ~0x3800;
+            return;
+        }
+        uint32_t cw = Y0_FCW(c) | 0xffff0000u, sw = ((*(uint16_t*)(c->x87 + 68) & ~0x3800u) | ((Y0_FTOP(c) & 7u) << 11)) | 0xffff0000u, tw = 0xffffffffu;
+        uint32_t fds = 0xffff0000u;
+        memcpy(p, &cw, 4); memcpy(p + 4, &sw, 4); memcpy(p + 8, &tw, 4); memset(p + 12, 0, 12); memcpy(p + 24, &fds, 4);
+        Y0_FCW_(c) = (uint16_t)((Y0_FCW(c) | 0x3f) ^ 0x27f);
+        return;
+    }
     int restore = kind & 1, ext = kind & 2, compact = kind & 4;
     uint64_t want = ext ? rfbm & 7 : 3;
     if (!restore) {

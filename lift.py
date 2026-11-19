@@ -419,6 +419,9 @@ class Lifter:
             return ["Y0_FTOP(c)=0;*(uint16_t*)(c->x87+68)=0;Y0_FCW_(c)=0x37f^0x27f;"]
         if m == "fldcw":
             return [f"Y0_FCW_(c)=(uint16_t)(({self.rd(ops[0], insn, 2)})^0x27f);"]
+        if m in ("fnstenv", "fstenv", "fldenv"):
+            a = self.addr(ops[0], insn).replace("@P@", "")
+            return [f"y0_xsave(c,{a},{9 if m == 'fldenv' else 8},0);"]
         if m in ("fnstcw", "fstcw"):
             return [self.wr(ops[0], insn, "Y0_FCW(c)", 2)]
         if m in X87_OPS:
