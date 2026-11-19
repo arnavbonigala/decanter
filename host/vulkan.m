@@ -1,4 +1,5 @@
 #import <QuartzCore/CAMetalLayer.h>
+#import <Metal/Metal.h>
 #include "host.h"
 #include <dlfcn.h>
 #include <string.h>
@@ -161,6 +162,7 @@ void y0vk_vkCreateInstance(y0_ctx* c) {
     RET(c, (int64_t)r);
 }
 
+static int metal_objs;
 void y0vk_vkCreateDevice(y0_ctx* c) {
     REAL(vkCreateDevice);
     REAL(vkEnumerateDeviceExtensionProperties);
@@ -170,14 +172,16 @@ void y0vk_vkCreateDevice(y0_ctx* c) {
     r_vkEnumerateDeviceExtensionProperties(pd, NULL, &n, NULL);
     VkExtensionProperties* all = calloc(n + 1, sizeof *all);
     r_vkEnumerateDeviceExtensionProperties(pd, NULL, &n, all);
-    int subset = 0;
-    for (uint32_t i = 0; i < n; i++) subset |= !strcmp(all[i].extensionName, "VK_KHR_portability_subset");
+    int subset = 0, objs = 0;
+    for (uint32_t i = 0; i < n; i++) subset |= !strcmp(all[i].extensionName, "VK_KHR_portability_subset"), objs |= !strcmp(all[i].extensionName, "VK_EXT_metal_objects");
     free(all);
-    const char** ext = calloc(ci.enabledExtensionCount + 1, sizeof *ext);
+    const char** ext = calloc(ci.enabledExtensionCount + 2, sizeof *ext);
     uint32_t m = 0;
     for (uint32_t i = 0; i < ci.enabledExtensionCount; i++)
-        if (strcmp(ci.ppEnabledExtensionNames[i], "VK_KHR_portability_subset")) ext[m++] = ci.ppEnabledExtensionNames[i];
+        if (strcmp(ci.ppEnabledExtensionNames[i], "VK_KHR_portability_subset") && strcmp(ci.ppEnabledExtensionNames[i], "VK_EXT_metal_objects")) ext[m++] = ci.ppEnabledExtensionNames[i];
     if (subset) ext[m++] = "VK_KHR_portability_subset";
+    if (objs) ext[m++] = "VK_EXT_metal_objects";
+    metal_objs = objs;
     ci.enabledExtensionCount = m;
     ci.ppEnabledExtensionNames = ext;
     ci.enabledLayerCount = 0;
@@ -209,6 +213,10 @@ void y0vk_vkCreateDebugReportCallbackEXT(y0_ctx* c) {
     RET(c, (int64_t)r_vkCreateDebugReportCallbackEXT((VkInstance)ARG(c, 0), &ci, NULL, (VkDebugReportCallbackEXT*)ARG(c, 3)));
 }
 
+typedef struct { VkSurfaceKHR s; uint64_t hwnd; } surf_ent;
+static surf_ent surfs[64];
+static pthread_mutex_t surf_m = PTHREAD_MUTEX_INITIALIZER;
+int y0_client_size(uint64_t hwnd, int* cw, int* ch);
 void y0vk_vkCreateWin32SurfaceKHR(y0_ctx* c) {
     REAL(vkCreateMetalSurfaceEXT);
     uint64_t hwnd = *(const uint64_t*)(ARG(c, 1) + 32);
@@ -216,6 +224,127 @@ void y0vk_vkCreateWin32SurfaceKHR(y0_ctx* c) {
     if (!layer || !r_vkCreateMetalSurfaceEXT) { RET(c, (int64_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     layer.contentsScale = 1.0;
     VkMetalSurfaceCreateInfoEXT ci = { VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT, NULL, 0, layer };
-    RET(c, (int64_t)r_vkCreateMetalSurfaceEXT((VkInstance)ARG(c, 0), &ci, NULL, (VkSurfaceKHR*)ARG(c, 3)));
+    VkSurfaceKHR* out = (VkSurfaceKHR*)ARG(c, 3);
+    VkResult r = r_vkCreateMetalSurfaceEXT((VkInstance)ARG(c, 0), &ci, NULL, out);
+    if (r == VK_SUCCESS) {
+        pthread_mutex_lock(&surf_m);
+        int i = 0;
+        while (i < 64 && surfs[i].s) i++;
+        if (i < 64) surfs[i] = (surf_ent){ *out, hwnd };
+        pthread_mutex_unlock(&surf_m);
+    }
+    RET(c, (int64_t)r);
+}
+typedef struct { VkSwapchainKHR sc; VkSurfaceKHR surf; VkExtent2D ext; } chain_ent;
+static chain_ent chains[64];
+static void client_extent(VkSurfaceKHR s, VkSurfaceCapabilitiesKHR* o) {
+    uint64_t hwnd = 0;
+    pthread_mutex_lock(&surf_m);
+    for (int i = 0; i < 64; i++) if (surfs[i].s == s) hwnd = surfs[i].hwnd;
+    pthread_mutex_unlock(&surf_m);
+    int w, h;
+    if (!hwnd || !y0_client_size(hwnd, &w, &h)) return;
+    o->currentExtent = (VkExtent2D){ (uint32_t)w, (uint32_t)h };
+    if (o->maxImageExtent.width < (uint32_t)w) o->maxImageExtent.width = (uint32_t)w;
+    if (o->maxImageExtent.height < (uint32_t)h) o->maxImageExtent.height = (uint32_t)h;
+}
+void y0vk_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(y0_ctx* c) {
+    REAL(vkGetPhysicalDeviceSurfaceCapabilitiesKHR);
+    VkSurfaceCapabilitiesKHR* o = (VkSurfaceCapabilitiesKHR*)ARG(c, 2);
+    VkResult r = r_vkGetPhysicalDeviceSurfaceCapabilitiesKHR((VkPhysicalDevice)ARG(c, 0), (VkSurfaceKHR)ARG(c, 1), o);
+    if (r == VK_SUCCESS) client_extent((VkSurfaceKHR)ARG(c, 1), o);
+    RET(c, (int64_t)r);
+}
+void y0vk_vkGetPhysicalDeviceSurfaceCapabilities2KHR(y0_ctx* c) {
+    REAL(vkGetPhysicalDeviceSurfaceCapabilities2KHR);
+    const VkPhysicalDeviceSurfaceInfo2KHR* in = (const VkPhysicalDeviceSurfaceInfo2KHR*)ARG(c, 1);
+    VkSurfaceCapabilities2KHR* o = (VkSurfaceCapabilities2KHR*)ARG(c, 2);
+    VkResult r = r_vkGetPhysicalDeviceSurfaceCapabilities2KHR((VkPhysicalDevice)ARG(c, 0), in, o);
+    if (r == VK_SUCCESS && in) client_extent(in->surface, &o->surfaceCapabilities);
+    RET(c, (int64_t)r);
 }
 void y0vk_vkGetPhysicalDeviceWin32PresentationSupportKHR(y0_ctx* c) { RET(c, VK_TRUE); }
+
+void y0_shot(id<MTLTexture> t, id<MTLCommandBuffer> cb);
+static VkSwapchainKHR shot_sc;
+static VkImage shot_imgs[16];
+static uint32_t shot_n;
+void y0vk_vkCreateSwapchainKHR(y0_ctx* c) {
+    REAL(vkCreateSwapchainKHR);
+    VkSwapchainCreateInfoKHR ci = *(const VkSwapchainCreateInfoKHR*)ARG(c, 1);
+    if (metal_objs && getenv("Y0_SHOT")) ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    VkSwapchainKHR* out = (VkSwapchainKHR*)ARG(c, 3);
+    VkResult r = r_vkCreateSwapchainKHR((VkDevice)ARG(c, 0), &ci, NULL, out);
+    if (r == VK_SUCCESS) {
+        pthread_mutex_lock(&surf_m);
+        int i = 0;
+        while (i < 64 && chains[i].sc && chains[i].sc != ci.oldSwapchain) i++;
+        if (i < 64) chains[i] = (chain_ent){ *out, ci.surface, ci.imageExtent };
+        pthread_mutex_unlock(&surf_m);
+    }
+    RET(c, (int64_t)r);
+}
+static VkResult fit(VkSwapchainKHR sc, VkResult r) {
+    if (r != VK_SUBOPTIMAL_KHR) return r;
+    VkSurfaceKHR surf = VK_NULL_HANDLE;
+    VkExtent2D e = { 0, 0 };
+    pthread_mutex_lock(&surf_m);
+    for (int i = 0; i < 64; i++) if (chains[i].sc == sc) { surf = chains[i].surf; e = chains[i].ext; }
+    pthread_mutex_unlock(&surf_m);
+    VkSurfaceCapabilitiesKHR caps = { 0 };
+    client_extent(surf, &caps);
+    return caps.currentExtent.width == e.width && caps.currentExtent.height == e.height && e.width ? VK_SUCCESS : r;
+}
+void y0vk_vkAcquireNextImageKHR(y0_ctx* c) {
+    REAL(vkAcquireNextImageKHR);
+    VkSwapchainKHR sc = (VkSwapchainKHR)ARG(c, 1);
+    VkResult r = r_vkAcquireNextImageKHR((VkDevice)ARG(c, 0), sc, ARG(c, 2), (VkSemaphore)ARG(c, 3), (VkFence)ARG(c, 4), (uint32_t*)ARG(c, 5));
+    RET(c, (int64_t)fit(sc, r));
+}
+void y0vk_vkQueuePresentKHR(y0_ctx* c) {
+    REAL(vkQueuePresentKHR);
+    REAL(vkGetSwapchainImagesKHR);
+    REAL(vkExportMetalObjectsEXT);
+    VkQueue q = (VkQueue)ARG(c, 0);
+    const VkPresentInfoKHR* pi = (const VkPresentInfoKHR*)ARG(c, 1);
+    id<MTLTexture> tex = nil;
+    id<MTLCommandBuffer> cb = nil;
+    if (metal_objs && r_vkExportMetalObjectsEXT && last_dev && pi->swapchainCount) {
+        if (shot_sc != pi->pSwapchains[0]) {
+            shot_sc = pi->pSwapchains[0];
+            shot_n = 16;
+            if (r_vkGetSwapchainImagesKHR(last_dev, shot_sc, &shot_n, shot_imgs) < 0) shot_n = 0;
+        }
+        uint32_t idx = pi->pImageIndices[0];
+        if (idx < shot_n) {
+            VkExportMetalTextureInfoEXT ti = { VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT, NULL, shot_imgs[idx], VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_ASPECT_PLANE_0_BIT, nil };
+            VkExportMetalCommandQueueInfoEXT qi = { VK_STRUCTURE_TYPE_EXPORT_METAL_COMMAND_QUEUE_INFO_EXT, &ti, q, nil };
+            VkExportMetalObjectsInfoEXT oi = { VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT, &qi };
+            r_vkExportMetalObjectsEXT(last_dev, &oi);
+            tex = ti.mtlTexture;
+            if (qi.mtlCommandQueue && tex && !tex.framebufferOnly) cb = [qi.mtlCommandQueue commandBuffer];
+        }
+    }
+    y0_shot(cb ? tex : nil, cb);
+    [cb commit];
+    VkResult r = r_vkQueuePresentKHR(q, pi);
+    if (pi->pResults) for (uint32_t i = 0; i < pi->swapchainCount; i++) pi->pResults[i] = fit(pi->pSwapchains[i], pi->pResults[i]);
+    RET(c, (int64_t)(pi->swapchainCount ? fit(pi->pSwapchains[0], r) : r));
+}
+void y0vk_vkDestroySwapchainKHR(y0_ctx* c) {
+    REAL(vkDestroySwapchainKHR);
+    VkSwapchainKHR sc = (VkSwapchainKHR)ARG(c, 1);
+    pthread_mutex_lock(&surf_m);
+    for (int i = 0; i < 64; i++) if (chains[i].sc == sc) chains[i].sc = VK_NULL_HANDLE;
+    pthread_mutex_unlock(&surf_m);
+    if (shot_sc == sc) shot_sc = VK_NULL_HANDLE;
+    r_vkDestroySwapchainKHR((VkDevice)ARG(c, 0), sc, NULL);
+}
+void y0vk_vkDestroySurfaceKHR(y0_ctx* c) {
+    REAL(vkDestroySurfaceKHR);
+    VkSurfaceKHR s = (VkSurfaceKHR)ARG(c, 1);
+    pthread_mutex_lock(&surf_m);
+    for (int i = 0; i < 64; i++) if (surfs[i].s == s) surfs[i].s = VK_NULL_HANDLE;
+    pthread_mutex_unlock(&surf_m);
+    r_vkDestroySurfaceKHR((VkInstance)ARG(c, 0), s, NULL);
+}

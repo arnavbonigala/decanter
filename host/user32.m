@@ -2724,6 +2724,12 @@ void y0_window_fullscreen(uint64_t hwnd, int on) {
     };
     if (pthread_main_np()) go(); else dispatch_async(dispatch_get_main_queue(), go);
 }
+int y0_client_size(uint64_t hwnd, int* cw, int* ch) {
+    wnd* w = wget(hwnd);
+    if (!w) return 0;
+    *cw = w->w; *ch = w->h;
+    return 1;
+}
 void* y0_metal_layer(uint64_t hwnd) {
     wnd* w = wget(hwnd);
     return w ? (__bridge void*)w->view.layer : NULL;
