@@ -189,7 +189,7 @@ void y0_dispatch(y0_ctx* c, uint64_t va) {
         y0_resume_at(c, va);
     }
     if (!f) { int y0_mono_native_target(y0_ctx* c, uint64_t va); if (y0_mono_native_target(c, va)) return; }
-    if (!f) { void y0_backtrace(void); y0_backtrace(); fprintf(stderr, "[y0] guest ret 0x%llx rcx 0x%llx rdx 0x%llx\n", (unsigned long long)*(uint64_t*)c->rsp, (unsigned long long)c->rcx, (unsigned long long)c->rdx); y0_describe_object(c->rcx); }
+    if (!f) { void y0_backtrace(void); y0_backtrace(); fprintf(stderr, "[y0] guest ret 0x%llx rcx 0x%llx rdx 0x%llx\n", (unsigned long long)*(uint64_t*)c->rsp, (unsigned long long)c->rcx, (unsigned long long)c->rdx); if (c->rcx >> 32) y0_describe_object(c->rcx); }
     if (!f) y0_fatal("dispatch to unknown target 0x%llx (rva 0x%llx)", (unsigned long long)va,
                      (unsigned long long)(va - y0_main.image_base));
     f(c);
