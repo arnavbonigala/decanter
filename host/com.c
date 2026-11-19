@@ -214,6 +214,7 @@ static void com_call_inner(y0_ctx* c, const char* iface, const char* meth, int k
     if (!strcmp(meth, "QueryInterface")) {
         const char* want = c->rdx ? com_iid_name((const void*)c->rdx) : NULL;
         int ok = com_is_a(o->cls, (const void*)c->rdx);
+        if (!ok && o->cls->query && o->cls->query(o, c)) return;
         if (!ok) {
             const uint32_t* g = (const uint32_t*)c->rdx;
             fprintf(stderr, "[y0 com] %s::QueryInterface(%s {%08x}) -> E_NOINTERFACE\n", o->cls->name, want ? want : "unknown IID", g ? g[0] : 0);

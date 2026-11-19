@@ -229,6 +229,28 @@ int main(void) {
         IDXGIOutput_Release(out);
     }
 
+    L("== multithread");
+    {
+        static const GUID iid_mt = { 0x9b7e4e00, 0x342c, 0x4106, { 0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0 } };
+        typedef struct mtv { HRESULT (WINAPI* qi)(void*, REFIID, void**); ULONG (WINAPI* ar)(void*); ULONG (WINAPI* rl)(void*);
+            void (WINAPI* enter)(void*); void (WINAPI* leave)(void*); BOOL (WINAPI* set)(void*, BOOL); BOOL (WINAPI* get)(void*); } mtv;
+        typedef struct { mtv* v; } mto;
+        mto* m = NULL;
+        L("ctx qi %lx", H(ID3D11DeviceContext_QueryInterface(cx, &iid_mt, (void**)&m)));
+        if (m) {
+            L("initial %d", m->v->get(m));
+            L("set1 prev %d", m->v->set(m, TRUE));
+            L("now %d", m->v->get(m));
+            m->v->enter(m);
+            ID3D11DeviceContext_Flush(cx);
+            m->v->leave(m);
+            L("set0 prev %d", m->v->set(m, FALSE));
+            mto* m2 = NULL;
+            L("dev qi %lx", H(ID3D11Device_QueryInterface(dv, &iid_mt, (void**)&m2)));
+            if (m2) { L("dev view %d", m2->v->get(m2)); m2->v->rl(m2); }
+            m->v->rl(m);
+        }
+    }
     L("== texture1d");
     D3D11_TEXTURE1D_DESC t1 = { 64, 0, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0 };
     ID3D11Texture1D* tx = NULL;

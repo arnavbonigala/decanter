@@ -3407,18 +3407,7 @@ M(ctx_ResizeTilePool) { RET(c, E_INVALIDARG_); }
 M(ctx_TiledResourceBarrier) { }
 
 static void ctx_ExecuteCommandList(y0_ctx* c);
-static int mt_query(com_obj* ctx, y0_ctx* c);
-M(ctx_QueryInterface) {
-    com_obj* o = com_this(c);
-    if (o->primary) o = o->primary;
-    if (!c->r8) { RET(c, 0x80004003u); return; }
-    if (com_is_a(o->cls, (const void*)c->rdx)) { addref(o); com_out(c->r8, o); RET(c, HR_OK); return; }
-    if (mt_query(o, c)) return;
-    com_out(c->r8, NULL);
-    RET(c, E_NOINTERFACE_);
-}
 static const com_method ctx_methods[] = {
-    { "QueryInterface", ctx_QueryInterface },
     { "VSSetConstantBuffers1", ctx_VSSetConstantBuffers1 }, { "PSSetConstantBuffers1", ctx_PSSetConstantBuffers1 }, { "CSSetConstantBuffers1", ctx_CSSetConstantBuffers1 },
     { "GSSetConstantBuffers1", ctx_GSSetConstantBuffers1 }, { "DSSetConstantBuffers1", ctx_DSSetConstantBuffers1 }, { "HSSetConstantBuffers1", ctx_HSSetConstantBuffers1 },
     { "VSGetConstantBuffers1", ctx_VSGetConstantBuffers1 }, { "PSGetConstantBuffers1", ctx_PSGetConstantBuffers1 }, { "CSGetConstantBuffers1", ctx_CSGetConstantBuffers1 },
@@ -3480,8 +3469,9 @@ M(mt_GetMultithreadProtected) { RET(c, (uint32_t)mt_on); }
 static const com_method mt_methods[] = { { "Enter", mt_Enter }, { "Leave", mt_Leave }, { "SetMultithreadProtected", mt_SetMultithreadProtected },
     { "GetMultithreadProtected", mt_GetMultithreadProtected }, { NULL, NULL } };
 static const com_class cls_mt = { "Multithread", "ID3D11Multithread", mt_methods };
-static const com_class cls_ctx = { "Context", "ID3D11DeviceContext4", ctx_methods, NULL, NULL, 1, &mt_lock, &mt_on };
+static const com_class cls_ctx = { "Context", "ID3D11DeviceContext4", ctx_methods, NULL, NULL, 1, &mt_lock, &mt_on, mt_query };
 static int mt_query(com_obj* ctx, y0_ctx* c) {
+    if (ctx->primary) ctx = ctx->primary;
     if (iid0(c->rdx) != 0x9b7e4e00 || !com_is_a(&cls_mt, (const void*)c->rdx)) return 0;
     mt_init();
     com_out(c->r8, com_tearoff(ctx, cls_mt.iface, &cls_mt));
@@ -3886,7 +3876,7 @@ static void ictx_fallback(y0_ctx* c, const char* meth, int kind) {
     }
     if (dm->fn == ctx_ExecuteCommandList || dm->fn == ctx_Flush) cs_submit(0);
 }
-static const com_class cls_ictx = { "Context", "ID3D11DeviceContext4", NULL, NULL, ictx_fallback, 1 };
+static const com_class cls_ictx = { "Context", "ID3D11DeviceContext4", NULL, NULL, ictx_fallback, 1, &mt_lock, &mt_on, mt_query };
 static void ictx_flush(y0_ctx* c) {
     uint64_t save = c->rax;
     dctx_fallback(c, "Flush", 0);

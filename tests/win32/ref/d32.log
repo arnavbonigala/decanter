@@ -19,6 +19,14 @@ closest 0
 closest is a listed mode 1 fmt=28
 closest unknown fmt no device 887a0001
 three vblanks took >= 8ms 1
+== multithread
+ctx qi 0
+initial 0
+set1 prev 0
+now 1
+set0 prev 1
+dev qi 0
+dev view 0
 == texture1d
 create 0
 desc w=64 mips=7 arr=1 fmt=28 bind=28

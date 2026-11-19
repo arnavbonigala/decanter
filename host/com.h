@@ -14,6 +14,7 @@ const char* com_iid_name(const void* iid);
 extern const com_iface com_ifaces[];
 extern const int com_nifaces;
 
+struct com_obj;
 typedef struct com_class {
     const char* name;
     const char* iface;
@@ -23,6 +24,7 @@ typedef struct com_class {
     int nopool;
     pthread_mutex_t* lock;
     _Atomic int* lock_on;
+    int (*query)(struct com_obj* o, y0_ctx* c);
 } com_class;
 
 typedef struct com_obj {
