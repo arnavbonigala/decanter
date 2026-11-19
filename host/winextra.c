@@ -269,6 +269,64 @@ static void h_RoUninitialize(y0_ctx* c) { (void)c; }
 static void h_RoActivateInstance(y0_ctx* c) { if (c->rdx) *(uint64_t*)c->rdx = 0; RET(c, CLASS_E_NOTREG); }
 static void h_RoGetActivationFactory(y0_ctx* c) { if (c->r8) *(uint64_t*)c->r8 = 0; RET(c, CLASS_E_NOTREG); }
 
+static void sspi_missing(const char* fn, uint64_t name, int wide) {
+    char n[128] = "";
+    if (name) for (int i = 0; i < 127; i++) { uint32_t ch = wide ? ((uint16_t*)name)[i] : ((uint8_t*)name)[i]; if (!ch) break; n[i] = ch < 128 ? (char)ch : '?'; }
+    fprintf(stderr, "[y0] SSPI %s(%s): security package not available (Schannel/Negotiate not implemented)\n", fn, n);
+}
+static void h_EnumerateSecurityPackagesW(y0_ctx* c) { if (c->rcx) *(uint32_t*)c->rcx = 0; if (c->rdx) *(uint64_t*)c->rdx = 0; sspi_missing("EnumerateSecurityPackages", 0, 0); RET(c, 0x80090305u); }
+static void h_QuerySecurityPackageInfoW(y0_ctx* c) { if (c->rdx) *(uint64_t*)c->rdx = 0; sspi_missing("QuerySecurityPackageInfoW", c->rcx, 1); RET(c, 0x80090305u); }
+static void h_QuerySecurityPackageInfoA(y0_ctx* c) { if (c->rdx) *(uint64_t*)c->rdx = 0; sspi_missing("QuerySecurityPackageInfoA", c->rcx, 0); RET(c, 0x80090305u); }
+static void h_AcquireCredentialsHandleW(y0_ctx* c) { sspi_missing("AcquireCredentialsHandleW", c->rdx, 1); RET(c, 0x80090305u); }
+static void h_AcquireCredentialsHandleA(y0_ctx* c) { sspi_missing("AcquireCredentialsHandleA", c->rdx, 0); RET(c, 0x80090305u); }
+static void h_sspi_badhandle(y0_ctx* c) { RET(c, 0x80090301u); }
+static void h_sspi_unsupported(y0_ctx* c) { RET(c, 0x80090302u); }
+static void h_FreeContextBuffer(y0_ctx* c) { RET(c, 0); }
+uint64_t y0_thunk_for(const char* dll, const char* name);
+static uint64_t sspi_table(int wide) {
+    static uint64_t tab[2][29];
+    uint64_t* t = tab[wide];
+    if (t[0]) return (uint64_t)t;
+    static const char* nw[27] = { "EnumerateSecurityPackagesW", 0, "QueryCredentialsAttributesW", "AcquireCredentialsHandleW", "FreeCredentialsHandle", 0,
+        "InitializeSecurityContextW", "AcceptSecurityContext", "CompleteAuthToken", "DeleteSecurityContext", "ApplyControlToken", "QueryContextAttributesW",
+        "ImpersonateSecurityContext", "RevertSecurityContext", "MakeSignature", "VerifySignature", "FreeContextBuffer", "QuerySecurityPackageInfoW", 0, 0,
+        "ExportSecurityContext", "ImportSecurityContextW", "AddCredentialsW", 0, "QuerySecurityContextToken", "EncryptMessage", "DecryptMessage" };
+    for (int i = 0; i < 27; i++) {
+        if (!nw[i]) continue;
+        char nm[64];
+        snprintf(nm, sizeof nm, "%s", nw[i]);
+        size_t l = strlen(nm);
+        if (!wide && nm[l - 1] == 'W') nm[l - 1] = 'A';
+        t[1 + i] = y0_thunk_for("secur32", nm);
+    }
+    t[0] = 1;
+    return (uint64_t)t;
+}
+static void h_InitSecurityInterfaceW(y0_ctx* c) { RET(c, sspi_table(1)); }
+static void h_InitSecurityInterfaceA(y0_ctx* c) { RET(c, sspi_table(0)); }
+#define SSPI_BAD(n) static void h_##n(y0_ctx* c) { h_sspi_badhandle(c); }
+#define SSPI_UNS(n) static void h_##n(y0_ctx* c) { h_sspi_unsupported(c); }
+SSPI_BAD(FreeCredentialsHandle) SSPI_BAD(QueryCredentialsAttributesW) SSPI_BAD(QueryCredentialsAttributesA) SSPI_BAD(InitializeSecurityContextW) SSPI_BAD(InitializeSecurityContextA)
+SSPI_BAD(AcceptSecurityContext) SSPI_BAD(CompleteAuthToken) SSPI_BAD(DeleteSecurityContext) SSPI_BAD(ApplyControlToken) SSPI_BAD(QueryContextAttributesW) SSPI_BAD(QueryContextAttributesA)
+SSPI_BAD(ImpersonateSecurityContext) SSPI_BAD(RevertSecurityContext) SSPI_BAD(MakeSignature) SSPI_BAD(VerifySignature) SSPI_BAD(ExportSecurityContext)
+SSPI_BAD(ImportSecurityContextW) SSPI_BAD(ImportSecurityContextA) SSPI_BAD(QuerySecurityContextToken) SSPI_BAD(EncryptMessage) SSPI_BAD(DecryptMessage)
+SSPI_UNS(AddCredentialsW) SSPI_UNS(AddCredentialsA)
+static void h_EnumerateSecurityPackagesA(y0_ctx* c) { h_EnumerateSecurityPackagesW(c); }
+
+static _Atomic uint32_t ro_err_flags;
+static void h_RoSetErrorReportingFlags(y0_ctx* c) { ro_err_flags = (uint32_t)c->rcx; RET(c, 0); }
+static void h_RoGetErrorReportingFlags(y0_ctx* c) { if (!c->rcx) { RET(c, 0x80004003u); return; } *(uint32_t*)c->rcx = ro_err_flags; RET(c, 0); }
+static void h_RoOriginateError(y0_ctx* c) { RET(c, (int32_t)c->rcx < 0); }
+static void h_RoOriginateErrorW(y0_ctx* c) { RET(c, (int32_t)c->rcx < 0); }
+static void h_RoOriginateLanguageException(y0_ctx* c) { RET(c, (int32_t)c->rcx < 0); }
+static void h_RoTransformError(y0_ctx* c) { RET(c, (int32_t)c->rcx < 0 || (int32_t)c->rdx < 0); }
+static void h_RoTransformErrorW(y0_ctx* c) { RET(c, (int32_t)c->rcx < 0 || (int32_t)c->rdx < 0); }
+static void h_GetRestrictedErrorInfo(y0_ctx* c) { if (!c->rcx) { RET(c, 0x80070057u); return; } *(uint64_t*)c->rcx = 0; RET(c, 1); }
+static void h_SetRestrictedErrorInfo(y0_ctx* c) { RET(c, 0); }
+static void h_RoClearError(y0_ctx* c) { (void)c; }
+static void h_RoCaptureErrorContext(y0_ctx* c) { RET(c, 0); }
+static void h_RoFailFastWithErrorContext(y0_ctx* c) { y0_fatal("RoFailFastWithErrorContext(0x%08x): the program terminated itself", (uint32_t)c->rcx); }
+
 typedef struct { uint32_t len, ref; const uint16_t* buf; } hstr;
 static uint64_t hs_new(const uint16_t* s, uint32_t n) {
     hstr* h = malloc(sizeof *h + 2 * (size_t)n + 2);
@@ -327,19 +385,6 @@ static void h_WindowsCompareStringOrdinal(y0_ctx* c) {
 
 static void h_D3D11On12CreateDevice(y0_ctx* c) { RET(c, E_NOTIMPL); }
 
-static void h_CertOpenStore(y0_ctx* c) { SETERR(2); RET(c, 0); }
-static void h_CertCloseStore(y0_ctx* c) { RET(c, 1); }
-static uint8_t empty_store[16];
-static void h_CertOpenSystemStoreW(y0_ctx* c) { RET(c, (uint64_t)empty_store); }
-static void h_CertOpenSystemStoreA(y0_ctx* c) { RET(c, (uint64_t)empty_store); }
-static void h_CertEnumCertificatesInStore(y0_ctx* c) { SETERR(0x80092004u); RET(c, 0); }
-static void h_CertFindCertificateInStore(y0_ctx* c) { SETERR(0x80092004u); RET(c, 0); }
-static void h_CertDuplicateCertificateContext(y0_ctx* c) { RET(c, c->rcx); }
-static void h_CertAddEncodedCertificateToStore(y0_ctx* c) { SETERR(0x80092002u); RET(c, 0); }
-static void h_CertGetCertificateChain(y0_ctx* c) { SETERR(0x80092002u); RET(c, 0); }
-static void h_CertVerifyCertificateChainPolicy(y0_ctx* c) { RET(c, 0); }
-static void h_CertFreeCertificateChain(y0_ctx* c) { (void)c; }
-static void h_CertFreeCertificateContext(y0_ctx* c) { RET(c, 1); }
 
 #define SOCKET_ERROR ((uint64_t)(uint32_t)-1)
 static void h_getprotobyname(y0_ctx* c) {
@@ -408,12 +453,14 @@ const y0_export y0_winextra_exports[] = {
     X("imm32", ImmGetContext) X("imm32", ImmReleaseContext) X("imm32", ImmAssociateContext) X("imm32", ImmAssociateContextEx)
     X("imm32", ImmGetCompositionStringW) X("imm32", ImmSetCompositionStringW) X("imm32", ImmNotifyIME) X("imm32", ImmGetConversionStatus)
     X("hid", HidP_GetData) X("hid", HidP_MaxDataListLength)
+    X("secur32", InitSecurityInterfaceW) X("secur32", InitSecurityInterfaceA) X("secur32", EnumerateSecurityPackagesW) X("secur32", EnumerateSecurityPackagesA) X("secur32", QuerySecurityPackageInfoW) X("secur32", QuerySecurityPackageInfoA) X("secur32", AcquireCredentialsHandleW) X("secur32", AcquireCredentialsHandleA) X("secur32", FreeContextBuffer) X("secur32", FreeCredentialsHandle) X("secur32", QueryCredentialsAttributesW) X("secur32", QueryCredentialsAttributesA) X("secur32", InitializeSecurityContextW) X("secur32", InitializeSecurityContextA) X("secur32", AcceptSecurityContext) X("secur32", CompleteAuthToken) X("secur32", DeleteSecurityContext) X("secur32", ApplyControlToken) X("secur32", QueryContextAttributesW) X("secur32", QueryContextAttributesA) X("secur32", ImpersonateSecurityContext) X("secur32", RevertSecurityContext) X("secur32", MakeSignature) X("secur32", VerifySignature) X("secur32", ExportSecurityContext) X("secur32", ImportSecurityContextW) X("secur32", ImportSecurityContextA) X("secur32", QuerySecurityContextToken) X("secur32", EncryptMessage) X("secur32", DecryptMessage) X("secur32", AddCredentialsW) X("secur32", AddCredentialsA)
+    X("combase", RoSetErrorReportingFlags) X("combase", RoGetErrorReportingFlags) X("combase", RoOriginateError) X("combase", RoOriginateErrorW)
+    X("combase", RoOriginateLanguageException) X("combase", RoTransformError) X("combase", RoTransformErrorW) X("combase", GetRestrictedErrorInfo)
+    X("combase", SetRestrictedErrorInfo) X("combase", RoClearError) X("combase", RoCaptureErrorContext) X("combase", RoFailFastWithErrorContext)
     X("combase", RoInitialize) X("combase", RoUninitialize) X("combase", RoActivateInstance) X("combase", RoGetActivationFactory)
     X("combase", WindowsCreateString) X("combase", WindowsCreateStringReference) X("combase", WindowsDeleteString)
     X("combase", WindowsDuplicateString) X("combase", WindowsGetStringRawBuffer) X("combase", WindowsCompareStringOrdinal)
     X("d3d11", D3D11On12CreateDevice)
-    X("crypt32", CertOpenStore) X("crypt32", CertCloseStore) X("crypt32", CertAddEncodedCertificateToStore) X("crypt32", CertGetCertificateChain)
-    X("crypt32", CertVerifyCertificateChainPolicy) X("crypt32", CertFreeCertificateChain) X("crypt32", CertFreeCertificateContext) X("crypt32", CertOpenSystemStoreW) X("crypt32", CertOpenSystemStoreA) X("crypt32", CertEnumCertificatesInStore) X("crypt32", CertFindCertificateInStore) X("crypt32", CertDuplicateCertificateContext)
     { "ws2_32", "#53", h_getprotobyname }, X("ws2_32", getprotobyname) { "ws2_32", "#103", h_WSAAsyncGetHostByName }, X("ws2_32", WSAAsyncGetHostByName)
     { "ws2_32", "#108", h_WSACancelAsyncRequest }, X("ws2_32", WSACancelAsyncRequest) X("ws2_32", WSAEventSelect) X("ws2_32", WSAEnumNetworkEvents)
     X("ws2_32", WSASendDisconnect)
