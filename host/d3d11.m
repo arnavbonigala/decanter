@@ -651,7 +651,7 @@ static com_obj* make_view(const com_class* cls, com_obj* target, const uint32_t*
         uint32_t f = v->desc[0];
         MTLPixelFormat pf = mtl_format(f, cls == &cls_view_dsv);
         v->view_tex = t->tex;
-        if ((cls == &cls_view_srv || cls == &cls_view_rtv) && pf != MTLPixelFormatInvalid && pf != t->tex.pixelFormat && !is_depth_format(t->tex.pixelFormat))
+        if ((cls == &cls_view_srv || cls == &cls_view_rtv || cls == &cls_view_uav) && pf != MTLPixelFormatInvalid && pf != t->tex.pixelFormat && !is_depth_format(t->tex.pixelFormat))
             v->view_tex = [t->tex newTextureViewWithPixelFormat:pf];
         if (cls == &cls_view_srv && desc && t->tex.textureType != MTLTextureType2DMultisample) {
             uint32_t dim = desc[1], most = 0, levels = ~0u, first = 0, count = ~0u;
@@ -672,6 +672,16 @@ static com_obj* make_view(const com_class* cls, com_obj* target, const uint32_t*
                 MTLPixelFormat vf = v->view_tex.pixelFormat;
                 v->view_tex = [t->tex newTextureViewWithPixelFormat:vf textureType:type levels:NSMakeRange(most, levels) slices:NSMakeRange(first, count)];
             }
+        }
+        if (cls == &cls_view_uav && desc && (desc[1] == 4 || desc[1] == 5) && t->tex.textureType != MTLTextureType3D) {
+            MTLTextureType type = desc[1] == 5 ? MTLTextureType2DArray : MTLTextureType2D;
+            NSUInteger slices = t->tex.textureType == MTLTextureTypeCube ? 6 : t->tex.textureType == MTLTextureTypeCubeArray ? t->tex.arrayLength * 6 : t->tex.textureType == MTLTextureType2DArray ? t->tex.arrayLength : 1;
+            uint32_t mip = desc[2], first = desc[1] == 5 ? desc[3] : 0, count = desc[1] == 5 ? desc[4] : 1;
+            if (mip >= t->tex.mipmapLevelCount) mip = 0;
+            if (first >= slices) first = 0;
+            if (count == ~0u || !count || first + count > slices) count = (uint32_t)(slices - first);
+            if (type != t->tex.textureType || mip || t->tex.mipmapLevelCount > 1 || first || count != slices)
+                v->view_tex = [t->tex newTextureViewWithPixelFormat:v->view_tex.pixelFormat textureType:type levels:NSMakeRange(mip, 1) slices:NSMakeRange(first, count)];
         }
         if ((cls == &cls_view_rtv || cls == &cls_view_dsv) && desc) {
             int dsv = cls == &cls_view_dsv;
