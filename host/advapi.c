@@ -1174,8 +1174,54 @@ static void h_OpenSCManagerA(y0_ctx* c) { SETERR(5); RET(c, 0); }
 static void h_CredReadW(y0_ctx* c) { SETERR(1168); RET(c, 0); }
 static void h_CredFree(y0_ctx* c) { }
 
+y0_hostfn y0_host_impl(const char* dll, const char* name);
+static void h_ConvertStringSecurityDescriptorToSecurityDescriptorW(y0_ctx* c) {
+    if (!c->r8) { RET(c, 0); return; }
+    y0_ctx t = *c;
+    t.rcx = 0x40;
+    t.rdx = 20;
+    y0_host_impl("kernel32", "LocalAlloc")(&t);
+    uint8_t* sd = (uint8_t*)t.rax;
+    if (!sd) { RET(c, 0); return; }
+    sd[0] = 1;
+    *(uint16_t*)(sd + 2) = 0x8000;
+    *(uint64_t*)c->r8 = (uint64_t)sd;
+    if (c->r9) *(uint32_t*)c->r9 = 20;
+    RET(c, 1);
+}
+static void h_BuildExplicitAccessWithNameW(y0_ctx* c) {
+    uint8_t* e = (uint8_t*)c->rcx;
+    if (!e) return;
+    memset(e, 0, 48);
+    *(uint32_t*)e = (uint32_t)c->r8;
+    *(uint32_t*)(e + 4) = (uint32_t)c->r9;
+    *(uint32_t*)(e + 8) = (uint32_t)ARG(c, 4);
+    *(uint32_t*)(e + 28) = 1;
+    *(uint64_t*)(e + 40) = c->rdx;
+}
+static void h_BuildExplicitAccessWithNameA(y0_ctx* c) { h_BuildExplicitAccessWithNameW(c); }
+static void h_BuildSecurityDescriptorW(y0_ctx* c) {
+    uint64_t* out = (uint64_t*)ARG(c, 8);
+    uint32_t* sz = (uint32_t*)ARG(c, 7);
+    if (!out) { RET(c, 87); return; }
+    y0_ctx t = *c;
+    t.rcx = 0x40;
+    t.rdx = 20;
+    y0_host_impl("kernel32", "LocalAlloc")(&t);
+    uint8_t* sd = (uint8_t*)t.rax;
+    if (!sd) { RET(c, 8); return; }
+    sd[0] = 1;
+    *(uint16_t*)(sd + 2) = 0x8000;
+    *out = (uint64_t)sd;
+    if (sz) *sz = 20;
+    RET(c, 0);
+}
+static void h_BuildSecurityDescriptorA(y0_ctx* c) { h_BuildSecurityDescriptorW(c); }
+static void h_ConvertStringSecurityDescriptorToSecurityDescriptorA(y0_ctx* c) { h_ConvertStringSecurityDescriptorToSecurityDescriptorW(c); }
 #define X(n) { "advapi32", #n, h_##n },
 const y0_export y0_advapi_exports[] = {
+    X(ConvertStringSecurityDescriptorToSecurityDescriptorW) X(ConvertStringSecurityDescriptorToSecurityDescriptorA)
+    X(BuildExplicitAccessWithNameW) X(BuildExplicitAccessWithNameA) X(BuildSecurityDescriptorW) X(BuildSecurityDescriptorA)
     X(RegOpenKeyExW) X(RegOpenKeyExA) X(RegOpenKeyW) X(RegOpenKeyA) X(RegCreateKeyExW) X(RegCreateKeyExA) X(RegCreateKeyW) X(RegCreateKeyA)
     X(RegOpenCurrentUser) X(RegCloseKey) X(RegFlushKey) X(RegNotifyChangeKeyValue) X(RegDisablePredefinedCache) X(RegSetValueExW)
     X(RegSetValueExA) X(RegSetKeyValueW) X(RegSetKeyValueA) X(RegSetValueW) X(RegSetValueA) X(RegQueryValueExW) X(RegQueryValueExA)
