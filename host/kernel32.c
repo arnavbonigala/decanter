@@ -1233,36 +1233,43 @@ uint64_t y0_module_export(uint64_t module, const char* name) {
 }
 
 static y0_image* tls_imgs[1024];
-static int ntls, tls_main;
+static int ntls = 1, tls_main;
 static uint64_t* tls_tebs;
 static int ntebs, captebs;
 static pthread_mutex_t tlsm = PTHREAD_MUTEX_INITIALIZER;
 static void tls_alloc(uint64_t teb, int i) {
+    y0_image* img = tls_imgs[i];
+    if (!img) return;
     uint64_t arr;
     memcpy(&arr, (uint8_t*)teb + 0x58, 8);
     if (!arr) { arr = (uint64_t)calloc(1024, 8); memcpy((uint8_t*)teb + 0x58, &arr, 8); }
-    y0_image* img = tls_imgs[i];
     uint64_t n = img->tls_end - img->tls_start;
-    uint8_t* blk = calloc(1, n + img->tls_zero_fill + 16);
+    size_t need = n + img->tls_zero_fill, span = (need + 16383) & ~(size_t)16383;
+    uint8_t* map = mmap(NULL, span + 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (map == MAP_FAILED) y0_fatal("out of memory allocating thread-local storage");
+    mprotect(map + span, 16384, PROT_NONE);
+    uint8_t* blk = map + ((span - need) & ~(size_t)15);
     memcpy(blk, (void*)img->tls_start, n);
     ((uint64_t*)arr)[i] = (uint64_t)blk;
 }
 static void tls_add_locked(y0_image* img) {
     if (!img->tls_start || ntls == 1024) return;
-    int i = ntls++;
+    if (img == &y0_main && tls_main) return;
+    int i = img == &y0_main ? 0 : ntls++;
+    if (img == &y0_main) tls_main = 1;
     tls_imgs[i] = img;
     *(uint32_t*)(img->base + img->tls_index_va_rva) = (uint32_t)i;
     for (int k = 0; k < ntebs; k++) tls_alloc(tls_tebs[k], i);
 }
 void y0_tls_add_image(y0_image* img) {
     pthread_mutex_lock(&tlsm);
-    if (!tls_main) { tls_main = 1; tls_add_locked(&y0_main); }
+    tls_add_locked(&y0_main);
     if (img != &y0_main) tls_add_locked(img);
     pthread_mutex_unlock(&tlsm);
 }
 void y0_thread_tls_init(uint64_t teb) {
     pthread_mutex_lock(&tlsm);
-    if (!tls_main) { tls_main = 1; tls_add_locked(&y0_main); }
+    tls_add_locked(&y0_main);
     if (ntebs == captebs) { captebs = captebs ? captebs * 2 : 64; tls_tebs = realloc(tls_tebs, (size_t)captebs * 8); }
     tls_tebs[ntebs++] = teb;
     for (int i = 0; i < ntls; i++) tls_alloc(teb, i);
