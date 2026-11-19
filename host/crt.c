@@ -2750,6 +2750,9 @@ static void h__Gettnames(y0_ctx* c) { RET(c, tnames()); }
 static void h__W_Gettnames(y0_ctx* c) { RET(c, tnames()); }
 static void h__Strftime(y0_ctx* c) { h_strftime(c); }
 static void h__Wcsftime(y0_ctx* c) { h_wcsftime(c); }
+static void h__mbspbrk(y0_ctx* c) { RET(c, (uint64_t)strpbrk((const char*)c->rcx, (const char*)c->rdx)); }
+static void h__cputs(y0_ctx* c) { fputs((const char*)c->rcx, stderr); RET(c, 0); }
+static void h__dpcomp(y0_ctx* c) { double a = XD(c, 0), b = XD(c, 1); RET(c, a < b ? 1 : a == b ? 2 : a > b ? 4 : 0); }
 #define E(n) { "ucrtbase", #n, h_##n },
 const y0_export y0_crt_exports[] = {
     E(_errno) E(__doserrno) E(_get_errno) E(_set_errno) E(strerror) E(strerror_s) E(_wcserror) E(perror)
@@ -2822,7 +2825,7 @@ const y0_export y0_crt_exports[] = {
     E(__C_specific_handler) E(__current_exception) E(__current_exception_context) E(__processing_throw)
     E(__std_type_info_destroy_list) E(__std_type_info_compare) E(__std_type_info_hash) E(__std_type_info_name)
     E(__std_exception_copy) E(__std_exception_destroy) E(_CxxThrowException) E(__CxxFrameHandler3) E(__CxxFrameHandler) E(__CxxFrameHandler4) E(__AdjustPointer)
-    E(___lc_locale_name_func) E(lgammal) E(_invoke_watson) E(__strncnt) E(_Getdays) E(_Getmonths) E(_W_Getdays) E(_W_Getmonths) E(_Gettnames) E(_W_Gettnames) E(_Strftime) E(_Wcsftime)
+    E(_mbspbrk) E(_cputs) E(_dpcomp) E(___lc_locale_name_func) E(lgammal) E(_invoke_watson) E(__strncnt) E(_Getdays) E(_Getmonths) E(_W_Getdays) E(_W_Getmonths) E(_Gettnames) E(_W_Gettnames) E(_Strftime) E(_Wcsftime)
     E(__std_terminate) E(__uncaught_exceptions) E(__uncaught_exception)
     E(_beginthreadex) E(_beginthread) E(_endthreadex) E(_endthread) E(system)
     E(acos) E(asin) E(atan) E(ceil) E(cos) E(cosh) E(exp) E(fabs) E(floor) E(log) E(log10) E(sin) E(sinh) E(sqrt) E(tan) E(tanh)
