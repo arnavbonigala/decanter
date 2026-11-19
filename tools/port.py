@@ -43,7 +43,9 @@ def pe_info(path):
     magic, = struct.unpack_from("<H", h, opt)
     dirs = opt + (112 if magic == 0x20B else 96)
     clr = struct.unpack_from("<II", h, dirs + 14 * 8) if dirs + 15 * 8 <= len(h) else (0, 0)
-    return {"machine": machine, "dll": bool(ch & 0x2000), "managed": clr[0] != 0}
+    base = struct.unpack_from("<Q", h, opt + 24)[0] if magic == 0x20B else struct.unpack_from("<I", h, opt + 28)[0]
+    reloc = struct.unpack_from("<II", h, dirs + 5 * 8)[1] if dirs + 6 * 8 <= len(h) else 0
+    return {"machine": machine, "dll": bool(ch & 0x2000), "managed": clr[0] != 0, "low_fixed": base < 1 << 32 and (not reloc or bool(ch & 1))}
 
 
 def scan(game):
@@ -69,7 +71,7 @@ def scan(game):
             if not info:
                 continue
             rel = os.path.relpath(p, game)
-            item = {"path": rel, "size": os.path.getsize(p), "machine": info["machine"], "managed": info["managed"]}
+            item = {"path": rel, "size": os.path.getsize(p), "machine": info["machine"], "managed": info["managed"], "low_fixed": info["low_fixed"]}
             (dlls if lf.endswith(".dll") else exes).append(item)
     return exes, dlls, sorted(ac)
 
@@ -143,6 +145,8 @@ def plan(game):
         blockers.append("no executable found")
     elif exe["machine"] != 0x8664:
         blockers.append("32-bit executable (only x86-64 is supported)")
+    elif exe.get("low_fixed"):
+        blockers.append("executable is fixed below 4 GB with no relocations; macOS on Apple Silicon reserves that range, so it needs the guest address translation planned for 32-bit")
     p["blockers"] = blockers
     return p
 
