@@ -560,6 +560,13 @@ static uint64_t fake_base(void) {
     }
     return (uint64_t)fake_module;
 }
+static uint8_t steam_module[0x1000] __attribute__((aligned(4096)));
+static uint64_t steam_base(void) {
+    if (!steam_module[0]) { fake_base(); memcpy(steam_module, fake_module, sizeof steam_module); }
+    return (uint64_t)steam_module;
+}
+static void steam_zero(y0_ctx* c) { RET(c, 0); }
+static void steam_init_flat(y0_ctx* c) { RET(c, 2); }
 static const char* const known_dlls[] = { "kernel32", "kernelbase", "ntdll", "user32", "gdi32", "advapi32", "shell32", "ole32", "oleaut32",
                                           "ws2_32", "winmm", "version", "shlwapi", "dbghelp", "imm32", "setupapi", "hid", "crypt32", "bcrypt",
                                           "winhttp", "wininet", "iphlpapi", "secur32", "psapi", "dwmapi", "uxtheme", "comctl32", "comdlg32",
@@ -596,6 +603,7 @@ static uint64_t module_for(const char* name) {
         const y0_export* ex = y0_exports(&n);
         for (size_t k = 0; k < n && !found; k++) found = !strcasecmp(ex[k].dll, stem);
     }
+    if (!strcmp(stem, "steam_api64") || !strcmp(stem, "steam_api")) return steam_base();
     if (!found) { SETERR(126); return 0; }
     return fake_base();
 }
@@ -740,6 +748,11 @@ static void h_GetProcAddress(y0_ctx* c) {
         uint64_t r = y0_module_proc(c->rcx, name, (uint32_t)c->rdx);
         if (!r) SETERR(127);
         RET(c, r);
+        return;
+    }
+    if (c->rcx == (uint64_t)steam_module && name) {
+        int flat = !strcmp(name, "SteamAPI_InitFlat") || !strcmp(name, "SteamInternal_SteamAPI_Init");
+        RET(c, y0_thunk_new("steam_api64", name, flat ? steam_init_flat : steam_zero));
         return;
     }
     if (c->rcx == y0_main.image_base) {
