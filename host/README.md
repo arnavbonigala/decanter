@@ -11,7 +11,7 @@ The host runs recompiled x86-64 Windows game code as a native ARM64 macOS proces
 | Kernel | Heap, virtual memory, files, find, file mapping, threads, waits, events, semaphores, mutexes, critical sections, SRW locks, condition variables, fibers, FLS, vectored handlers, time zones, code pages, strings |
 | C runtime | The Universal CRT (ucrtbase and api-ms-win-crt-*) with Windows semantics: startup and argv, text-mode stdio, a UCRT-exact printf and scanf, wide strings on 16-bit wchar_t, time, low-level I/O, setjmp/longjmp and the math library |
 | Registry and security | advapi32: a persistent per-game registry seeded with the keys games read, CryptoAPI hashing, tokens and SIDs |
-| Network and crypto | Winsock on BSD sockets with Windows error codes, select, WSAPoll and getaddrinfo; CNG hashing, HMAC, PBKDF2, AES and the system RNG |
+| Network and crypto | Winsock on BSD sockets with Windows error codes, select, WSAPoll and getaddrinfo; CNG hashing, HMAC, PBKDF2, AES and the system RNG; the Schannel SSPI package as a TLS 1.0 to 1.2 client on SecureTransport, with SNI, ALPN, system trust store verification, stream encryption and the remote certificate as a crypt32 context |
 | COM and shell | Apartment rules, task memory, GUIDs, BSTRs and VARIANTs; known folders, SHCreateDirectoryEx and the shlwapi path and string helpers |
 | Filesystem | Virtual `C:` drive: `C:\Yakuza0` is the game folder, `C:\Users\Player` and everything else is sandboxed under `~/Library/Application Support/Yakuza0` |
 | Windowing and input | USER32 on Cocoa: window classes, a filtered message queue with timers, the full creation and destruction message sequence, Windows frame metrics, keyboard and mouse translation to WM_* messages, raw mouse input, monitors and display modes |

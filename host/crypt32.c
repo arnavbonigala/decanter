@@ -337,9 +337,7 @@ static void h_CertOpenSystemStoreW(y0_ctx* c) {
     RET(c, system_store(name));
 }
 static void h_CertOpenSystemStoreA(y0_ctx* c) { RET(c, system_store(c->rdx ? (const char*)c->rdx : "")); }
-static void h_CertCloseStore(y0_ctx* c) {
-    store_t* s = as_store(c->rcx);
-    if (!s) { RET(c, 1); return; }
+static void store_close(store_t* s) {
     pthread_mutex_lock(&glk);
     int last = --s->refs <= 0 && !s->persistent;
     pthread_mutex_unlock(&glk);
@@ -349,7 +347,35 @@ static void h_CertCloseStore(y0_ctx* c) {
         s->magic = 0;
         free(s);
     }
+}
+static void h_CertCloseStore(y0_ctx* c) {
+    store_t* s = as_store(c->rcx);
+    if (s) store_close(s);
     RET(c, 1);
+}
+uint64_t y0_cert_chain_new(CFArrayRef certs) {
+    store_t* s = store_new();
+    cctx* leaf = NULL;
+    for (CFIndex i = 0; i < CFArrayGetCount(certs); i++) {
+        CFDataRef d = SecCertificateCopyData((SecCertificateRef)CFArrayGetValueAtIndex(certs, i));
+        cctx* x = ctx_new(CFDataGetBytePtr(d), (uint32_t)CFDataGetLength(d));
+        CFRelease(d);
+        if (!x) continue;
+        x->enc = 1;
+        store_add(s, x);
+        if (!leaf) leaf = x;
+        else ctx_unref(x);
+    }
+    if (!leaf) store_close(s);
+    return (uint64_t)leaf;
+}
+uint64_t y0_cert_dup(uint64_t cert) { return (uint64_t)ctx_ref((cctx*)cert); }
+void y0_cert_chain_free(uint64_t cert) {
+    cctx* x = (cctx*)cert;
+    if (!x) return;
+    store_t* s = x->store;
+    ctx_unref(x);
+    store_close(s);
 }
 static void h_CertDuplicateStore(y0_ctx* c) {
     store_t* s = as_store(c->rcx);

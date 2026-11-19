@@ -35,6 +35,8 @@ extern const y0_export y0_gdi_exports[];
 extern const y0_export y0_mono_exports[];
 extern const y0_export y0_winextra_exports[];
 extern const y0_export y0_crypt32_exports[];
+extern const y0_export y0_schannel_exports[];
+extern const size_t y0_schannel_nexports;
 extern const size_t y0_crypt32_nexports;
 extern const size_t y0_winextra_nexports;
 extern const size_t y0_mono_nexports;
@@ -79,8 +81,8 @@ const y0_export* y0_exports(size_t* n) {
     static y0_export* all;
     static size_t count;
     if (!all) {
-        const y0_export* parts[] = { y0_k32_exports, y0_k32obj_exports, y0_k32mem_exports, y0_k32file_exports, y0_k32nls_exports, y0_k32time_exports, y0_advapi_exports, y0_ws2_exports, y0_bcrypt_exports, y0_ole_exports, y0_winmm_exports, y0_hid_exports, y0_gdi_exports, y0_winhttp_exports, y0_xinput_exports, y0_xaudio_exports, y0_crt_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_d3dcompiler_exports, y0_d3dreflect_exports, y0_d3d12_exports, y0_unwind_exports, y0_mono_exports, y0_winextra_exports, y0_crypt32_exports, y0_vk_exports, y0_wgl_exports, y0_gl_exports };
-        size_t sizes[] = { y0_k32_nexports, y0_k32obj_nexports, y0_k32mem_nexports, y0_k32file_nexports, y0_k32nls_nexports, y0_k32time_nexports, y0_advapi_nexports, y0_ws2_nexports, y0_bcrypt_nexports, y0_ole_nexports, y0_winmm_nexports, y0_hid_nexports, y0_gdi_nexports, y0_winhttp_nexports, y0_xinput_nexports, y0_xaudio_nexports, y0_crt_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_d3dcompiler_nexports, y0_d3dreflect_nexports, y0_d3d12_nexports, y0_unwind_nexports, y0_mono_nexports, y0_winextra_nexports, y0_crypt32_nexports, y0_vk_nexports, y0_wgl_nexports, y0_gl_nexports };
+        const y0_export* parts[] = { y0_k32_exports, y0_k32obj_exports, y0_k32mem_exports, y0_k32file_exports, y0_k32nls_exports, y0_k32time_exports, y0_advapi_exports, y0_ws2_exports, y0_bcrypt_exports, y0_ole_exports, y0_winmm_exports, y0_hid_exports, y0_gdi_exports, y0_winhttp_exports, y0_xinput_exports, y0_xaudio_exports, y0_crt_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_d3dcompiler_exports, y0_d3dreflect_exports, y0_d3d12_exports, y0_unwind_exports, y0_mono_exports, y0_winextra_exports, y0_crypt32_exports, y0_schannel_exports, y0_vk_exports, y0_wgl_exports, y0_gl_exports };
+        size_t sizes[] = { y0_k32_nexports, y0_k32obj_nexports, y0_k32mem_nexports, y0_k32file_nexports, y0_k32nls_nexports, y0_k32time_nexports, y0_advapi_nexports, y0_ws2_nexports, y0_bcrypt_nexports, y0_ole_nexports, y0_winmm_nexports, y0_hid_nexports, y0_gdi_nexports, y0_winhttp_nexports, y0_xinput_nexports, y0_xaudio_nexports, y0_crt_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_d3dcompiler_nexports, y0_d3dreflect_nexports, y0_d3d12_nexports, y0_unwind_nexports, y0_mono_nexports, y0_winextra_nexports, y0_crypt32_nexports, y0_schannel_nexports, y0_vk_nexports, y0_wgl_nexports, y0_gl_nexports };
         for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) count += sizes[i];
         all = malloc(count * sizeof *all);
         size_t o = 0;
