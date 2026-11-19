@@ -27,7 +27,8 @@ GS_SZ = 0x10000
 SENTINEL = 0xdeadbeef00000000
 FLMASK = Y0 = 0x8d5
 SCRATCH_CMP = 0x4000
-STATE_BYTES = 18 * 8 + 16 * 16 + 8 * 8
+STATE_BYTES = 18 * 8 + 16 * 16 + 8 * 8 + 16 * 16
+YMMH_OFF = 18 * 8 + 16 * 16 + 8 * 8
 MM_OFF = 18 * 8 + 16 * 16
 REFRUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "refrun.c")
 
@@ -110,13 +111,16 @@ def make_input(rng):
         else:
             xmm += struct.pack("<4I", *[_f32(rng) for _ in range(4)])
     mm = struct.pack("<8Q", *[_slot(rng) if rng.random() < 0.5 else rng.getrandbits(64) for _ in range(8)])
+    ymmh = b""
+    for _ in range(16):
+        ymmh += struct.pack("<4I", *[_f32(rng) for _ in range(4)])
     pool = _POOL.get(id(rng))
     if pool is None or pool[1] >= 64:
         pool = [[_slot(rng) for _ in range(8192)], 0]
         _POOL[id(rng)] = pool
     pool[1] += 1
     sc = struct.pack(f"<{SCRATCH_CMP // 8}Q", *rng.choices(pool[0], k=SCRATCH_CMP // 8))
-    return state + xmm + mm, bytes(sc), g, flags, xmm
+    return state + xmm + mm + ymmh, bytes(sc), g, flags, xmm
 
 
 HASH_LO = 0xfef000
@@ -208,7 +212,7 @@ def parse_out(rec):
     g = list(struct.unpack_from("<16Q", s, 0))
     fundef = struct.unpack_from("<Q", s, 136)[0]
     flags = struct.unpack_from("<Q", s, 128)[0] & FLMASK & ~fundef
-    xmm = [s[144 + 16 * i:144 + 16 * i + 16] for i in range(16)] + [s[MM_OFF + 8 * i:MM_OFF + 8 * i + 8] for i in range(8)]
+    xmm = [s[144 + 16 * i:144 + 16 * i + 16] for i in range(16)] + [s[MM_OFF + 8 * i:MM_OFF + 8 * i + 8] for i in range(8)] + [s[YMMH_OFF + 16 * i:YMMH_OFF + 16 * i + 16] for i in range(16)]
     scratch = s[STATE_BYTES:STATE_BYTES + SCRATCH_CMP]
     gh = s[STATE_BYTES + SCRATCH_CMP:STATE_BYTES + SCRATCH_CMP + 8]
     return 0, (g, flags, xmm, bytes(scratch), fundef, bytes(gh))
@@ -256,8 +260,9 @@ def compare(uc_res, lf_res):
         hard.append(f"flags uc={uf:#x} lf={lf:#x}")
     for i in range(len(ux)):
         if ux[i] != lx[i]:
-            d = f"{'xmm' if i < 16 else 'mm'}{i if i < 16 else i - 16} uc={ux[i].hex()} lf={lx[i].hex()}"
-            lanes_ok = all(ux[i][k:k+4] == lx[i][k:k+4] or _both_nan_bytes(ux[i][k:k+4], lx[i][k:k+4]) for k in (0, 4, 8, 12))
+            nm = f"xmm{i}" if i < 16 else f"mm{i - 16}" if i < 24 else f"ymm{i - 24}.hi"
+            d = f"{nm} uc={ux[i].hex()} lf={lx[i].hex()}"
+            lanes_ok = all(ux[i][k:k+4] == lx[i][k:k+4] or _both_nan_bytes(ux[i][k:k+4], lx[i][k:k+4]) for k in range(0, len(ux[i]), 4))
             (nan if lanes_ok else hard).append(d)
     if usc != lsc:
         for off in range(0, SCRATCH_CMP, 4):
@@ -290,7 +295,8 @@ def build_driver(img_mem, srcs, rvas, tag="gen_test"):
     gen_c(srcs, rvas, gen)
     drv = os.path.join(OUT, f"{tag}_driver")
     r = subprocess.run(["clang", "-std=gnu11", "-O1", "-ffp-contract=off", "-I", INC, "-w"] + os.environ.get("Y0_CFLAGS", "").split() + [
-                        os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver.c"), gen, "-o", drv],
+                        os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver.c"),
+                        os.path.join(os.path.dirname(os.path.abspath(__file__)), "host", "xsave.c"), gen, "-o", drv],
                        capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError("compile failed:\n" + r.stderr[:4000])

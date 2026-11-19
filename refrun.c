@@ -15,7 +15,7 @@
 #define STACK_SZ 0x40000
 #define GS_VA 0x280000000ULL
 #define GS_SZ 0x10000
-#define STATE_BYTES (18 * 8 + 16 * 16 + 8 * 8)
+#define STATE_BYTES (18 * 8 + 16 * 16 + 8 * 8 + 16 * 16)
 
 uint8_t g_st[STATE_BYTES] __attribute__((aligned(16)));
 uint8_t g_out[STATE_BYTES] __attribute__((aligned(16)));
@@ -33,6 +33,8 @@ __asm__(
     "push qword ptr [rip+_g_st+128]\npopfq\n"
 #define XL(i) "movdqu xmm" #i ", [rip+_g_st+144+16*" #i "]\n"
     XL(0) XL(1) XL(2) XL(3) XL(4) XL(5) XL(6) XL(7) XL(8) XL(9) XL(10) XL(11) XL(12) XL(13) XL(14) XL(15)
+#define YL(i) "vinsertf128 ymm" #i ", ymm" #i ", [rip+_g_st+464+16*" #i "], 1\n"
+    YL(0) YL(1) YL(2) YL(3) YL(4) YL(5) YL(6) YL(7) YL(8) YL(9) YL(10) YL(11) YL(12) YL(13) YL(14) YL(15)
 #define ML(i) "movq mm" #i ", [rip+_g_st+400+8*" #i "]\n"
     ML(0) ML(1) ML(2) ML(3) ML(4) ML(5) ML(6) ML(7)
     "mov rax, [rip+_g_st+0]\nmov rcx, [rip+_g_st+8]\nmov rdx, [rip+_g_st+16]\nmov rbx, [rip+_g_st+24]\n"
@@ -48,6 +50,8 @@ __asm__(
     "pushfq\npop qword ptr [rip+_g_out+128]\n"
 #define XS(i) "movdqu [rip+_g_out+144+16*" #i "], xmm" #i "\n"
     XS(0) XS(1) XS(2) XS(3) XS(4) XS(5) XS(6) XS(7) XS(8) XS(9) XS(10) XS(11) XS(12) XS(13) XS(14) XS(15)
+#define YS(i) "vextractf128 [rip+_g_out+464+16*" #i "], ymm" #i ", 1\n"
+    YS(0) YS(1) YS(2) YS(3) YS(4) YS(5) YS(6) YS(7) YS(8) YS(9) YS(10) YS(11) YS(12) YS(13) YS(14) YS(15)
 #define MS(i) "movq [rip+_g_out+400+8*" #i "], mm" #i "\n"
     MS(0) MS(1) MS(2) MS(3) MS(4) MS(5) MS(6) MS(7)
     "emms\ncld\n"

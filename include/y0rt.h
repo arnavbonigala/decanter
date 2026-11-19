@@ -3,6 +3,7 @@
 
 #include "y0ctx.h"
 #include <math.h>
+#include <fenv.h>
 
 #define Y0I static inline __attribute__((always_inline))
 
@@ -328,6 +329,7 @@ Y0I y0_xmm y0_pmaddwd(y0_xmm a, y0_xmm b) {
     return y0_xd(vreinterpretq_u32_s32(vpaddq_s32(lo, hi)));
 }
 _Noreturn void y0_fastfail(y0_ctx *c, uint64_t va);
+void y0_xsave(y0_ctx *c, uint64_t va, int kind, uint64_t rfbm);
 #define Y0_FTOP(c) (*(uint32_t *)((c)->x87 + 64))
 Y0I double *y0_st(y0_ctx *c, int i) { return &((double *)c->x87)[(Y0_FTOP(c) + (uint32_t)i) & 7]; }
 Y0I void y0_fpush(y0_ctx *c, double v) { Y0_FTOP(c) = (Y0_FTOP(c) - 1) & 7; *y0_st(c, 0) = v; }
@@ -515,6 +517,16 @@ Y0I y0_xmm y0_pclmulqdq(y0_xmm a, y0_xmm b, int imm) {
     y0_xmm r; memcpy(&r, &p, 16); return r;
 }
 
+Y0I uint16_t y0_f2h(float f, int rm) {
+    int o = fegetround();
+    fesetround(rm == 0 ? FE_TONEAREST : rm == 1 ? FE_DOWNWARD : rm == 2 ? FE_UPWARD : FE_TOWARDZERO);
+    volatile float vf = f;
+    __fp16 h = (__fp16)vf;
+    fesetround(o);
+    uint16_t r;
+    memcpy(&r, &h, 2);
+    return r;
+}
 Y0I uint32_t y0_fma32(uint32_t x, uint32_t y, uint32_t z, int nm, int na, uint32_t n1, uint32_t n2, uint32_t n3) {
     float fx = y0_f32(x), fz = y0_f32(z);
     uint32_t r = y0_u32(__builtin_fmaf(nm ? -fx : fx, y0_f32(y), na ? -fz : fz));
