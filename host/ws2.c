@@ -1006,6 +1006,7 @@ static void h_GetAdaptersInfo(y0_ctx* c) {
     free(ns);
     RET(c, 0);
 }
+static void h_GetIfEntry(y0_ctx* c) { RET(c, 50); }
 static void h_GetNetworkParams(y0_ctx* c) {
     uint32_t* cap = (uint32_t*)c->rdx;
     if (!cap) { RET(c, 87); return; }
@@ -1050,7 +1051,7 @@ const y0_export y0_ws2_exports[] = {
     W(InetPtonW) W(inet_ntop) W(InetNtopW) W(inet_addr) W(inet_ntoa) W(htonl) W(ntohl) W(htons) W(ntohs) W(getservbyname)
     W(gethostbyaddr) W(WSACreateEvent) W(WSACloseEvent) W(WSASetEvent) W(WSAResetEvent) W(WSAWaitForMultipleEvents) W(getnameinfo)
     { "iphlpapi", "GetAdaptersAddresses", h_GetAdaptersAddresses }, { "iphlpapi", "GetAdaptersInfo", h_GetAdaptersInfo },
-    { "iphlpapi", "GetNetworkParams", h_GetNetworkParams }, { "iphlpapi", "if_nametoindex", h_if_nametoindex },
+    { "iphlpapi", "GetIfEntry", h_GetIfEntry }, { "iphlpapi", "GetNetworkParams", h_GetNetworkParams }, { "iphlpapi", "if_nametoindex", h_if_nametoindex },
     W(GetNameInfoW) W(WSAAddressToStringA) W(WSAAddressToStringW) W(WSAStringToAddressA) W(WSAStringToAddressW) W(WSASendTo) W(WSARecvFrom)
     O(1, accept) O(2, bind) O(3, closesocket) O(4, connect) O(5, getpeername) O(6, getsockname) O(7, getsockopt) O(8, htonl)
     O(9, htons) O(10, ioctlsocket) O(11, inet_addr) O(12, inet_ntoa) O(13, listen) O(14, ntohl) O(15, ntohs) O(16, recv)
