@@ -52,6 +52,9 @@ def reloc_code_targets(img, lo, hi, in_text=False):
 
 def module_images():
     exe = Image()
+    total = exe.size + sum(Image(p).size for p in filter(None, os.environ.get("Y0_DLLS", "").split(os.pathsep)))
+    if total > 32 << 20 and getattr(exe.pe, "DIRECTORY_ENTRY_BASERELOC", None):
+        exe = Image(base=0x7000000000)
     mods = [exe]
     nxt = (exe.base + exe.size + 0xffff) & ~0xffff
     for path in filter(None, os.environ.get("Y0_DLLS", "").split(os.pathsep)):
@@ -251,6 +254,7 @@ def write_outputs(mods, plans):
             fh.write(f'{{"{os.path.basename(m.path)}",0x{m.base:x}ull,0x{m.preferred:x}ull,0x{m.size:x}u}},\n')
         fh.write("{0,0,0,0}};\n")
         fh.write(f"const size_t y0_nmodules={len(mods) - 1};\n")
+        fh.write(f"const uint64_t y0_exe_base=0x{mods[0].base:x}ull;\n")
     with open(os.path.join(OUT, "modules.json"), "w") as fh:
         json.dump([{"path": m.path, "base": m.base, "name_off": m.name_off} for m in mods], fh)
 

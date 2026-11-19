@@ -152,8 +152,9 @@ static int map_image(const char* path, y0_image* img, uint64_t at) {
 }
 int y0_map_image(const char* path, y0_image* img, uint64_t base) { return map_image(path, img, base); }
 int y0_resolve_image(y0_image* img) { return img->import_rva ? resolve_imports(img, img->import_rva) : 0; }
+__attribute__((weak)) const uint64_t y0_exe_base = 0;
 int y0_load_image(const char* path, y0_image* img) {
-    int r = map_image(path, img, 0);
+    int r = map_image(path, img, y0_exe_base);
     if (r < 0) return r;
     int missing = y0_resolve_image(img);
     y0_log("image mapped at %p size 0x%x entry rva 0x%x, %d imports unresolved", img->base, img->size, img->entry_rva, missing);
