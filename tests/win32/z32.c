@@ -10,6 +10,7 @@
 #include <mmreg.h>
 #include <xinput.h>
 #include <shellapi.h>
+#include <imm.h>
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
 int WINAPI MessageBoxTimeoutA(HWND, LPCSTR, LPCSTR, UINT, WORD, DWORD);
@@ -837,6 +838,43 @@ static void test_dinput(void) {
     CloseHandle(ev);
 }
 
+static void test_ime(void) {
+    HWND w = CreateWindowExW(0, L"STATIC", L"ime", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL, NULL, NULL);
+    HIMC h = ImmGetContext(w);
+    L("context %d", h != NULL);
+    L("comp len %ld result len %ld cursor %ld", ImmGetCompositionStringW(h, GCS_COMPSTR, NULL, 0), ImmGetCompositionStringW(h, GCS_RESULTSTR, NULL, 0), ImmGetCompositionStringW(h, GCS_CURSORPOS, NULL, 0));
+    L("comp attr %ld clause %ld", ImmGetCompositionStringW(h, GCS_COMPATTR, NULL, 0), ImmGetCompositionStringW(h, GCS_COMPCLAUSE, NULL, 0));
+    L("comp bogus index %ld", ImmGetCompositionStringW(h, 0x4000, NULL, 0));
+    L("comp null himc %ld", ImmGetCompositionStringW(NULL, GCS_COMPSTR, NULL, 0));
+    L("comp ansi %ld", ImmGetCompositionStringA(h, GCS_COMPSTR, NULL, 0));
+    L("release %d", ImmReleaseContext(w, h));
+    HIMC old = ImmAssociateContext(w, NULL);
+    L("disassociate old same %d now null %d", old == h, ImmGetContext(w) == NULL);
+    L("reassociate returns null %d now same %d", ImmAssociateContext(w, old) == NULL, ImmGetContext(w) == old);
+    HIMC nc = ImmCreateContext();
+    L("create %d assoc %d get %d", nc != NULL, ImmAssociateContext(w, nc) == old, ImmGetContext(w) == nc);
+    ImmAssociateContext(w, old);
+    L("destroy %d", ImmDestroyContext(nc));
+    L("assoc ex default %d same %d", ImmAssociateContextEx(w, NULL, IACE_DEFAULT), ImmGetContext(w) == old);
+    L("open set %d get %d", ImmSetOpenStatus(h, TRUE), ImmGetOpenStatus(h));
+    DWORD cm = 99, sm = 99;
+    L("conversion %d", ImmGetConversionStatus(h, &cm, &sm));
+    COMPOSITIONFORM cf = { CFS_POINT, { 10, 20 } }, cb = { 0 };
+    L("compwin set %d get %d pt %ld %ld style %lu", ImmSetCompositionWindow(h, &cf), ImmGetCompositionWindow(h, &cb), cb.ptCurrentPos.x, cb.ptCurrentPos.y, cb.dwStyle);
+    CANDIDATEFORM cand = { 0, CFS_CANDIDATEPOS, { 30, 40 } }, cand2 = { 0 };
+    L("candwin set %d get %d pt %ld %ld", ImmSetCandidateWindow(h, &cand), ImmGetCandidateWindow(h, 0, &cand2), cand2.ptCurrentPos.x, cand2.ptCurrentPos.y);
+    L("candlist %lu", ImmGetCandidateListW(h, 0, NULL, 0));
+    L("notify cancel %d", ImmNotifyIME(h, NI_COMPOSITIONSTR, CPS_CANCEL, 0));
+    MSG m;
+    while (PeekMessageW(&m, w, 0, 0, PM_REMOVE)) {}
+    DefWindowProcW(w, WM_IME_CHAR, 'x', 1);
+    int got = 0;
+    while (PeekMessageW(&m, w, 0, 0, PM_REMOVE)) if (m.message == WM_CHAR && m.wParam == 'x') got = 1;
+    L("ime char posts char %d", got);
+    ImmReleaseContext(w, h);
+    DestroyWindow(w);
+}
+
 int main(void) {
     lg = CreateFileA("z32.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     L("== x3daudio");
@@ -857,6 +895,8 @@ int main(void) {
     test_rawinput();
     L("== dinput");
     test_dinput();
+    L("== ime");
+    test_ime();
     L("== done");
     CloseHandle(lg);
     return 0;

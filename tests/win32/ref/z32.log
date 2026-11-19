@@ -213,4 +213,24 @@ devinfo 0 type 413 size 1100
 kbd effect 80004001 out null 1
 unacquire 0 again 1
 poll unacquired 8007000c
+== ime
+context 1
+comp len 0 result len 0 cursor 0
+comp attr 0 clause 0
+comp bogus index -2
+comp null himc 0
+comp ansi 0
+release 1
+disassociate old same 1 now null 1
+reassociate returns null 1 now same 1
+create 1 assoc 1 get 1
+destroy 1
+assoc ex default 1 same 1
+open set 1 get 1
+conversion 1
+compwin set 1 get 1 pt 10 20 style 2
+candwin set 1 get 1 pt 30 40
+candlist 0
+notify cancel 1
+ime char posts char 1
 == done

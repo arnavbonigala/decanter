@@ -385,6 +385,306 @@ static void ipost(uint64_t h, uint32_t msg, uint64_t wp, uint64_t lp) {
     if (raw_mouse_nolegacy && msg >= 0x200 && msg <= 0x20e) return;
     post(h, msg, wp, lp);
 }
+typedef struct { int used, open, closed_logged; uint32_t conv, sent; uint32_t cstyle; int32_t cpt[2], crect[4]; uint32_t kstyle; int32_t kpt[2], krect[4]; } imc;
+static imc imcs[512];
+static uint64_t himc_of[WMAX];
+static int ime_disabled_all;
+static pthread_mutex_t ime_m = PTHREAD_MUTEX_INITIALIZER;
+static uint16_t ime_comp[512], ime_res[512];
+static int ime_ncomp, ime_nres, ime_cursor, ime_sel0, ime_sel1, ime_active;
+static uint64_t ime_hwnd;
+typedef struct { uint32_t msg; uint64_t wp, lp; } ime_msg;
+static ime_msg ime_pend[64];
+static int ime_npend, ime_buffering;
+static imc* imc_get(uint64_t h) { return h >= 0x40001 && h < 0x40001 + 512 && imcs[h - 0x40001].used ? &imcs[h - 0x40001] : NULL; }
+static uint64_t imc_new(void) {
+    for (int i = 0; i < 512; i++) if (!imcs[i].used) { imcs[i] = (imc){ 1, 1, 0, 0, 8 }; return 0x40001 + (uint64_t)i; }
+    return 0;
+}
+static uint64_t win_imc(wnd* w) {
+    uint64_t* s = &himc_of[w->id - 0x10000];
+    if (!*s) *s = imc_new();
+    return *s == 1 ? 0 : *s;
+}
+static void ime_post(uint32_t msg, uint64_t wp, uint64_t lp) {
+    if (ime_buffering && ime_npend < 64) { ime_pend[ime_npend++] = (ime_msg){ msg, wp, lp }; return; }
+    post(ime_hwnd, msg, wp, lp);
+}
+static int ime_enabled(wnd* w) {
+    if (ime_disabled_all) return 0;
+    pthread_mutex_lock(&ime_m);
+    uint64_t h = win_imc(w);
+    imc* x = imc_get(h);
+    int on = x && x->open;
+    pthread_mutex_unlock(&ime_m);
+    return on;
+}
+static void ime_set_comp(NSString* s, NSRange sel) {
+    pthread_mutex_lock(&ime_m);
+    ime_ncomp = (int)(s.length < 511 ? s.length : 511);
+    [s getCharacters:ime_comp range:NSMakeRange(0, (NSUInteger)ime_ncomp)];
+    ime_cursor = (int)(sel.location + sel.length);
+    if (ime_cursor > ime_ncomp) ime_cursor = ime_ncomp;
+    ime_sel0 = (int)sel.location;
+    ime_sel1 = (int)(sel.location + sel.length);
+    pthread_mutex_unlock(&ime_m);
+}
+static void ime_commit(NSString* s) {
+    pthread_mutex_lock(&ime_m);
+    ime_nres = (int)(s.length < 511 ? s.length : 511);
+    [s getCharacters:ime_res range:NSMakeRange(0, (NSUInteger)ime_nres)];
+    ime_ncomp = 0;
+    ime_cursor = 0;
+    int last = ime_nres ? ime_res[ime_nres - 1] : 0;
+    pthread_mutex_unlock(&ime_m);
+    ime_post(0x10F, (uint64_t)last, 0x800 | 0x1000);
+    ime_post(0x10E, 0, 0);
+    ime_active = 0;
+}
+static NSString* ns_of(id s) { return [s isKindOfClass:[NSAttributedString class]] ? [(NSAttributedString*)s string] : (NSString*)s; }
+@interface Y0View (IME) <NSTextInputClient>
+@end
+@implementation Y0View (IME)
+- (BOOL)hasMarkedText { return ime_active; }
+- (NSRange)markedRange { return ime_active ? NSMakeRange(0, (NSUInteger)ime_ncomp) : NSMakeRange(NSNotFound, 0); }
+- (NSRange)selectedRange { return NSMakeRange((NSUInteger)ime_cursor, 0); }
+- (void)setMarkedText:(id)string selectedRange:(NSRange)sel replacementRange:(NSRange)rep {
+    NSString* s = ns_of(string);
+    if (!ime_active && !s.length) return;
+    if (!ime_active) { ime_active = 1; ime_post(0x10D, 0, 0); }
+    ime_set_comp(s, sel);
+    if (!s.length) { ime_post(0x10F, 0, 0x8 | 0x10 | 0x20 | 0x80 | 0x100); ime_post(0x10E, 0, 0); ime_active = 0; return; }
+    ime_post(0x10F, [s characterAtIndex:s.length - 1], 0x8 | 0x10 | 0x20 | 0x80 | 0x100);
+}
+- (void)unmarkText {
+    if (!ime_active) return;
+    NSString* s = [NSString stringWithCharacters:ime_comp length:(NSUInteger)ime_ncomp];
+    ime_commit(s);
+}
+- (NSArray<NSAttributedStringKey>*)validAttributesForMarkedText { return @[]; }
+- (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)r actualRange:(NSRangePointer)a { return nil; }
+- (void)insertText:(id)string replacementRange:(NSRange)rep {
+    NSString* s = ns_of(string);
+    if (ime_active) { ime_commit(s); return; }
+    for (NSUInteger i = 0; i < s.length; i++) ime_post(WM_CHAR, [s characterAtIndex:i], 1);
+}
+- (NSUInteger)characterIndexForPoint:(NSPoint)p { return NSNotFound; }
+- (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a {
+    wnd* w = wget(ime_hwnd);
+    if (!w) return NSZeroRect;
+    int32_t x = 0, y = 0;
+    pthread_mutex_lock(&ime_m);
+    imc* m = imc_get(win_imc(w));
+    if (m) { if (m->kstyle) { x = m->kpt[0]; y = m->kpt[1]; } else if (m->cstyle) { x = m->cpt[0]; y = m->cpt[1]; } }
+    pthread_mutex_unlock(&ime_m);
+    NSRect b = [w->view bounds];
+    NSRect v = NSMakeRect(x, b.size.height - y - 20, 1, 20);
+    return [w->ns convertRectToScreen:[w->view convertRect:v toView:nil]];
+}
+- (void)doCommandBySelector:(SEL)sel { }
+@end
+static void ime_key(wnd* w, NSEvent* e, uint8_t vk, uint64_t lp) {
+    ime_hwnd = w->id;
+    ime_buffering = 1;
+    ime_npend = 0;
+    int was = ime_active;
+    [w->view interpretKeyEvents:@[ e ]];
+    ime_buffering = 0;
+    int composing = was || ime_active;
+    if (!composing && !ime_npend) {
+        ipost(w->id, WM_KEYDOWN, vk, lp);
+        NSString* s = [e characters];
+        for (NSUInteger i = 0; i < [s length]; i++) ipost(w->id, WM_CHAR, [s characterAtIndex:i], lp);
+        return;
+    }
+    ipost(w->id, WM_KEYDOWN, composing ? 0xE5 : vk, lp);
+    for (int i = 0; i < ime_npend; i++) {
+        uint64_t l = ime_pend[i].msg == WM_CHAR ? lp : ime_pend[i].lp;
+        ipost(w->id, ime_pend[i].msg, ime_pend[i].wp, l);
+    }
+    ime_npend = 0;
+}
+static uint32_t ime_get_str(uint64_t h, uint32_t idx, void* buf, uint32_t len, int ansi) {
+    if (!h) return 0;
+    if (!imc_get(h)) return (uint32_t)-2;
+    pthread_mutex_lock(&ime_m);
+    uint16_t tmp[512];
+    int n = 0;
+    uint8_t attr[512];
+    uint32_t r = 0;
+    switch (idx) {
+    case 0x8: case 0x800:
+        n = idx == 8 ? ime_ncomp : ime_nres;
+        memcpy(tmp, idx == 8 ? ime_comp : ime_res, (size_t)n * 2);
+        if (ansi) {
+            char a[1100];
+            int k = n ? k32_w2a(tmp, n, a, sizeof a) : 0;
+            r = (uint32_t)(k > 0 ? k : 0);
+            if (buf && len) memcpy(buf, a, r < len ? r : len);
+        } else {
+            r = (uint32_t)n * 2;
+            if (buf && len) memcpy(buf, tmp, r < len ? r : len);
+        }
+        if (buf && len && r > len) r = len;
+        break;
+    case 0x10:
+        for (int i = 0; i < ime_ncomp; i++) attr[i] = (uint8_t)(i >= ime_sel0 && i < ime_sel1 ? 1 : 0);
+        r = (uint32_t)ime_ncomp;
+        if (buf && len) memcpy(buf, attr, r < len ? r : len);
+        break;
+    case 0x20: case 0x1000: {
+        int cn = idx == 0x20 ? ime_ncomp : ime_nres;
+        uint32_t cl[2] = { 0, (uint32_t)cn };
+        r = cn ? 8 : 0;
+        if (buf && len && r) memcpy(buf, cl, r < len ? r : len);
+        break;
+    }
+    case 0x80: r = (uint32_t)ime_cursor; break;
+    case 0x100: r = 0; break;
+    case 0x2: case 0x4: case 0x200: case 0x400: r = 0; break;
+    default: r = (uint32_t)-2;
+    }
+    pthread_mutex_unlock(&ime_m);
+    return r;
+}
+static void h_ImmGetCompositionStringW(y0_ctx* c) { RET(c, (uint64_t)(int64_t)(int32_t)ime_get_str(c->rcx, (uint32_t)c->rdx, (void*)c->r8, (uint32_t)c->r9, 0)); }
+static void h_ImmGetCompositionStringA(y0_ctx* c) { RET(c, (uint64_t)(int64_t)(int32_t)ime_get_str(c->rcx, (uint32_t)c->rdx, (void*)c->r8, (uint32_t)c->r9, 1)); }
+static void h_ImmGetContext(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    if (!w) { SETERR(1400); RET(c, 0); return; }
+    pthread_mutex_lock(&ime_m);
+    uint64_t h = ime_disabled_all ? 0 : win_imc(w);
+    pthread_mutex_unlock(&ime_m);
+    RET(c, h);
+}
+static void h_ImmReleaseContext(y0_ctx* c) { RET(c, 1); }
+static void h_ImmCreateContext(y0_ctx* c) { pthread_mutex_lock(&ime_m); uint64_t h = imc_new(); pthread_mutex_unlock(&ime_m); RET(c, h); }
+static void h_ImmDestroyContext(y0_ctx* c) {
+    pthread_mutex_lock(&ime_m);
+    imc* x = imc_get(c->rcx);
+    if (x) x->used = 0;
+    pthread_mutex_unlock(&ime_m);
+    RET(c, x != NULL);
+}
+static void h_ImmAssociateContext(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    if (!w) { RET(c, 0); return; }
+    pthread_mutex_lock(&ime_m);
+    uint64_t old = win_imc(w);
+    himc_of[w->id - 0x10000] = c->rdx ? c->rdx : 1;
+    pthread_mutex_unlock(&ime_m);
+    RET(c, old);
+}
+static void h_ImmAssociateContextEx(y0_ctx* c) {
+    wnd* w = wget(c->rcx);
+    uint32_t f = (uint32_t)c->r8;
+    if (!w) { RET(c, 0); return; }
+    pthread_mutex_lock(&ime_m);
+    uint64_t* s = &himc_of[w->id - 0x10000];
+    if (f & 0x10) { if (*s <= 1 || !imc_get(*s)) *s = imc_new(); }
+    else if (!(f & 0x20) || c->rdx) *s = c->rdx ? c->rdx : 1;
+    pthread_mutex_unlock(&ime_m);
+    RET(c, 1);
+}
+static void h_ImmGetOpenStatus(y0_ctx* c) { pthread_mutex_lock(&ime_m); imc* x = imc_get(c->rcx); int r = x ? x->open : 0; pthread_mutex_unlock(&ime_m); RET(c, r); }
+static void h_ImmSetOpenStatus(y0_ctx* c) {
+    pthread_mutex_lock(&ime_m);
+    imc* x = imc_get(c->rcx);
+    if (x) x->open = c->rdx != 0;
+    pthread_mutex_unlock(&ime_m);
+    if (x && !c->rdx && ime_active) dispatch_async(dispatch_get_main_queue(), ^{ wnd* w = wget(ime_hwnd); if (w) [[w->view inputContext] discardMarkedText]; });
+    RET(c, x != NULL);
+}
+static int ime_native(void) {
+    __block int r = 0;
+    void (^q)(void) = ^{ NSString* s = [NSTextInputContext currentInputContext].selectedKeyboardInputSource; r = s && [s rangeOfString:@"inputmethod"].location != NSNotFound; };
+    if (pthread_main_np()) q();
+    return r;
+}
+static void h_ImmGetConversionStatus(y0_ctx* c) {
+    pthread_mutex_lock(&ime_m);
+    imc* x = imc_get(c->rcx);
+    uint32_t cv = x ? x->conv : 0, sn = x ? x->sent : 0;
+    pthread_mutex_unlock(&ime_m);
+    if (!x) { RET(c, 0); return; }
+    if (ime_native()) cv |= 1;
+    if (c->rdx) *(uint32_t*)c->rdx = cv;
+    if (c->r8) *(uint32_t*)c->r8 = sn;
+    RET(c, 1);
+}
+static void h_ImmSetConversionStatus(y0_ctx* c) {
+    pthread_mutex_lock(&ime_m);
+    imc* x = imc_get(c->rcx);
+    if (x && (x->conv != (uint32_t)c->rdx || x->sent != (uint32_t)c->r8)) {
+        x->conv = (uint32_t)c->rdx;
+        x->sent = (uint32_t)c->r8;
+        fprintf(stderr, "[y0 imm] ImmSetConversionStatus %x/%x recorded; the macOS input source mode is chosen by the user\n", (unsigned)c->rdx, (unsigned)c->r8);
+    }
+    pthread_mutex_unlock(&ime_m);
+    RET(c, x != NULL);
+}
+static void h_ImmSetCompositionWindow(y0_ctx* c) {
+    const int32_t* f = (const int32_t*)c->rdx;
+    pthread_mutex_lock(&ime_m);
+    imc* x = imc_get(c->rcx);
+    if (x && f) { x->cstyle = (uint32_t)f[0]; x->cpt[0] = f[1]; x->cpt[1] = f[2]; memcpy(x->crect, f + 3, 16); }
+    pthread_mutex_unlock(&ime_m);
+    RET(c, x && f);
+}
+static void h_ImmGetCompositionWindow(y0_ctx* c) {
+    int32_t* f = (int32_t*)c->rdx;
+    pthread_mutex_lock(&ime_m);
+    imc* x = imc_get(c->rcx);
+    int ok = x && f && x->cstyle;
+    if (ok) { f[0] = (int32_t)x->cstyle; f[1] = x->cpt[0]; f[2] = x->cpt[1]; memcpy(f + 3, x->crect, 16); }
+    pthread_mutex_unlock(&ime_m);
+    RET(c, ok);
+}
+static void h_ImmSetCandidateWindow(y0_ctx* c) {
+    const int32_t* f = (const int32_t*)c->rdx;
+    pthread_mutex_lock(&ime_m);
+    imc* x = imc_get(c->rcx);
+    int ok = x && f && f[0] == 0;
+    if (ok) { x->kstyle = (uint32_t)f[1]; x->kpt[0] = f[2]; x->kpt[1] = f[3]; memcpy(x->krect, f + 4, 16); }
+    pthread_mutex_unlock(&ime_m);
+    RET(c, ok);
+}
+static void h_ImmGetCandidateWindow(y0_ctx* c) {
+    int32_t* f = (int32_t*)c->r8;
+    pthread_mutex_lock(&ime_m);
+    imc* x = imc_get(c->rcx);
+    int ok = x && f && (uint32_t)c->rdx == 0 && x->kstyle;
+    if (ok) { f[0] = 0; f[1] = (int32_t)x->kstyle; f[2] = x->kpt[0]; f[3] = x->kpt[1]; memcpy(f + 4, x->krect, 16); }
+    pthread_mutex_unlock(&ime_m);
+    RET(c, ok);
+}
+static void h_ImmGetCandidateListW(y0_ctx* c) {
+    static int logged;
+    if (ime_active && !logged++) fprintf(stderr, "[y0 imm] ImmGetCandidateList: macOS input methods draw their own candidate window and do not expose the list\n");
+    RET(c, 0);
+}
+static void h_ImmGetCandidateListA(y0_ctx* c) { h_ImmGetCandidateListW(c); }
+static void h_ImmNotifyIME(y0_ctx* c) {
+    uint32_t act = (uint32_t)c->rdx, idx = (uint32_t)c->r8;
+    if (!imc_get(c->rcx)) { RET(c, 0); return; }
+    if (act == 0x15 && (idx == 1 || idx == 4)) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            wnd* w = wget(ime_hwnd);
+            if (!w || !ime_active) return;
+            if (idx == 1) [(Y0View*)w->view unmarkText];
+            else { ime_set_comp(@"", NSMakeRange(0, 0)); ime_post(0x10F, 0, 0); ime_post(0x10E, 0, 0); ime_active = 0; }
+            [[w->view inputContext] discardMarkedText];
+        });
+    }
+    RET(c, 1);
+}
+static void h_ImmSetCompositionStringW(y0_ctx* c) {
+    fprintf(stderr, "[y0 imm] ImmSetCompositionString: macOS input methods do not accept a composition from the application\n");
+    RET(c, 0);
+}
+static void h_ImmSetCompositionStringA(y0_ctx* c) { h_ImmSetCompositionStringW(c); }
+static void h_ImmDisableIME(y0_ctx* c) { ime_disabled_all = 1; RET(c, 1); }
+static void h_ImmIsIME(y0_ctx* c) { RET(c, 1); }
 static void translate(NSEvent* e) {
     wnd* w = front_window();
     update_rel(w);
@@ -401,6 +701,7 @@ static void translate(NSEvent* e) {
         keystate[vk] = (uint8_t)down;
         y0_di_key(dik_of(sc), down);
         raw_kpost(h, sc, down, vk);
+        if (down && ime_enabled(w)) { ime_key(w, e, vk, lp); break; }
         ipost(h, down ? WM_KEYDOWN : WM_KEYUP, vk, lp);
         if (down) {
             NSString* s = [e characters];
@@ -1213,6 +1514,14 @@ static void h_KillTimer(y0_ctx* c) {
     RET(c, ok);
 }
 
+static uint64_t win_imc_h(uint64_t h) {
+    wnd* w = wget(h);
+    if (!w) return 0;
+    pthread_mutex_lock(&ime_m);
+    uint64_t r = win_imc(w);
+    pthread_mutex_unlock(&ime_m);
+    return r;
+}
 static uint64_t defproc(y0_ctx* c, uint64_t h, uint32_t msg, uint64_t wp, uint64_t lp, int ansi) {
     wnd* w = wget(h);
     switch (msg) {
@@ -1230,6 +1539,14 @@ static uint64_t defproc(y0_ctx* c, uint64_t h, uint32_t msg, uint64_t wp, uint64
     case 0x86: return 1;
     case 0x21: return 1;
     case 0x11: case 0x13: return 1;
+    case 0x10F:
+        if (lp & 0x800) {
+            uint16_t r[512];
+            int n = (int)ime_get_str(win_imc_h(h), 0x800, r, sizeof r, 0) / 2;
+            for (int i = 0; i < n; i++) post(h, 0x286, r[i], 1);
+        }
+        return 0;
+    case 0x286: post(h, WM_CHAR, wp, lp); return 0;
     }
     return 0;
 }
@@ -3119,7 +3436,7 @@ const y0_export y0_user32_exports[] = {
     U(LoadImageA) U(SetCursor) U(GetCursor) U(DestroyCursor) U(DestroyIcon) U(CreateIconIndirect) U(CopyIcon) U(GetIconInfo) U(DrawIconEx) U(DrawIcon) U(CreateCursor)
     U(MessageBeep) U(LoadStringW) U(LoadStringA) U(LoadAcceleratorsW) U(LoadAcceleratorsA) U(TranslateAcceleratorW) U(TranslateAcceleratorA)
     U(DestroyAcceleratorTable) U(CreateMenu) U(CreatePopupMenu) U(DestroyMenu) U(AppendMenuW) U(AppendMenuA) U(SetMenu) U(DrawMenuBar)
-    U(GetMenuItemCount) U(DeleteMenu) U(RemoveMenu) U(MessageBoxW) U(MessageBoxExW) U(MessageBoxExA) U(MessageBoxTimeoutA) U(MessageBoxTimeoutW) U(MessageBoxIndirectA) U(MessageBoxIndirectW) U(OpenClipboard) U(CloseClipboard) U(EmptyClipboard) U(SetClipboardData) U(GetClipboardData) U(IsClipboardFormatAvailable) U(CountClipboardFormats) U(EnumClipboardFormats) U(GetClipboardSequenceNumber) U(GetClipboardOwner) U(GetOpenClipboardWindow) U(RegisterClipboardFormatA) U(RegisterClipboardFormatW) U(GetClipboardFormatNameA) U(GetClipboardFormatNameW) U(GetPriorityClipboardFormat) U(GetMonitorInfoA)
+    U(GetMenuItemCount) U(DeleteMenu) U(RemoveMenu) U(MessageBoxW) U(MessageBoxExW) U(MessageBoxExA) U(MessageBoxTimeoutA) U(MessageBoxTimeoutW) U(MessageBoxIndirectA) U(MessageBoxIndirectW) { "imm32", "ImmGetContext", h_ImmGetContext }, { "imm32", "ImmReleaseContext", h_ImmReleaseContext }, { "imm32", "ImmCreateContext", h_ImmCreateContext }, { "imm32", "ImmDestroyContext", h_ImmDestroyContext }, { "imm32", "ImmAssociateContext", h_ImmAssociateContext }, { "imm32", "ImmAssociateContextEx", h_ImmAssociateContextEx }, { "imm32", "ImmGetCompositionStringW", h_ImmGetCompositionStringW }, { "imm32", "ImmGetCompositionStringA", h_ImmGetCompositionStringA }, { "imm32", "ImmSetCompositionStringW", h_ImmSetCompositionStringW }, { "imm32", "ImmSetCompositionStringA", h_ImmSetCompositionStringA }, { "imm32", "ImmNotifyIME", h_ImmNotifyIME }, { "imm32", "ImmGetConversionStatus", h_ImmGetConversionStatus }, { "imm32", "ImmSetConversionStatus", h_ImmSetConversionStatus }, { "imm32", "ImmGetOpenStatus", h_ImmGetOpenStatus }, { "imm32", "ImmSetOpenStatus", h_ImmSetOpenStatus }, { "imm32", "ImmSetCompositionWindow", h_ImmSetCompositionWindow }, { "imm32", "ImmGetCompositionWindow", h_ImmGetCompositionWindow }, { "imm32", "ImmSetCandidateWindow", h_ImmSetCandidateWindow }, { "imm32", "ImmGetCandidateWindow", h_ImmGetCandidateWindow }, { "imm32", "ImmGetCandidateListW", h_ImmGetCandidateListW }, { "imm32", "ImmGetCandidateListA", h_ImmGetCandidateListA }, { "imm32", "ImmDisableIME", h_ImmDisableIME }, { "imm32", "ImmIsIME", h_ImmIsIME }, U(OpenClipboard) U(CloseClipboard) U(EmptyClipboard) U(SetClipboardData) U(GetClipboardData) U(IsClipboardFormatAvailable) U(CountClipboardFormats) U(EnumClipboardFormats) U(GetClipboardSequenceNumber) U(GetClipboardOwner) U(GetOpenClipboardWindow) U(RegisterClipboardFormatA) U(RegisterClipboardFormatW) U(GetClipboardFormatNameA) U(GetClipboardFormatNameW) U(GetPriorityClipboardFormat) U(GetMonitorInfoA)
     U(EnumDisplaySettingsW) U(EnumDisplaySettingsA) U(EnumDisplaySettingsExW) U(EnumDisplaySettingsExA) U(EnumDisplayDevicesW)
     U(EnumDisplayDevicesA)
 };

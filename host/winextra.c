@@ -242,14 +242,6 @@ static void h_waveInReset(y0_ctx* c) { RET(c, 5); }
 
 static void h_VariantChangeType(y0_ctx* c) { RET(c, 0x80020005u); }
 
-static void h_ImmGetContext(y0_ctx* c) { RET(c, 0); }
-static void h_ImmReleaseContext(y0_ctx* c) { RET(c, 1); }
-static void h_ImmAssociateContext(y0_ctx* c) { RET(c, 0); }
-static void h_ImmAssociateContextEx(y0_ctx* c) { RET(c, 1); }
-static void h_ImmGetCompositionStringW(y0_ctx* c) { RET(c, (uint64_t)(int64_t)-2); }
-static void h_ImmSetCompositionStringW(y0_ctx* c) { RET(c, 0); }
-static void h_ImmNotifyIME(y0_ctx* c) { RET(c, 0); }
-static void h_ImmGetConversionStatus(y0_ctx* c) { RET(c, 0); }
 
 static void h_HidP_GetData(y0_ctx* c) { RET(c, 0xC0110001u); }
 static void h_HidP_MaxDataListLength(y0_ctx* c) { RET(c, 0); }
@@ -436,8 +428,7 @@ const y0_export y0_winextra_exports[] = {
     X("winmm", waveInOpen) X("winmm", waveInGetDevCapsW) X("winmm", waveInGetDevCapsA) X("winmm", waveInClose) X("winmm", waveInPrepareHeader)
     X("winmm", waveInUnprepareHeader) X("winmm", waveInAddBuffer) X("winmm", waveInStart) X("winmm", waveInReset)
     { "oleaut32", "#12", h_VariantChangeType }, X("oleaut32", VariantChangeType)
-    X("imm32", ImmGetContext) X("imm32", ImmReleaseContext) X("imm32", ImmAssociateContext) X("imm32", ImmAssociateContextEx)
-    X("imm32", ImmGetCompositionStringW) X("imm32", ImmSetCompositionStringW) X("imm32", ImmNotifyIME) X("imm32", ImmGetConversionStatus)
+
     X("hid", HidP_GetData) X("hid", HidP_MaxDataListLength)
     X("secur32", InitSecurityInterfaceW) X("secur32", InitSecurityInterfaceA) X("secur32", EnumerateSecurityPackagesW) X("secur32", EnumerateSecurityPackagesA) X("secur32", QuerySecurityPackageInfoW) X("secur32", QuerySecurityPackageInfoA) X("secur32", AcquireCredentialsHandleW) X("secur32", AcquireCredentialsHandleA) X("secur32", FreeContextBuffer) X("secur32", FreeCredentialsHandle) X("secur32", QueryCredentialsAttributesW) X("secur32", QueryCredentialsAttributesA) X("secur32", InitializeSecurityContextW) X("secur32", InitializeSecurityContextA) X("secur32", AcceptSecurityContext) X("secur32", CompleteAuthToken) X("secur32", DeleteSecurityContext) X("secur32", ApplyControlToken) X("secur32", QueryContextAttributesW) X("secur32", QueryContextAttributesA) X("secur32", ImpersonateSecurityContext) X("secur32", RevertSecurityContext) X("secur32", MakeSignature) X("secur32", VerifySignature) X("secur32", ExportSecurityContext) X("secur32", ImportSecurityContextW) X("secur32", ImportSecurityContextA) X("secur32", QuerySecurityContextToken) X("secur32", EncryptMessage) X("secur32", DecryptMessage) X("secur32", AddCredentialsW) X("secur32", AddCredentialsA)
     X("combase", RoSetErrorReportingFlags) X("combase", RoGetErrorReportingFlags) X("combase", RoOriginateError) X("combase", RoOriginateErrorW)
