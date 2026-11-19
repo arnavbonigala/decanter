@@ -116,6 +116,7 @@ errno set 1
 setlocale 'C'
 itoa 'ff'
 ltoa '-99'
+sprintf_p 5 'x-5-x'
 ui64toa '12345678901234'
 getpid 1
 argc ok 1

@@ -329,6 +329,13 @@ static void test_misc(void) {
     L("setlocale '%s'", setlocale(LC_ALL, NULL));
     L("itoa '%s'", _itoa(255, buf, 16));
     L("ltoa '%s'", _ltoa(-99, buf, 10));
+#if !defined(_MSC_VER) && !defined(C32_LOG)
+    {
+        char pb[64];
+        int pn = _sprintf_p(pb, sizeof pb, "%2$s-%1$d-%2$s", 5, "x");
+        L("sprintf_p %d '%s'", pn, pb);
+    }
+#endif
     L("ui64toa '%s'", _ui64toa(12345678901234ull, buf, 10));
     L("getpid %d", _getpid() > 0);
     L("argc ok %d", __argc >= 1);

@@ -708,11 +708,18 @@ static void fmt_float(char* out, size_t cap, char conv, int flags_minus, int plu
 
 static int64_t vformat(sink* s, uint64_t opts, fmtsrc* f, uint64_t* ap) {
     int wide = f->wide;
+    uint64_t* base = ap;
     for (size_t i = 0;;) {
         uint32_t ch = fat(f, i);
         if (!ch) break;
         if (ch != '%') { put_unit(s, ch); i++; continue; }
         i++;
+        {
+            size_t j = i;
+            unsigned pos = 0;
+            while (fat(f, j) >= '0' && fat(f, j) <= '9') pos = pos * 10 + (fat(f, j++) - '0');
+            if (pos && fat(f, j) == '$') { ap = base + pos - 1; i = j + 1; }
+        }
         int minus = 0, plus = 0, space = 0, alt = 0, zero = 0, width = 0, prec = -1;
         for (;; i++) {
             uint32_t q = fat(f, i);
@@ -871,6 +878,8 @@ static int64_t sprintf_common(uint64_t opts, void* buf, size_t count, const void
     return -1;
 }
 static void h___stdio_common_vsprintf(y0_ctx* c) { RET(c, (uint32_t)(int32_t)sprintf_common(c->rcx, (void*)c->rdx, (size_t)c->r8, (const void*)c->r9, (uint64_t*)ARG(c, 5), 0)); }
+static void h___stdio_common_vsprintf_p(y0_ctx* c) { RET(c, (uint32_t)(int32_t)sprintf_common(c->rcx, (void*)c->rdx, (size_t)c->r8, (const void*)c->r9, (uint64_t*)ARG(c, 5), 0)); }
+static void h___stdio_common_vswprintf_p(y0_ctx* c) { RET(c, (uint32_t)(int32_t)sprintf_common(c->rcx, (void*)c->rdx, (size_t)c->r8, (const void*)c->r9, (uint64_t*)ARG(c, 5), 1)); }
 static void h___stdio_common_vswprintf(y0_ctx* c) { RET(c, (uint32_t)(int32_t)sprintf_common(c->rcx, (void*)c->rdx, (size_t)c->r8, (const void*)c->r9, (uint64_t*)ARG(c, 5), 1)); }
 static void sprintf_s_common(y0_ctx* c, int wide) {
     void* buf = (void*)c->rdx;
@@ -1914,7 +1923,7 @@ static void fill_stat(uint8_t* b, const struct stat* st, int big_size, int big_t
     uint32_t dev = 2;
     uint16_t mode = win_mode(st);
     int16_t nlink = 1;
-    memset(b, 0, 64);
+    memset(b, 0, !big_time ? 36 : !big_size ? 48 : 56);
     memcpy(b, &dev, 4);
     memcpy(b + 6, &mode, 2);
     memcpy(b + 8, &nlink, 2);
@@ -2549,7 +2558,7 @@ const y0_export y0_crt_exports[] = {
     E(_fread_nolock) E(fwrite) E(_fwrite_nolock) E(ungetc) E(fseek) E(_fseeki64) E(_fseek_nolock) E(ftell) E(_ftelli64) E(_ftell_nolock) E(rewind) E(fgetpos)
     E(fsetpos) E(feof) E(ferror) E(clearerr) E(clearerr_s) E(fflush) E(_fflush_nolock) E(_fileno) E(setvbuf) E(setbuf) E(_lock_file) E(_unlock_file)
     E(tmpfile) E(_setmode) E(_isatty)
-    E(__stdio_common_vsprintf) E(__stdio_common_vswprintf) E(__stdio_common_vsprintf_s) E(__stdio_common_vswprintf_s)
+    E(__stdio_common_vsprintf) E(__stdio_common_vswprintf) E(__stdio_common_vsprintf_p) E(__stdio_common_vswprintf_p) E(__stdio_common_vsprintf_s) E(__stdio_common_vswprintf_s)
     E(__stdio_common_vsnprintf_s) E(__stdio_common_vsnwprintf_s) E(__stdio_common_vfprintf) E(__stdio_common_vfwprintf)
     E(__stdio_common_vfprintf_s) E(__stdio_common_vfwprintf_s) E(__stdio_common_vfprintf_p) E(_set_printf_count_output)
     E(_get_printf_count_output) E(__stdio_common_vsscanf) E(__stdio_common_vswscanf) E(__stdio_common_vfscanf)
