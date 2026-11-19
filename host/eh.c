@@ -39,6 +39,8 @@ static void apply_context(y0_ctx* c, const uint8_t* ctx) {
     c->mxcsr = *(const uint32_t*)(ctx + CTX_MXCSR);
 }
 
+void y0_cont_push(uint8_t* ctx);
+void y0_cont_pop(void);
 _Noreturn void y0_resume_at(y0_ctx* c, uint64_t target) {
     for (y0_eh_frame* f = eh_top; f; f = f->prev) {
         if (target < f->start || target >= f->end) continue;
@@ -184,9 +186,17 @@ void y0_unwind_ex(y0_ctx* c) {
     *(uint64_t*)(ctx + CTX_RAX) = retval;
     *(uint64_t*)(ctx + CTX_RIP) = target_ip;
     apply_context(c, ctx);
-    free(ctx);
     free(prev);
     ndisp = 0;
+    if (*(uint32_t*)rec == 0x80000029u && *(uint32_t*)(rec + 24) >= 1) {
+        uint64_t cb = *(uint64_t*)(rec + 32), a[1] = { (uint64_t)rec };
+        y0_cont_push(ctx);
+        target_ip = y0_guest_call(c, cb, 1, a);
+        y0_cont_pop();
+        apply_context(c, ctx);
+        ndisp = 0;
+    }
+    free(ctx);
     y0_resume_at(c, target_ip);
 }
 
