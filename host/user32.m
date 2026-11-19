@@ -52,6 +52,7 @@ static MSG queue[QMAX];
 static int qn;
 static pthread_mutex_t qlk = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t keystate[256], keytoggle[256];
+static int vcur, vcx, vcy;
 static int raw_mouse, raw_kbd;
 typedef struct { uint16_t flags, data; int32_t dx, dy; } raw_ev;
 static raw_ev raw_q[256];
@@ -417,6 +418,7 @@ static void autokeys(void) {
     static double at[64], hold[64];
     static uint8_t vk[64], phase[64];
     static int32_t mdx[64], mdy[64];
+    static uint8_t ispos[64];
     static double t0;
     if (n < 0) {
         n = 0;
@@ -429,7 +431,9 @@ static void autokeys(void) {
             unsigned v;
             int d;
             char axis;
-            if (sscanf(e, "%lf:m%c:%d", &t, &axis, &d) == 3) { at[n] = t; vk[n] = 0; mdx[n] = axis == 'x' ? d : 0; mdy[n] = axis == 'y' ? d : 0; n++; }
+            int px, py;
+            if (sscanf(e, "%lf:p%d:%d", &t, &px, &py) == 3) { at[n] = t; vk[n] = 0; ispos[n] = 1; mdx[n] = px; mdy[n] = py; n++; }
+            else if (sscanf(e, "%lf:m%c:%d", &t, &axis, &d) == 3) { at[n] = t; vk[n] = 0; mdx[n] = axis == 'x' ? d : 0; mdy[n] = axis == 'y' ? d : 0; n++; }
             else if (sscanf(e, "%lf:%x:%lf", &t, &v, &h) >= 2) { at[n] = t; hold[n] = h; vk[n++] = (uint8_t)v; }
             else break;
             e = strchr(e, ',');
@@ -470,6 +474,12 @@ static void autokeys(void) {
         if (!vk[i]) {
             if (phase[i] || now < at[i]) continue;
             phase[i] = 2;
+            if (ispos[i]) {
+                vcur = 1; vcx = mdx[i]; vcy = mdy[i];
+                post(w->id, WM_MOUSEMOVE, 0, ((uint64_t)(uint16_t)vcy << 16) | (uint16_t)vcx);
+                fprintf(stderr, "[y0 autokeys] t=%.1f cursor %d,%d\n", now, vcx, vcy);
+                continue;
+            }
             raw_post(w->id, 0, 0, mdx[i], mdy[i]);
             if (mdx[i]) y0_di_mouse(0, mdx[i]);
             if (mdy[i]) y0_di_mouse(4, mdy[i]);
@@ -485,7 +495,7 @@ static void autokeys(void) {
             raw_post(w->id, (r ? 0x4 : 0x1) << (down ? 0 : 1), 0, 0, 0);
             keystate[vk[i]] = (uint8_t)down;
             y0_di_mouse(12 + r, down ? 0x80 : 0);
-            post(w->id, r ? (down ? WM_RBUTTONDOWN : WM_RBUTTONUP) : (down ? WM_LBUTTONDOWN : WM_LBUTTONUP), down ? vk[i] : 0, 0);
+            post(w->id, r ? (down ? WM_RBUTTONDOWN : WM_RBUTTONUP) : (down ? WM_LBUTTONDOWN : WM_LBUTTONUP), down ? vk[i] : 0, vcur ? ((uint64_t)(uint16_t)vcy << 16) | (uint16_t)vcx : 0);
             fprintf(stderr, "[y0 autokeys] t=%.1f mouse %d %s\n", now, vk[i], down ? "down" : "up");
             continue;
         }
@@ -1338,6 +1348,7 @@ static void h_GetKeyboardLayout(y0_ctx* c) { RET(c, 0x04090409); }
 static void h_GetCursorPos(y0_ctx* c) {
     NSPoint p = [NSEvent mouseLocation];
     int32_t v[2];
+    if (vcur) { v[0] = vcx + (cmap.valid ? cmap.wx : 0); v[1] = vcy + (cmap.valid ? cmap.wy : 0); memcpy((void*)c->rcx, v, 8); RET(c, 1); return; }
     if (cmap.valid) {
         screen_to_client(p, &v[0], &v[1]);
         if (cmap.fs || clip_on) {
