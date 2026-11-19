@@ -1,0 +1,136 @@
+== device
+probe 1
+probe level b000
+create 10_x 0
+level a100
+only 12_0 failed 0
+== swapchain
+create and swap 0
+level b000
+desc 320x240 fmt=28 count=2 flags=0
+set latency non-waitable 887a0001
+get latency non-waitable 887a0001
+resize target 0
+client after resize 400x300
+resize target null 887a0001
+containing output 0
+output attached=1 rotation=1 monitor-nonnull=1
+closest 0
+closest is a listed mode 1 fmt=28
+closest unknown fmt no device 887a0001
+three vblanks took >= 8ms 1
+== texture1d
+create 0
+desc w=64 mips=7 arr=1 fmt=28 bind=28
+type 2
+srv 0
+srv dim=2 mips=7
+rtv 0
+rtv dim=2 mip=2
+== formats
+fmt 28 hr=0 core=208c223 msaa4=1
+fmt 29 hr=0 core=8c220 msaa4=1
+fmt 87 hr=0 core=208c223 msaa4=1
+fmt 91 hr=0 core=8c220 msaa4=1
+fmt 24 hr=0 core=208c223 msaa4=1
+fmt 10 hr=0 core=208c223 msaa4=1
+fmt 2 hr=0 core=200c223 msaa4=1
+fmt 41 hr=0 core=200c623 msaa4=1
+fmt 42 hr=0 core=2004027 msaa4=1
+fmt 57 hr=0 core=2004027 msaa4=1
+fmt 54 hr=0 core=200c223 msaa4=1
+fmt 61 hr=0 core=200c223 msaa4=1
+fmt 6 hr=0 core=23 msaa4=0
+fmt 71 hr=0 core=220 msaa4=0
+fmt 77 hr=0 core=220 msaa4=0
+fmt 98 hr=0 core=220 msaa4=0
+fmt 40 hr=0 core=10020 msaa4=1
+fmt 45 hr=0 core=10020 msaa4=1
+fmt 55 hr=0 core=10020 msaa4=1
+fmt 27 hr=0 core=20 msaa4=1
+r32 uint atomics add=1 cmpstore=1 logicop=1
+== queries
+event done=1
+disjoint freq-nonzero=1 ordered=1
+== reflect vs vs_5_0
+compile 0
+reflect 0
+version 10050 cbs=2 res=2 in=3 out=3
+cb CB0 type=0 vars=4 size=96
+var wvp start=0 size=64
+d1 type class=3 type=3 rows=4 cols=4 elems=0 members=0
+buffer-of-var same=1
+var tint start=64 size=12
+d1 type class=1 type=3 rows=1 cols=3 elems=0 members=0
+buffer-of-var same=1
+var k start=76 size=4
+d1 type class=0 type=3 rows=1 cols=1 elems=0 members=0
+buffer-of-var same=1
+var ofs start=80 size=8
+d1 type class=1 type=2 rows=1 cols=2 elems=0 members=0
+buffer-of-var same=1
+cb CB1 type=0 vars=2 size=48
+var items start=0 size=44
+d1 type class=5 type=0 rows=1 cols=3 elems=3 members=2
+d1 member a
+d2 type class=0 type=3 rows=1 cols=1 elems=0 members=0
+d1 member b
+d2 type class=1 type=3 rows=1 cols=2 elems=0 members=0
+buffer-of-var same=1
+var last start=44 size=4
+d1 type class=0 type=3 rows=1 cols=1 elems=0 members=0
+buffer-of-var same=1
+missing var getdesc 80004005
+missing cb getdesc 80004005
+bind CB0 type=0 point=0 count=1 ret=0 dim=0
+bind CB1 type=0 point=2 count=1 ret=0 dim=0
+bind by name tex 80070057
+in POSITION0 reg=0 sv=0 comp=3 mask=7
+in TEXCOORD0 reg=1 sv=0 comp=3 mask=3
+in SV_VertexID0 reg=2 sv=6 comp=1 mask=1
+out SV_Position0 reg=0 sv=1 comp=3 mask=f
+out TEXCOORD0 reg=1 sv=0 comp=3 mask=3
+out COLOR1 reg=2 sv=0 comp=3 mask=f
+threads 0 0 0 total 0
+min level b000
+input sig blob 0 dxbc=1
+strip 0 smaller=1
+== reflect ps ps_5_0
+compile 0
+reflect 0
+version 50 cbs=0 res=3 in=3 out=1
+missing var getdesc 80004005
+missing cb getdesc 80004005
+bind smp type=3 point=0 count=1 ret=0 dim=0
+bind tex type=2 point=1 count=1 ret=5 dim=4
+bind ramp type=2 point=3 count=1 ret=5 dim=2
+bind by name tex 0
+in SV_Position0 reg=0 sv=1 comp=3 mask=f
+in TEXCOORD0 reg=1 sv=0 comp=3 mask=3
+in COLOR1 reg=2 sv=0 comp=3 mask=f
+out SV_Target0 reg=0 sv=64 comp=3 mask=f
+threads 0 0 0 total 0
+min level b000
+input sig blob 0 dxbc=1
+strip 0 smaller=1
+== reflect cs cs_5_0
+compile 0
+reflect 0
+version 50050 cbs=1 res=1 in=0 out=0
+cb outb type=3 vars=1 size=4
+var $Element start=0 size=4
+d1 type class=0 type=19 rows=1 cols=1 elems=0 members=0
+buffer-of-var same=1
+missing var getdesc 80004005
+missing cb getdesc 80004005
+bind outb type=6 point=0 count=1 ret=6 dim=1
+bind by name tex 80070057
+threads 8 4 2 total 64
+min level b000
+input sig blob 0 dxbc=1
+strip 0 smaller=1
+== preprocess
+preprocess 0
+has value 1
+create blob 0 size=40
+== end

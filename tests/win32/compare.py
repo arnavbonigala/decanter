@@ -1,12 +1,17 @@
 import sys
 
 ALLOW = {
-    "cpuid": "the recompiler models an SSE4.1 CPU; SSE4.2 and AVX are not advertised",
+    "cpuid": "the recompiler models an AVX2/FMA/BMI2 CPU without AVX-512, so feature bits and brand differ from the reference CPU",
     "alloc": "0x200000000 is inside the macOS dyld shared cache",
     "error": "the Windows reference inherits SEM_FAILCRITICALERRORS|SEM_NOOPENFILEERRORBOX from sshd",
     "mouse": "the reference PC had no mouse attached; the Mac always has a pointing device",
     "show": "ShowCursor starts at -1 without a mouse; the reference PC had none",
+    "only": "D3D11 on Metal reports feature level 11_0, so a request for only 12_0 fails; Windows GPUs with 12_0 support succeed",
     "display": "the reference PC's primary monitor is not display 0",
+}
+ALLOW_PREFIX = {
+    "fmt 6 ": "Metal has no 3-channel 32-bit float texture format, so R32G32B32_FLOAT is vertex/buffer only",
+    "r32 uint atomics": "Metal blending has no logic ops, so OUTPUT_MERGER_LOGIC_OP is not reported",
 }
 
 def main(ref_path, mac_path):
@@ -22,7 +27,7 @@ def main(ref_path, mac_path):
             section = r[3:]
         if r == m:
             continue
-        why = ALLOW.get(r.split(" ")[0])
+        why = ALLOW.get(r.split(" ")[0]) or next((w for k, w in ALLOW_PREFIX.items() if r.startswith(k)), None)
         if why:
             print(f"  allowed  [{section}] {r!r} vs {m!r} ({why})")
             continue

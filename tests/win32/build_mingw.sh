@@ -26,4 +26,5 @@ x86_64-w64-mingw32-gcc -nostdlib -s -e mainCRTStartup -o build/e32.exe build/e32
 mi="$(x86_64-w64-mingw32-gcc -print-sysroot)/x86_64-w64-mingw32"
 clang --target=x86_64-w64-windows-gnu -fms-extensions -O2 -isystem "$mi/include" -c gen/s32.c -o build/s32.o
 x86_64-w64-mingw32-gcc -s -o build/s32.exe build/s32.o -luser32
+"${cc[@]}" -o build/d32.exe gen/d32.c -lkernel32 -luser32 -ld3d11 -ldxgi -ld3dcompiler_47 -ldxguid -luuid
 ls build/*.exe
