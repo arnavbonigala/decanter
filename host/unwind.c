@@ -1,5 +1,6 @@
 #include "host.h"
 #include <string.h>
+#include <pthread.h>
 
 #define CTX_RAX 0x78
 #define CTX_RSP 0x98
@@ -11,8 +12,56 @@
 
 static uint64_t* reg(uint8_t* ctx, int r) { return (uint64_t*)(ctx + CTX_RAX + 8 * r); }
 
-uint64_t y0_image_base_of(uint64_t pc) { const y0_image* im = y0_image_for(pc); return im ? im->image_base : 0; }
+typedef struct { const uint32_t* tab; uint32_t n; uint64_t base; } dyn_tab;
+static dyn_tab dyn[256];
+static int ndyn;
+static pthread_rwlock_t dyn_lk = PTHREAD_RWLOCK_INITIALIZER;
+static const uint32_t* dyn_lookup(uint64_t pc, uint64_t* base) {
+    const uint32_t* r = NULL;
+    pthread_rwlock_rdlock(&dyn_lk);
+    for (int i = 0; i < ndyn && !r; i++) {
+        if (pc < dyn[i].base) continue;
+        uint64_t rva = pc - dyn[i].base;
+        for (uint32_t k = 0; k < dyn[i].n; k++) {
+            const uint32_t* e = dyn[i].tab + 3 * k;
+            if (rva >= e[0] && rva < e[1]) { r = e; if (base) *base = dyn[i].base; break; }
+        }
+    }
+    pthread_rwlock_unlock(&dyn_lk);
+    return r;
+}
+static const uint32_t* static_lookup(uint64_t pc);
+uint64_t y0_image_base_of(uint64_t pc) {
+    const y0_image* im = y0_image_for(pc);
+    uint64_t b = 0;
+    if (im && static_lookup(pc)) return im->image_base;
+    if (dyn_lookup(pc, &b)) return b;
+    return im ? im->image_base : 0;
+}
 const uint32_t* y0_lookup_function(uint64_t pc) {
+    const uint32_t* e = static_lookup(pc);
+    return e ? e : dyn_lookup(pc, NULL);
+}
+static void h_RtlAddFunctionTable(y0_ctx* c) {
+    if (!c->rcx || !(uint32_t)c->rdx) { RET(c, 0); return; }
+    pthread_rwlock_wrlock(&dyn_lk);
+    if (ndyn >= 256) { pthread_rwlock_unlock(&dyn_lk); y0_fatal("RtlAddFunctionTable: more than 256 dynamic function tables"); }
+    dyn[ndyn++] = (dyn_tab){ (const uint32_t*)c->rcx, (uint32_t)c->rdx, c->r8 };
+    pthread_rwlock_unlock(&dyn_lk);
+    RET(c, 1);
+}
+static void h_RtlDeleteFunctionTable(y0_ctx* c) {
+    int found = 0;
+    pthread_rwlock_wrlock(&dyn_lk);
+    for (int i = 0; i < ndyn; i++)
+        if (dyn[i].tab == (const uint32_t*)c->rcx) { dyn[i] = dyn[--ndyn]; found = 1; break; }
+    pthread_rwlock_unlock(&dyn_lk);
+    RET(c, found);
+}
+static void h_RtlInstallFunctionTableCallback(y0_ctx* c) {
+    y0_fatal("RtlInstallFunctionTableCallback(base %llx, length %llx): callback-based dynamic function tables are not implemented", (unsigned long long)c->rdx, (unsigned long long)c->r8);
+}
+static const uint32_t* static_lookup(uint64_t pc) {
     const y0_image* im = y0_image_for(pc);
     if (!im || !im->pdata_size) return NULL;
     uint32_t rva = (uint32_t)(pc - im->image_base);
@@ -196,6 +245,8 @@ static void h_RtlUnwindEx(y0_ctx* c) { y0_unwind_ex(c); }
 
 const y0_export y0_unwind_exports[] = {
     { "kernel32", "RtlLookupFunctionEntry", h_RtlLookupFunctionEntry },
+    { "kernel32", "RtlAddFunctionTable", h_RtlAddFunctionTable }, { "kernel32", "RtlDeleteFunctionTable", h_RtlDeleteFunctionTable },
+    { "kernel32", "RtlInstallFunctionTableCallback", h_RtlInstallFunctionTableCallback },
     { "kernel32", "RtlPcToFileHeader", h_RtlPcToFileHeader },
     { "kernel32", "RtlCaptureContext", h_RtlCaptureContext },
     { "kernel32", "RtlVirtualUnwind", h_RtlVirtualUnwind },
