@@ -11,7 +11,7 @@ int y0_map_image(const char* path, y0_image* img, uint64_t base);
 int y0_resolve_image(y0_image* img);
 void y0_tls_add_image(y0_image* img);
 
-typedef struct { y0_image img; char name[64]; int mapped, resolved, needed, loaded, refs; } mod_t;
+typedef struct { y0_image img; char name[64]; int mapped, resolved, needed, loaded, refs, pinned; } mod_t;
 #define MAXMODS 1024
 static mod_t mods[MAXMODS];
 static int nmods;
@@ -146,6 +146,7 @@ static void attach_pending(y0_ctx* c, uint64_t reserved) {
         if (!m->needed || m->loaded) continue;
         m->loaded = 1;
         m->refs = 1;
+        m->pinned = reserved != 0;
         call_entry(c, m, 1, reserved);
     }
 }
@@ -170,7 +171,7 @@ int y0_module_free(uint64_t base) {
     if (!m) return -1;
     pthread_mutex_lock(&mlk);
     if (!m->loaded) { pthread_mutex_unlock(&mlk); return 0; }
-    if (--m->refs <= 0) {
+    if (!m->pinned && --m->refs <= 0) {
         call_entry(y0_tls_ctx, m, 0, 0);
         m->loaded = 0;
         m->needed = 0;
