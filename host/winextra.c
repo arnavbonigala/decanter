@@ -21,13 +21,6 @@ static void h_InitializeProcThreadAttributeList(y0_ctx* c) {
 static void h_UpdateProcThreadAttribute(y0_ctx* c) { RET(c, 1); }
 static void h_DeleteProcThreadAttributeList(y0_ctx* c) { (void)c; }
 y0_hostfn y0_host_impl(const char* dll, const char* name);
-static void h_CreateNamedPipeW(y0_ctx* c) { c->rcx = 0; c->rdx = 1; c->r8 = 0; c->r9 = 0; y0_host_impl("kernel32", "CreateEventW")(c); }
-static void h_CreateNamedPipeA(y0_ctx* c) { h_CreateNamedPipeW(c); }
-static void h_WaitNamedPipeW(y0_ctx* c) { SETERR(2); RET(c, 0); }
-static void h_WaitNamedPipeA(y0_ctx* c) { SETERR(2); RET(c, 0); }
-static void h_TransactNamedPipe(y0_ctx* c) { SETERR(50); RET(c, 0); }
-static void h_SetNamedPipeHandleState(y0_ctx* c) { SETERR(50); RET(c, 0); }
-static void h_GetNamedPipeInfo(y0_ctx* c) { SETERR(50); RET(c, 0); }
 static void h_CreateToolhelp32Snapshot(y0_ctx* c) { SETERR(50); RET(c, (uint64_t)-1); }
 static void h_Thread32First(y0_ctx* c) { SETERR(18); RET(c, 0); }
 static void h_Thread32Next(y0_ctx* c) { SETERR(18); RET(c, 0); }
@@ -412,7 +405,6 @@ static void h_InitCommonControls(y0_ctx* c) { RET(c, 0); }
 #define X(d, n) { d, #n, h_##n },
 const y0_export y0_winextra_exports[] = {
     X("kernel32", InitializeProcThreadAttributeList) X("kernel32", UpdateProcThreadAttribute) X("kernel32", DeleteProcThreadAttributeList)
-    X("kernel32", CreateNamedPipeW) X("kernel32", CreateNamedPipeA) X("kernel32", WaitNamedPipeW) X("kernel32", WaitNamedPipeA) X("kernel32", TransactNamedPipe) X("kernel32", SetNamedPipeHandleState) X("kernel32", GetNamedPipeInfo)
     X("kernel32", CreateToolhelp32Snapshot) X("kernel32", Thread32First) X("kernel32", Thread32Next)
     X("kernel32", K32GetProcessMemoryInfo) X("psapi", K32GetProcessMemoryInfo) { "psapi", "GetProcessMemoryInfo", h_K32GetProcessMemoryInfo }, X("kernel32", FreeLibraryAndExitThread)
     X("user32", SetDlgItemTextW)

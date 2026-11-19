@@ -12,6 +12,10 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
+#include <sys/socket.h>
+#include <poll.h>
+#include <ctype.h>
+#include <dispatch/dispatch.h>
 
 static char game_root[1024], user_root[1024];
 static char cwd_win[1024];
@@ -253,8 +257,457 @@ static int open_without_share(uint64_t dev, uint64_t ino, uint32_t need) {
 
 
 uint64_t (*k32_device_open)(const char* path, uint32_t access, uint32_t share, uint32_t flags);
+y0_hostfn y0_host_impl(const char* dll, const char* name);
+typedef struct npinst {
+    struct npinst* next;
+    char name[256];
+    uint32_t omode, pmode, maxinst, outsz, insz, timeout;
+    int state, srv_closed, cli_open, disconnected;
+    int sfd, cfd;
+    hobj* srv;
+    uint64_t conn_ov;
+} npinst;
+typedef struct { npinst* p; int server, fd, nowait, readmsg, wake[2]; uint32_t left; } npend;
+static npinst* npipes;
+static pthread_mutex_t np_m = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t np_cv = PTHREAD_COND_INITIALIZER;
+enum { NP_LISTEN, NP_CONNECTED, NP_CLOSING };
+static int np_name(const char* path, char* out) {
+    const char* p = path;
+    if (strncmp(p, "\\\\.\\", 4) && strncmp(p, "\\\\?\\", 4)) return 0;
+    p += 4;
+    if (strncasecmp(p, "pipe\\", 5)) return 0;
+    p += 5;
+    if (!*p) return 0;
+    size_t i = 0;
+    for (; p[i] && i < 255; i++) out[i] = (char)tolower((unsigned char)p[i]);
+    out[i] = 0;
+    return 1;
+}
+static int np_count(const char* name) { int n = 0; for (npinst* q = npipes; q; q = q->next) if (!strcmp(q->name, name) && !q->srv_closed) n++; return n; }
+static uint32_t np_err_eof(npend* e) {
+    npinst* p = e->p;
+    if (e->server) return p->state == NP_LISTEN ? 536 : 109;
+    return p->disconnected ? 233 : 109;
+}
+static int np_wait_fd(npend* e, int fd, int wr) {
+    struct pollfd pf[2] = { { fd, (short)(wr ? POLLOUT : POLLIN), 0 }, { e->wake[0], POLLIN, 0 } };
+    for (;;) {
+        int r = poll(pf, 2, -1);
+        if (r < 0 && errno == EINTR) continue;
+        if (pf[1].revents) { char b[16]; while (read(e->wake[0], b, sizeof b) > 0) {} return -1; }
+        return 0;
+    }
+}
+static ssize_t np_recv_all(npend* e, int fd, void* b, size_t n, int block) {
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = recv(fd, (char*)b + got, n - got, block ? 0 : MSG_DONTWAIT);
+        if (r > 0) { got += (size_t)r; continue; }
+        if (r == 0) return got ? (ssize_t)got : 0;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN && block) { if (np_wait_fd(e, fd, 0)) return -2; continue; }
+        return got ? (ssize_t)got : -1;
+    }
+    return (ssize_t)got;
+}
+static int np_avail(int fd) { int n = 0; ioctl(fd, FIONREAD, &n); return n; }
+static ssize_t np_recv_some(npend* e, int fd, void* b, size_t n, int block) {
+    for (;;) {
+        ssize_t r = recv(fd, b, n, MSG_DONTWAIT);
+        if (r >= 0) return r;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN && block) { if (np_wait_fd(e, fd, 0)) return -2; continue; }
+        return -1;
+    }
+}
+static uint32_t np_do_read(npend* e, uint8_t* buf, uint32_t n, uint32_t* got, int block) {
+    npinst* p = e->p;
+    int msg = (p->pmode & 4) != 0;
+    *got = 0;
+    pthread_mutex_lock(&np_m);
+    int fd = e->fd;
+    uint32_t pre = (e->server && p->state == NP_LISTEN) ? 536 : (!e->server && p->disconnected) ? 233 : 0;
+    pthread_mutex_unlock(&np_m);
+    if (pre) return pre;
+    if (fd < 0) return np_err_eof(e);
+    if (!block && !np_avail(fd)) return 232;
+    for (;;) {
+        if (msg && !e->left) {
+            uint32_t len;
+            ssize_t r = np_recv_all(e, fd, &len, 4, 1);
+            if (r == -2) return 995;
+            if (r != 4) return *got ? 0 : np_err_eof(e);
+            e->left = len;
+            if (!len && e->readmsg) return 0;
+        }
+        uint32_t want = n - *got;
+        if (msg && want > e->left) want = e->left;
+        if (!want) {
+            if (msg && e->readmsg && e->left) return 234;
+            return 0;
+        }
+        ssize_t r = msg ? np_recv_all(e, fd, buf + *got, want, 1) : np_recv_some(e, fd, buf + *got, want, *got == 0);
+        if (r == -2) return 995;
+        if (r <= 0) return *got ? 0 : np_err_eof(e);
+        *got += (uint32_t)r;
+        if (msg) e->left -= (uint32_t)r;
+        if (msg && e->readmsg) return e->left ? 234 : 0;
+        if (!msg || *got == n || !np_avail(fd)) return 0;
+    }
+}
+static uint32_t np_do_write(npend* e, const uint8_t* buf, uint32_t n, uint32_t* put) {
+    npinst* p = e->p;
+    *put = 0;
+    pthread_mutex_lock(&np_m);
+    int fd = e->fd;
+    uint32_t pre = (e->server && p->state == NP_LISTEN) ? 536 : (!e->server && p->disconnected) ? 233 : 0;
+    pthread_mutex_unlock(&np_m);
+    if (pre) return pre;
+    if (fd < 0) return 232;
+    if (p->pmode & 4) {
+        uint32_t len = n;
+        if (send(fd, &len, 4, 0) != 4) return 232;
+    }
+    size_t done = 0;
+    while (done < n) {
+        ssize_t r = send(fd, buf + done, n - done, 0);
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0 && errno == EAGAIN) { if (np_wait_fd(e, fd, 1)) return 995; continue; }
+        if (r <= 0) return 232;
+        done += (size_t)r;
+    }
+    *put = n;
+    return 0;
+}
+typedef struct { hobj* o; npend* e; uint8_t* buf; uint32_t n; uint64_t ov; int wr; } np_job;
+static void np_run(void* a) {
+    np_job* j = a;
+    uint32_t got = 0, e = j->wr ? np_do_write(j->e, j->buf, j->n, &got) : np_do_read(j->e, j->buf, j->n, &got, 1);
+    static const struct { uint32_t w, s; } st[] = { { 109, 0xC000014B }, { 232, 0xC00000B1 }, { 233, 0xC00000B0 }, { 234, 0x80000005 }, { 536, 0xC00000AD }, { 995, 0xC0000120 } };
+    uint32_t status = 0;
+    for (size_t i = 0; e && i < sizeof st / sizeof st[0]; i++) if (st[i].w == e) status = st[i].s;
+    if (e && !status) status = 0xC0000001;
+    k32_ov_complete(j->o, j->ov, got, status);
+    free(j);
+}
+static int np_rw(hobj* o, void* rb, const void* wb, uint32_t n, uint32_t* got, uint64_t ov) {
+    npend* e = o->data;
+    uint32_t done = 0;
+    if (ov && o->async) {
+        if (!wb && e->fd >= 0 && np_avail(e->fd) == 0 && !(e->server && e->p->state == NP_LISTEN) && !e->nowait) {
+            np_job* j = malloc(sizeof *j);
+            *j = (np_job){ o, e, rb, n, ov, 0 };
+            *(uint64_t*)ov = 0x103;
+            dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), j, np_run);
+            SETERR(997);
+            return 0;
+        }
+    }
+    uint32_t err = wb ? np_do_write(e, wb, n, &done) : np_do_read(e, rb, n, &done, !e->nowait);
+    if (got) *got = done;
+    if (ov) {
+        uint32_t status = err == 234 ? 0x80000005u : err ? 0xC0000001u : 0;
+        *(uint64_t*)ov = status;
+        *(uint64_t*)(ov + 8) = done;
+        if (!err || err == 234) k32_ov_complete(o, ov, done, err == 234 ? 0x80000005u : 0);
+    }
+    if (err) { SETERR(err); return 0; }
+    return 1;
+}
+static int np_read_op(hobj* o, void* b, uint32_t n, uint32_t* g, uint64_t ov) { return np_rw(o, b, NULL, n, g, ov); }
+static int np_write_op(hobj* o, const void* b, uint32_t n, uint32_t* p, uint64_t ov) { return np_rw(o, NULL, b, n, p, ov); }
+static void np_cancel_op(hobj* o) { npend* e = o->data; if (write(e->wake[1], "x", 1) < 0) {} }
+static void np_free_inst(npinst* p) {
+    for (npinst** q = &npipes; *q; q = &(*q)->next) if (*q == p) { *q = p->next; break; }
+    free(p);
+}
+static void np_close_op(hobj* o) {
+    npend* e = o->data;
+    pthread_mutex_lock(&np_m);
+    npinst* p = e->p;
+    if (e->fd >= 0) { shutdown(e->fd, SHUT_RDWR); close(e->fd); }
+    if (e->server) { p->srv_closed = 1; p->sfd = -1; }
+    else { p->cli_open = 0; p->cfd = -1; if (p->state == NP_CONNECTED) p->state = NP_CLOSING; }
+    if (p->srv_closed && !p->cli_open) np_free_inst(p);
+    pthread_cond_broadcast(&np_cv);
+    pthread_mutex_unlock(&np_m);
+    close(e->wake[0]);
+    close(e->wake[1]);
+    free(e);
+    o->data = NULL;
+}
+static const k32_devops np_ops = { np_read_op, np_write_op, np_cancel_op, np_close_op };
+static npend* np_of(uint64_t h) {
+    hobj* o = k32_hget(h);
+    return o && o->type == H_DEVICE && o->ops == &np_ops ? o->data : NULL;
+}
+static hobj* np_end(npinst* p, int server, int fd, uint32_t fa) {
+    hobj* o = k32_obj_new(H_DEVICE);
+    npend* e = calloc(1, sizeof *e);
+    e->p = p;
+    e->server = server;
+    e->fd = fd;
+    e->readmsg = server && (p->pmode & 2);
+    e->nowait = server && (p->pmode & 1);
+    if (pipe(e->wake) == 0) { fcntl(e->wake[0], F_SETFL, O_NONBLOCK); fcntl(e->wake[1], F_SETFL, O_NONBLOCK); }
+    o->ops = &np_ops;
+    o->data = e;
+    o->async = (fa & 0x40000000u) != 0;
+    o->fd = -1;
+    return o;
+}
+static uint64_t create_npipe(const char* path, uint32_t om, uint32_t pm, uint32_t maxi, uint32_t outsz, uint32_t insz, uint32_t to) {
+    char name[256];
+    if (!np_name(path, name)) { SETERR(3); return INVALID_HANDLE; }
+    if (!maxi || maxi > 255 || (om & 3) == 0 || (om & ~0xC10C0003u) || (pm & ~0xfu) || ((pm & 2) && !(pm & 4))) { SETERR(87); return INVALID_HANDLE; }
+    pthread_mutex_lock(&np_m);
+    int n = 0;
+    npinst* first = NULL;
+    for (npinst* q = npipes; q; q = q->next) if (!strcmp(q->name, name) && !q->srv_closed) { n++; if (!first) first = q; }
+    if (first && n >= (int)first->maxinst && first->maxinst != 255) { pthread_mutex_unlock(&np_m); SETERR(231); return INVALID_HANDLE; }
+    if ((om & 0x00080000u) && n) { pthread_mutex_unlock(&np_m); SETERR(5); return INVALID_HANDLE; }
+    if (first && (first->maxinst != maxi || (first->pmode & 4) != (pm & 4))) { pthread_mutex_unlock(&np_m); SETERR(87); return INVALID_HANDLE; }
+    npinst* p = calloc(1, sizeof *p);
+    snprintf(p->name, sizeof p->name, "%s", name);
+    p->omode = om;
+    p->pmode = pm;
+    p->maxinst = maxi;
+    p->outsz = outsz;
+    p->insz = insz;
+    p->timeout = to ? to : 50;
+    p->sfd = p->cfd = -1;
+    p->next = npipes;
+    npipes = p;
+    hobj* o = np_end(p, 1, -1, om);
+    p->srv = o;
+    pthread_mutex_unlock(&np_m);
+    SETERR(0);
+    return k32_handle_add(o);
+}
+static uint64_t open_npipe(const char* path, uint32_t access, uint32_t fa) {
+    char name[256];
+    if (!np_name(path, name)) return 0;
+    pthread_mutex_lock(&np_m);
+    npinst* p = NULL;
+    int any = 0;
+    for (npinst* q = npipes; q; q = q->next) {
+        if (strcmp(q->name, name) || q->srv_closed) continue;
+        any = 1;
+        if (q->state == NP_LISTEN && !q->cli_open && !p) p = q;
+    }
+    if (!p) { pthread_mutex_unlock(&np_m); SETERR(any ? 231 : 2); return INVALID_HANDLE; }
+    int in = (p->omode & 3) == 1, out = (p->omode & 3) == 2;
+    if ((in && (access & 0x80000000u)) || (out && (access & 0x40000000u))) { pthread_mutex_unlock(&np_m); SETERR(5); return INVALID_HANDLE; }
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) { pthread_mutex_unlock(&np_m); SETERR(k32_errno(errno)); return INVALID_HANDLE; }
+    int one = 1;
+    setsockopt(sv[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    setsockopt(sv[1], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    p->sfd = sv[0];
+    p->cfd = sv[1];
+    p->state = NP_CONNECTED;
+    p->cli_open = 1;
+    p->disconnected = 0;
+    npend* se = p->srv->data;
+    se->fd = sv[0];
+    se->left = 0;
+    hobj* o = np_end(p, 0, sv[1], fa);
+    uint64_t cov = p->conn_ov;
+    p->conn_ov = 0;
+    hobj* srv = p->srv;
+    pthread_cond_broadcast(&np_cv);
+    pthread_mutex_unlock(&np_m);
+    if (cov) k32_ov_complete(srv, cov, 0, 0);
+    SETERR(0);
+    return k32_handle_add(o);
+}
+static void h_CreateNamedPipeW(y0_ctx* c) {
+    char p[1024] = "";
+    if (c->rcx) k32_w2u((const uint16_t*)c->rcx, p, sizeof p);
+    RET(c, create_npipe(p, (uint32_t)c->rdx, (uint32_t)c->r8, (uint32_t)c->r9, (uint32_t)ARG(c, 4), (uint32_t)ARG(c, 5), (uint32_t)ARG(c, 6)));
+}
+static void h_CreateNamedPipeA(y0_ctx* c) { RET(c, create_npipe(c->rcx ? (const char*)c->rcx : "", (uint32_t)c->rdx, (uint32_t)c->r8, (uint32_t)c->r9, (uint32_t)ARG(c, 4), (uint32_t)ARG(c, 5), (uint32_t)ARG(c, 6))); }
+static void h_ConnectNamedPipe(y0_ctx* c) {
+    npend* e = np_of(c->rcx);
+    uint64_t ov = c->rdx;
+    if (!e || !e->server) { SETERR(e ? 1 : 6); RET(c, 0); return; }
+    hobj* o = k32_hget(c->rcx);
+    pthread_mutex_lock(&np_m);
+    npinst* p = e->p;
+    if (p->state == NP_CONNECTED) { pthread_mutex_unlock(&np_m); SETERR(535); RET(c, 0); return; }
+    if (p->state == NP_CLOSING) { pthread_mutex_unlock(&np_m); SETERR(232); RET(c, 0); return; }
+    if (e->nowait) { pthread_mutex_unlock(&np_m); SETERR(536); RET(c, 0); return; }
+    if (ov && o->async) {
+        p->conn_ov = ov;
+        *(uint64_t*)ov = 0x103;
+        pthread_mutex_unlock(&np_m);
+        SETERR(997);
+        RET(c, 0);
+        return;
+    }
+    while (p->state == NP_LISTEN && !p->srv_closed) pthread_cond_wait(&np_cv, &np_m);
+    pthread_mutex_unlock(&np_m);
+    if (ov) k32_ov_complete(o, ov, 0, 0);
+    RET(c, 1);
+}
+static void h_DisconnectNamedPipe(y0_ctx* c) {
+    npend* e = np_of(c->rcx);
+    if (!e || !e->server) { SETERR(e ? 1 : 6); RET(c, 0); return; }
+    pthread_mutex_lock(&np_m);
+    npinst* p = e->p;
+    if (p->state == NP_LISTEN) { pthread_mutex_unlock(&np_m); SETERR(p->disconnected ? 233 : 536); RET(c, 0); return; }
+    if (e->fd >= 0) { shutdown(e->fd, SHUT_RDWR); close(e->fd); }
+    e->fd = -1;
+    p->sfd = -1;
+    p->state = NP_LISTEN;
+    p->disconnected = 1;
+    if (p->cli_open) p->cli_open = 0;
+    pthread_cond_broadcast(&np_cv);
+    pthread_mutex_unlock(&np_m);
+    RET(c, 1);
+}
+static int wait_npipe(const char* path, uint32_t to) {
+    char name[256];
+    if (!np_name(path, name)) { SETERR(161); return 0; }
+    pthread_mutex_lock(&np_m);
+    int forever = to == 0xffffffffu, have_dl = 0;
+    struct timespec dl;
+    for (;;) {
+        int any = 0, free_ = 0;
+        uint32_t deft = 50;
+        for (npinst* q = npipes; q; q = q->next) if (!strcmp(q->name, name) && !q->srv_closed) { any = 1; deft = q->timeout; if (q->state == NP_LISTEN && !q->cli_open) free_ = 1; }
+        if (!any) { pthread_mutex_unlock(&np_m); SETERR(2); return 0; }
+        if (free_) { pthread_mutex_unlock(&np_m); return 1; }
+        if (!forever && !have_dl) {
+            uint32_t ms = to ? to : deft;
+            clock_gettime(CLOCK_REALTIME, &dl);
+            dl.tv_sec += ms / 1000;
+            dl.tv_nsec += (long)(ms % 1000) * 1000000L;
+            if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+            have_dl = 1;
+        }
+        int r = forever ? pthread_cond_wait(&np_cv, &np_m) : pthread_cond_timedwait(&np_cv, &np_m, &dl);
+        if (r == ETIMEDOUT) { pthread_mutex_unlock(&np_m); SETERR(121); return 0; }
+    }
+}
+static void h_WaitNamedPipeW(y0_ctx* c) { char p[1024] = ""; if (c->rcx) k32_w2u((const uint16_t*)c->rcx, p, sizeof p); RET(c, wait_npipe(p, (uint32_t)c->rdx)); }
+static void h_WaitNamedPipeA(y0_ctx* c) { RET(c, wait_npipe(c->rcx ? (const char*)c->rcx : "", (uint32_t)c->rdx)); }
+static void h_SetNamedPipeHandleState(y0_ctx* c) {
+    npend* e = np_of(c->rcx);
+    if (!e) { SETERR(6); RET(c, 0); return; }
+    if (c->rdx) {
+        uint32_t m = *(const uint32_t*)c->rdx;
+        if ((m & ~3u) || ((m & 2) && !(e->p->pmode & 4))) { SETERR(87); RET(c, 0); return; }
+        e->readmsg = (m & 2) != 0;
+        e->nowait = m & 1;
+    }
+    if ((c->r8 || c->r9) && e->server) { SETERR(87); RET(c, 0); return; }
+    RET(c, 1);
+}
+static void h_GetNamedPipeInfo(y0_ctx* c) {
+    npend* e = np_of(c->rcx);
+    if (!e) { SETERR(6); RET(c, 0); return; }
+    if (c->rdx) *(uint32_t*)c->rdx = (e->server ? 1u : 0u) | (e->p->pmode & 4);
+    if (c->r8) *(uint32_t*)c->r8 = e->p->outsz;
+    if (c->r9) *(uint32_t*)c->r9 = e->p->insz;
+    if (ARG(c, 4)) *(uint32_t*)ARG(c, 4) = e->p->maxinst;
+    RET(c, 1);
+}
+static void h_GetNamedPipeHandleStateW(y0_ctx* c) {
+    npend* e = np_of(c->rcx);
+    if (!e) { SETERR(6); RET(c, 0); return; }
+    if (c->rdx) *(uint32_t*)c->rdx = (uint32_t)(e->nowait ? 1 : 0) | (e->readmsg ? 2u : 0u);
+    pthread_mutex_lock(&np_m);
+    if (c->r8) *(uint32_t*)c->r8 = (uint32_t)np_count(e->p->name);
+    pthread_mutex_unlock(&np_m);
+    if ((ARG(c, 5) || ARG(c, 6)) && e->server) { SETERR(87); RET(c, 0); return; }
+    if (ARG(c, 5) && ARG(c, 6)) { char u[128]; snprintf(u, sizeof u, "%s", getenv("USER") ? getenv("USER") : "user"); for (uint32_t i = 0; i < (uint32_t)ARG(c, 6); i++) { ((uint16_t*)ARG(c, 5))[i] = (uint8_t)u[i]; if (!u[i]) break; } }
+    RET(c, 1);
+}
+static void h_GetNamedPipeHandleStateA(y0_ctx* c) { h_GetNamedPipeHandleStateW(c); }
+static int np_peek(uint64_t h, void* buf, uint32_t n, uint32_t* rd, uint32_t* avail, uint32_t* left) {
+    npend* e = np_of(h);
+    if (!e) return -1;
+    pthread_mutex_lock(&np_m);
+    int fd = e->fd;
+    int listen = e->server && e->p->state == NP_LISTEN;
+    pthread_mutex_unlock(&np_m);
+    if (listen) { SETERR(536); return 0; }
+    if (fd < 0) { SETERR(e->server ? 109 : e->p->disconnected ? 233 : 109); return 0; }
+    int tot = np_avail(fd);
+    uint8_t* tmp = malloc((size_t)tot + 1);
+    ssize_t r = tot ? recv(fd, tmp, (size_t)tot, MSG_PEEK | MSG_DONTWAIT) : 0;
+    if (r < 0) r = 0;
+    if (r == 0 && tot == 0) {
+        char x;
+        ssize_t z = recv(fd, &x, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (z == 0) { free(tmp); SETERR(109); return 0; }
+    }
+    uint32_t data = 0, first = 0, copied = 0;
+    size_t i = 0;
+    uint32_t msgleft = e->left;
+    if (e->p->pmode & 4) {
+        int firstmsg = 1;
+        while (i < (size_t)r) {
+            uint32_t chunk;
+            if (msgleft) chunk = msgleft;
+            else { if (i + 4 > (size_t)r) break; memcpy(&chunk, tmp + i, 4); i += 4; }
+            uint32_t have = (uint32_t)((size_t)r - i) < chunk ? (uint32_t)((size_t)r - i) : chunk;
+            if (firstmsg) { first = chunk; if (buf) { uint32_t k = have < n ? have : n; memcpy(buf, tmp + i, k); copied = k; } firstmsg = 0; }
+            data += have;
+            i += have;
+            msgleft = 0;
+        }
+    } else {
+        data = (uint32_t)r;
+        if (buf) { copied = (uint32_t)r < n ? (uint32_t)r : n; memcpy(buf, tmp, copied); }
+    }
+    free(tmp);
+    if (rd) *rd = copied;
+    if (avail) *avail = data;
+    if (left) *left = (e->p->pmode & 4) && first > copied ? first - copied : 0;
+    return 1;
+}
+static void h_TransactNamedPipe(y0_ctx* c) {
+    npend* e = np_of(c->rcx);
+    if (!e) { SETERR(6); RET(c, 0); return; }
+    if (!(e->p->pmode & 4) || !e->readmsg) { SETERR(230); RET(c, 0); return; }
+    uint32_t put = 0, got = 0;
+    uint32_t err = np_do_write(e, (const uint8_t*)c->rdx, (uint32_t)c->r8, &put);
+    if (!err) err = np_do_read(e, (uint8_t*)c->r9, (uint32_t)ARG(c, 4), &got, 1);
+    if (ARG(c, 5)) *(uint32_t*)ARG(c, 5) = got;
+    if (ARG(c, 6)) { hobj* o = k32_hget(c->rcx); k32_ov_complete(o, ARG(c, 6), got, err == 234 ? 0x80000005u : err ? 0xC0000001u : 0); }
+    if (err) { SETERR(err); RET(c, 0); return; }
+    RET(c, 1);
+}
+static void call_npipe(y0_ctx* c, const char* path) {
+    if (!wait_npipe(path, (uint32_t)ARG(c, 6))) { RET(c, 0); return; }
+    uint64_t h = open_npipe(path, 0xC0000000u, 0);
+    if (h == INVALID_HANDLE || !h) { RET(c, 0); return; }
+    npend* e = np_of(h);
+    e->readmsg = 1;
+    uint32_t put = 0, got = 0;
+    uint32_t err = (e->p->pmode & 4) ? np_do_write(e, (const uint8_t*)c->rdx, (uint32_t)c->r8, &put) : 230;
+    if (!err) err = np_do_read(e, (uint8_t*)c->r9, (uint32_t)ARG(c, 4), &got, 1);
+    if (ARG(c, 5)) *(uint32_t*)ARG(c, 5) = got;
+    y0_ctx t = *c;
+    t.rcx = h;
+    y0_host_impl("kernel32", "CloseHandle")(&t);
+    if (err) { SETERR(err); RET(c, 0); return; }
+    RET(c, 1);
+}
+static void h_CallNamedPipeW(y0_ctx* c) { char p[1024] = ""; if (c->rcx) k32_w2u((const uint16_t*)c->rcx, p, sizeof p); call_npipe(c, p); }
+static void h_CallNamedPipeA(y0_ctx* c) { call_npipe(c, c->rcx ? (const char*)c->rcx : ""); }
+static void h_GetNamedPipeClientProcessId(y0_ctx* c) { if (!np_of(c->rcx)) { SETERR(6); RET(c, 0); return; } if (c->rdx) *(uint32_t*)c->rdx = (uint32_t)getpid(); RET(c, 1); }
+static void h_GetNamedPipeServerProcessId(y0_ctx* c) { h_GetNamedPipeClientProcessId(c); }
+static void h_ImpersonateNamedPipeClient(y0_ctx* c) { if (!np_of(c->rcx)) { SETERR(6); RET(c, 0); return; } RET(c, 1); }
 static uint64_t open_file(const char* path, uint32_t access, uint32_t share, uint32_t disp, uint32_t fa) {
     char hp[1024];
+    if (path && (!strncmp(path, "\\\\?\\", 4) || !strncmp(path, "\\\\.\\", 4))) {
+        uint64_t p = open_npipe(path, access, fa);
+        if (p) return p;
+    }
     if (k32_device_open && path && (!strncmp(path, "\\\\?\\", 4) || !strncmp(path, "\\\\.\\", 4))) {
         uint64_t h = k32_device_open(path, access, share, fa);
         if (h) return h;
@@ -1242,6 +1695,13 @@ static void h_CreatePipe(y0_ctx* c) {
     RET(c, 1);
 }
 static void h_PeekNamedPipe(y0_ctx* c) {
+    uint32_t prd = 0, pav = 0, plf = 0;
+    int pr = np_peek(c->rcx, (void*)c->rdx, (uint32_t)c->r8, &prd, &pav, &plf);
+    if (pr >= 0) {
+        if (pr) { if (c->r9) *(uint32_t*)c->r9 = prd; if (ARG(c, 4)) *(uint32_t*)ARG(c, 4) = pav; if (ARG(c, 5)) *(uint32_t*)ARG(c, 5) = plf; }
+        RET(c, pr);
+        return;
+    }
     hobj* o;
     int fd = fd_of(c->rcx, &o);
     if (fd < 0) { SETERR(6); RET(c, 0); return; }
@@ -1502,7 +1962,7 @@ const y0_export y0_k32file_exports[] = {
     X(SetCurrentDirectoryW) X(GetTempPathA) X(GetTempPathW) X(GetTempPath2W) X(GetTempFileNameA) X(GetTempFileNameW)
     X(GetDriveTypeA) X(GetDriveTypeW) X(GetLogicalDrives) X(GetLogicalDriveStringsA) X(GetLogicalDriveStringsW)
     X(GetDiskFreeSpaceExA) X(GetDiskFreeSpaceExW) X(GetDiskFreeSpaceA) X(GetDiskFreeSpaceW) X(GetVolumeInformationA)
-    X(GetVolumeInformationW) X(GetVolumeInformationByHandleW) X(GetVolumePathNameW) X(CreatePipe) X(PeekNamedPipe)
+    X(GetVolumeInformationW) X(GetVolumeInformationByHandleW) X(GetVolumePathNameW) X(CreatePipe) X(PeekNamedPipe) X(CreateNamedPipeW) X(CreateNamedPipeA) X(ConnectNamedPipe) X(DisconnectNamedPipe) X(WaitNamedPipeW) X(WaitNamedPipeA) X(SetNamedPipeHandleState) X(GetNamedPipeInfo) X(GetNamedPipeHandleStateW) X(GetNamedPipeHandleStateA) X(TransactNamedPipe) X(CallNamedPipeW) X(CallNamedPipeA) X(GetNamedPipeClientProcessId) X(GetNamedPipeServerProcessId) { "advapi32", "ImpersonateNamedPipeClient", h_ImpersonateNamedPipeClient },
     X(CreateFileMappingA) X(CreateFileMappingW) X(CreateFileMappingFromApp) X(OpenFileMappingA) X(OpenFileMappingW)
     X(MapViewOfFile) X(MapViewOfFileEx) X(MapViewOfFileFromApp) X(UnmapViewOfFile) X(UnmapViewOfFileEx) X(FlushViewOfFile)
     X(PeekConsoleInputA) X(PeekConsoleInputW) X(ReadConsoleInputA) X(ReadConsoleInputW) X(CreateHardLinkW) X(CreateHardLinkA)
