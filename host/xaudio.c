@@ -324,7 +324,7 @@ static void* engine_thread(void* arg) {
     audiolog = getenv("Y0_AUDIOLOG") != NULL;
     (void)arg;
     size_t ssz = 1 << 20;
-    uint8_t* stack = mmap(NULL, ssz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    uint8_t* stack = y0_stack_alloc(ssz);
     ectx = calloc(1, sizeof *ectx);
     ectx->mxcsr = 0x1f80;
     ectx->gs_base = y0_new_teb((uint64_t)stack + ssz, (uint64_t)stack);

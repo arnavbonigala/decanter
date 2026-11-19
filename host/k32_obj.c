@@ -531,7 +531,7 @@ static void h_CancelWaitableTimer(y0_ctx* c) {
 typedef struct { uint64_t start, param; k32_thread* t; size_t stack; } thread_start;
 
 static y0_ctx* guest_ctx(size_t ssz) {
-    uint8_t* stack = mmap(NULL, ssz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    uint8_t* stack = y0_stack_alloc(ssz);
     y0_ctx* c = calloc(1, sizeof *c);
     y0_tls_ctx = c;
     c->mxcsr = 0x1f80;

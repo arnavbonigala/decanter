@@ -1,3 +1,4 @@
+#include <sys/mman.h>
 #include "host.h"
 #include <mach/mach_time.h>
 #include <sys/sysctl.h>
@@ -66,6 +67,14 @@ uint64_t y0_guest_call(y0_ctx* c, uint64_t va, int n, const uint64_t* args) {
     y0_dispatch(&s, va);
     if (prev == c) y0_tls_ctx = prev;
     return s.rax;
+}
+
+void* y0_stack_alloc(size_t ssz) {
+    const size_t guard = 64 << 10;
+    uint8_t* p = mmap(NULL, ssz + guard, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) return NULL;
+    mprotect(p, guard, PROT_NONE);
+    return p + guard;
 }
 
 uint64_t y0_rdtsc(y0_ctx* c) {

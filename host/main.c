@@ -293,7 +293,7 @@ int main(int argc, char** argv) {
     if (getenv("Y0_LIST_MISSING")) y0_thunk_dump_missing(stderr);
 
     size_t ssz = 16 << 20;
-    uint8_t* stack = mmap(NULL, ssz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    uint8_t* stack = y0_stack_alloc(ssz);
     y0_ctx* c = calloc(1, sizeof *c);
     y0_tls_ctx = c;
     c->mxcsr = 0x1f80;
