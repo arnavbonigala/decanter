@@ -1,17 +1,63 @@
 == x3daudio
 init stereo 0
 init 5.1 0
-front dist 1000 707 707
+front dist 1000 500 500
 right4 dist 4000 0 250
 right4 lpf 750 rlpf 750 reverb 0
 left2 dist 2000 500 0
 front51 dist 3000 0 0 333 0 0 0
-zerocenter51 dist 3000 236 236 0 0 0 0
+zerocenter51 dist 3000 167 167 0 0 0 0
 approach dist 500 0 0
 approach doppler 1111 lv 0 ev 34350
 approach angle 3142
 recede dist 500 0 0
 recede doppler 900 lv 34350 ev 0
-curve dist 5000 354 354
+curve dist 5000 250 250
 curve lpf 875 rlpf 0 reverb 0
+== xaudio2
+create 0
+mastering 0
+second mastering 88960001
+qi bogus 80004002
+qi unknown 0
+source 0
+buffer size 44
+submit 0
+submit2 0
+state size 20 ctx 12345678 queued 2 played 0
+submit past end 88960001
+submit empty 88960001
+channel volumes wrong count 88960001
+channel volumes ok 0
+filter without flag 88960001
+effect state no chain 7
+enable missing 88960001
+xma2 88960001 null 0
+perf size 64 total voices 1
+meter source 0
+pcm peak 500 rms 500
+meter enabled 1
+filter default 4 1000 1000
+filter set 0
+filter get 4 1000 1000
+filter bad 88960001
+highpass dc removed 1
+adpcm source 0
+adpcm partial block 88960001
+adpcm submit 0
+adpcm peak 500
+adpcm played 0
+adpcm bad align 88960001
+create reverb 0
+submix 0
+reverb params size 57
+set params 0
+get params 0
+params decay 2500 wet 100000 size 100000
+send to submix 0
+reverb tail audible 1
+disable 0
+reverb enabled 0
+release reverb 0
+release 0
 == done

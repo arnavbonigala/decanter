@@ -23,12 +23,14 @@ static void h_CoTaskMemAlloc(y0_ctx* c) { RET(c, malloc(c->rcx ? c->rcx : 1)); }
 static void h_CoTaskMemRealloc(y0_ctx* c) { RET(c, realloc((void*)c->rcx, c->rdx ? c->rdx : 1)); }
 static void h_CoTaskMemFree(y0_ctx* c) { free((void*)c->rcx); }
 uint64_t y0_xaudio2_create(void);
+uint64_t y0_xaudio_fx_create(const void* clsid);
 uint32_t y0_mmdev_create(const void* iid, uint64_t* out);
 static void h_CoCreateInstance(y0_ctx* c) {
     const uint8_t* g = (const uint8_t*)c->rcx;
     uint64_t* out = (uint64_t*)ARG(c, 4);
     if (!out) { RET(c, 0x80004003u); return; }
     if (g && (*(uint32_t*)g == 0x5a508685 || *(uint32_t*)g == 0xdb05ea35)) { *out = y0_xaudio2_create(); RET(c, 0); return; }
+    if (g && (*out = y0_xaudio_fx_create(g))) { RET(c, 0); return; }
     if (g && *(uint32_t*)g == 0xbcde0395) { RET(c, y0_mmdev_create((const void*)c->r9, out)); return; }
     if (g) y0_log("CoCreateInstance clsid %08x-%04x-%04x", *(uint32_t*)g, *(uint16_t*)(g + 4), *(uint16_t*)(g + 6));
     *out = 0;
