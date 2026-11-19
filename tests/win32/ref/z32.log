@@ -60,4 +60,11 @@ disable 0
 reverb enabled 0
 release reverb 0
 release 0
+== xinput
+keystroke any valid 1
+keystroke 7 160
+caps bad flags 160
+rumble valid 1
+headset battery valid 1
+battery 9 160
 == done

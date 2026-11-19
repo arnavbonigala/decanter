@@ -6,7 +6,7 @@ LIBS = $(VKD3D)/.libs/libvkd3d-shader.a $(VKD3D)/.libs/libvkd3d-common.a -L/opt/
 SRCS = selftest.c discord.c main.c loader.c thunks.c kernel32.c k32_obj.c k32_mem.c k32_file.c k32_nls.c k32_time.c advapi.c modules.c crt.c ws2.c bcrypt.c ole.c winmm.c misc.c rt.c xsave.c com.c shader.c spvx.c unwind.c xaudio.c mmdev.c hid.c winhttp.c gdi.c eh.c mono.c mono_fs.c steam.c steam_fwd.c crypt32.c d3dcompiler.c d3dreflect.c winextra.c mono_gen.c icall.S ../out/gen/com_gen.c ../out/gen/vk_gen.c ../out/gen/gl_gen.c
 VKXML ?= /opt/homebrew/share/vulkan/registry/vk.xml
 FUNCS ?= nofuncs.c
-FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore -framework AudioToolbox -framework CoreAudio -framework IOKit -framework Network -framework CoreText -framework GameController -framework CoreFoundation -framework ImageIO -framework OpenGL -framework IOSurface -framework Security -liconv
+FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore -framework AudioToolbox -framework CoreAudio -framework IOKit -framework Network -framework CoreText -framework GameController -framework CoreFoundation -framework ImageIO -framework OpenGL -framework IOSurface -framework Security -framework CoreHaptics -liconv
 
 ../out/gen/com_gen.c: ../tools/gen_com.py
 	@mkdir -p ../out/gen

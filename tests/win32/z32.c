@@ -6,6 +6,7 @@
 #include <x3daudio.h>
 #include <xaudio2fx.h>
 #include <mmreg.h>
+#include <xinput.h>
 
 #ifdef __MINGW32__
 void* memset(void* d, int v, size_t n) { volatile unsigned char* p = d; while (n--) *p++ = (unsigned char)v; return d; }
@@ -303,12 +304,33 @@ static void test_xaudio(void) {
     CoUninitialize();
 }
 
+static void test_xinput(void) {
+    XINPUT_KEYSTROKE ks;
+    memset(&ks, 0xcc, sizeof ks);
+    DWORD any = XInputGetKeystroke(XUSER_INDEX_ANY, 0, &ks);
+    L("keystroke any valid %d", any == ERROR_EMPTY || any == ERROR_DEVICE_NOT_CONNECTED || any == ERROR_SUCCESS);
+    L("keystroke 7 %lu", XInputGetKeystroke(7, 0, &ks));
+    XINPUT_CAPABILITIES cap;
+    L("caps bad flags %lu", XInputGetCapabilities(0, 2, &cap));
+    XINPUT_VIBRATION v = { 30000, 30000 };
+    DWORD r = XInputSetState(0, &v);
+    L("rumble valid %d", r == ERROR_SUCCESS || r == ERROR_DEVICE_NOT_CONNECTED);
+    v.wLeftMotorSpeed = v.wRightMotorSpeed = 0;
+    XInputSetState(0, &v);
+    XINPUT_BATTERY_INFORMATION bi = { 9, 9 };
+    r = XInputGetBatteryInformation(0, BATTERY_DEVTYPE_HEADSET, &bi);
+    L("headset battery valid %d", r == ERROR_DEVICE_NOT_CONNECTED || (r == 0 && bi.BatteryType == 0));
+    L("battery 9 %lu", XInputGetBatteryInformation(9, 0, &bi));
+}
+
 int main(void) {
     lg = CreateFileA("z32.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     L("== x3daudio");
     test_x3daudio();
     L("== xaudio2");
     test_xaudio();
+    L("== xinput");
+    test_xinput();
     L("== done");
     CloseHandle(lg);
     return 0;
