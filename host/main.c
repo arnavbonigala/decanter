@@ -34,6 +34,8 @@ extern const y0_export y0_hid_exports[];
 extern const y0_export y0_gdi_exports[];
 extern const y0_export y0_mono_exports[];
 extern const y0_export y0_winextra_exports[];
+extern const y0_export y0_crypt32_exports[];
+extern const size_t y0_crypt32_nexports;
 extern const size_t y0_winextra_nexports;
 extern const size_t y0_mono_nexports;
 extern const size_t y0_gdi_nexports;
@@ -52,6 +54,10 @@ extern const size_t y0_misc_nexports;
 extern const y0_export y0_user32_exports[];
 extern const size_t y0_user32_nexports;
 extern const y0_export y0_d3d_exports[];
+extern const y0_export y0_d3dcompiler_exports[];
+extern const size_t y0_d3dcompiler_nexports;
+extern const y0_export y0_d3dreflect_exports[];
+extern const size_t y0_d3dreflect_nexports;
 extern const size_t y0_d3d_nexports;
 extern const y0_export y0_d3d12_exports[];
 extern const size_t y0_d3d12_nexports;
@@ -73,8 +79,8 @@ const y0_export* y0_exports(size_t* n) {
     static y0_export* all;
     static size_t count;
     if (!all) {
-        const y0_export* parts[] = { y0_k32_exports, y0_k32obj_exports, y0_k32mem_exports, y0_k32file_exports, y0_k32nls_exports, y0_k32time_exports, y0_advapi_exports, y0_ws2_exports, y0_bcrypt_exports, y0_ole_exports, y0_winmm_exports, y0_hid_exports, y0_gdi_exports, y0_winhttp_exports, y0_xinput_exports, y0_xaudio_exports, y0_crt_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_d3d12_exports, y0_unwind_exports, y0_mono_exports, y0_winextra_exports, y0_vk_exports, y0_wgl_exports, y0_gl_exports };
-        size_t sizes[] = { y0_k32_nexports, y0_k32obj_nexports, y0_k32mem_nexports, y0_k32file_nexports, y0_k32nls_nexports, y0_k32time_nexports, y0_advapi_nexports, y0_ws2_nexports, y0_bcrypt_nexports, y0_ole_nexports, y0_winmm_nexports, y0_hid_nexports, y0_gdi_nexports, y0_winhttp_nexports, y0_xinput_nexports, y0_xaudio_nexports, y0_crt_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_d3d12_nexports, y0_unwind_nexports, y0_mono_nexports, y0_winextra_nexports, y0_vk_nexports, y0_wgl_nexports, y0_gl_nexports };
+        const y0_export* parts[] = { y0_k32_exports, y0_k32obj_exports, y0_k32mem_exports, y0_k32file_exports, y0_k32nls_exports, y0_k32time_exports, y0_advapi_exports, y0_ws2_exports, y0_bcrypt_exports, y0_ole_exports, y0_winmm_exports, y0_hid_exports, y0_gdi_exports, y0_winhttp_exports, y0_xinput_exports, y0_xaudio_exports, y0_crt_exports, y0_misc_exports, y0_user32_exports, y0_d3d_exports, y0_d3dcompiler_exports, y0_d3dreflect_exports, y0_d3d12_exports, y0_unwind_exports, y0_mono_exports, y0_winextra_exports, y0_crypt32_exports, y0_vk_exports, y0_wgl_exports, y0_gl_exports };
+        size_t sizes[] = { y0_k32_nexports, y0_k32obj_nexports, y0_k32mem_nexports, y0_k32file_nexports, y0_k32nls_nexports, y0_k32time_nexports, y0_advapi_nexports, y0_ws2_nexports, y0_bcrypt_nexports, y0_ole_nexports, y0_winmm_nexports, y0_hid_nexports, y0_gdi_nexports, y0_winhttp_nexports, y0_xinput_nexports, y0_xaudio_nexports, y0_crt_nexports, y0_misc_nexports, y0_user32_nexports, y0_d3d_nexports, y0_d3dcompiler_nexports, y0_d3dreflect_nexports, y0_d3d12_nexports, y0_unwind_nexports, y0_mono_nexports, y0_winextra_nexports, y0_crypt32_nexports, y0_vk_nexports, y0_wgl_nexports, y0_gl_nexports };
         for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) count += sizes[i];
         all = malloc(count * sizeof *all);
         size_t o = 0;
@@ -191,13 +197,15 @@ void y0_dispatch(y0_ctx* c, uint64_t va) {
 __thread y0_ctx* y0_tls_ctx;
 int y0_eh_active(y0_ctx* c);
 void y0_raise_av(y0_ctx* c);
-static __thread uint64_t av_info[2];
+static __thread uint64_t av_info[4];
 uint64_t* y0_av_info(void) { return av_info; }
 static void crash(int sig, siginfo_t* si, void* uc) {
     ucontext_t* uu = uc;
     if ((sig == SIGSEGV || sig == SIGBUS) && y0_tls_ctx && y0_eh_active(y0_tls_ctx)) {
         av_info[0] = (uu->uc_mcontext->__es.__esr >> 6) & 1;
         av_info[1] = (uint64_t)si->si_addr;
+        av_info[2] = uu->uc_mcontext->__ss.__pc;
+        av_info[3] = uu->uc_mcontext->__ss.__lr;
         static int trace = -1;
         if (trace < 0) trace = getenv("Y0_AV_TRACE") != NULL;
         if (trace) {
@@ -305,15 +313,6 @@ int main(int argc, char** argv) {
         return y0_selftest(c);
     }
     if (!y0_nfuncs) { fprintf(stderr, "y0host: no recompiled code linked; loader self-check only\n"); return 0; }
-    if (y0_main.tls_callbacks)
-        for (uint64_t* cb = (uint64_t*)y0_main.tls_callbacks; *cb; cb++) {
-            y0_ctx t = *c;
-            t.rcx = y0_main.image_base;
-            t.rdx = 1;
-            t.r8 = 0;
-            t.rsp -= 0x40;
-            y0_dispatch(&t, *cb);
-        }
     void y0_modules_attach(y0_ctx* c);
     y0_modules_attach(c);
     y0_dispatch(c, y0_main.image_base + y0_main.entry_rva);

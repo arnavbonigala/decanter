@@ -1,4 +1,5 @@
 #include "host.h"
+#include <dlfcn.h>
 #include "y0eh.h"
 #include <string.h>
 
@@ -96,9 +97,23 @@ void raise_dispatch_inner(y0_ctx* c, uint8_t* rec, uint8_t* start_ctx) {
         uint64_t handler = y0_virtual_unwind(1, y0_image_base_of(pc), pc, fe, ctx, &hd, &frame);
         if (!handler) continue;
         dispatcher_context dc = { pc, y0_image_base_of(pc), (uint64_t)fe, frame, 0, (uint64_t)prev, handler, hd, 0, 0, 0 };
+        static int tr = -1;
+        if (tr < 0) tr = getenv("Y0_EH_TRACE") != NULL;
+        if (tr) fprintf(stderr, "[y0 eh] code %08x pc %llx handler %llx frame %llx ctx.rsp %llx teb.stack %llx-%llx\n", *(uint32_t*)rec,
+                        (unsigned long long)pc, (unsigned long long)handler, (unsigned long long)frame, (unsigned long long)*(uint64_t*)(prev + CTX_RSP),
+                        (unsigned long long)*(uint64_t*)(c->gs_base + 16), (unsigned long long)*(uint64_t*)(c->gs_base + 8));
         uint64_t r = call_handler(c, handler, rec, frame, prev, &dc);
         if (r == 0) { free(ctx); free(prev); return; }
         if (r != 1) y0_fatal("exception handler returned disposition %llu (nested exceptions not supported)", (unsigned long long)r);
+    }
+    if (*(uint32_t*)rec == 0xC0000005u) {
+        uint64_t* y0_av_info(void);
+        uint64_t* ai = y0_av_info();
+        Dl_info d1 = { 0 }, d2 = { 0 };
+        dladdr((void*)ai[2], &d1);
+        dladdr((void*)ai[3], &d2);
+        fprintf(stderr, "[y0 av] host fault pc %s+%llu, lr %s+%llu\n", d1.dli_sname ? d1.dli_sname : "?", (unsigned long long)(ai[2] - (uint64_t)d1.dli_saddr),
+                d2.dli_sname ? d2.dli_sname : "?", (unsigned long long)(ai[3] - (uint64_t)d2.dli_saddr));
     }
     y0_fatal("unhandled guest exception code %08x at %llx (params %llx %llx)", *(uint32_t*)rec, (unsigned long long)*(uint64_t*)(rec + 16),
              (unsigned long long)*(uint64_t*)(rec + 32), (unsigned long long)*(uint64_t*)(rec + 40));
