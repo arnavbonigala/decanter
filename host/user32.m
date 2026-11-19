@@ -385,7 +385,7 @@ static void ipost(uint64_t h, uint32_t msg, uint64_t wp, uint64_t lp) {
     if (raw_mouse_nolegacy && msg >= 0x200 && msg <= 0x20e) return;
     post(h, msg, wp, lp);
 }
-typedef struct { int used, open, closed_logged; uint32_t conv, sent; uint32_t cstyle; int32_t cpt[2], crect[4]; uint32_t kstyle; int32_t kpt[2], krect[4]; } imc;
+typedef struct { int used, open, closed_logged; uint32_t conv, sent; uint32_t cstyle; int32_t cpt[2], crect[4]; uint32_t kstyle; int32_t kpt[2], krect[4]; int has_font; uint8_t font[92]; } imc;
 static imc imcs[512];
 static uint64_t himc_of[WMAX];
 static int ime_disabled_all;
@@ -631,6 +631,36 @@ static void h_ImmSetCompositionWindow(y0_ctx* c) {
     pthread_mutex_unlock(&ime_m);
     RET(c, x && f);
 }
+static void ime_font(y0_ctx* c, int set, int wide) {
+    uint8_t* f = (uint8_t*)c->rdx;
+    pthread_mutex_lock(&ime_m);
+    imc* x = imc_get(c->rcx);
+    int ok = x && f && (set || x->has_font);
+    if (ok && set) {
+        memcpy(x->font, f, 28);
+        if (wide) memcpy(x->font + 28, f + 28, 64);
+        else { memset(x->font + 28, 0, 64); for (int i = 0; i < 31 && f[28 + i]; i++) ((uint16_t*)(x->font + 28))[i] = f[28 + i]; }
+        x->has_font = 1;
+    } else if (ok) {
+        memcpy(f, x->font, 28);
+        if (wide) memcpy(f + 28, x->font + 28, 64);
+        else { memset(f + 28, 0, 32); for (int i = 0; i < 31; i++) { uint16_t ch = ((uint16_t*)(x->font + 28))[i]; if (!ch) break; f[28 + i] = ch < 128 ? (uint8_t)ch : '?'; } }
+    }
+    pthread_mutex_unlock(&ime_m);
+    RET(c, ok);
+}
+static void ime_no_name(y0_ctx* c, int wide) {
+    if (c->rdx && (uint32_t)c->r8) { if (wide) *(uint16_t*)c->rdx = 0; else *(uint8_t*)c->rdx = 0; }
+    RET(c, 0);
+}
+static void h_ImmGetIMEFileNameW(y0_ctx* c) { ime_no_name(c, 1); }
+static void h_ImmGetIMEFileNameA(y0_ctx* c) { ime_no_name(c, 0); }
+static void h_ImmGetDescriptionW(y0_ctx* c) { ime_no_name(c, 1); }
+static void h_ImmGetDescriptionA(y0_ctx* c) { ime_no_name(c, 0); }
+static void h_ImmSetCompositionFontW(y0_ctx* c) { ime_font(c, 1, 1); }
+static void h_ImmSetCompositionFontA(y0_ctx* c) { ime_font(c, 1, 0); }
+static void h_ImmGetCompositionFontW(y0_ctx* c) { ime_font(c, 0, 1); }
+static void h_ImmGetCompositionFontA(y0_ctx* c) { ime_font(c, 0, 0); }
 static void h_ImmGetCompositionWindow(y0_ctx* c) {
     int32_t* f = (int32_t*)c->rdx;
     pthread_mutex_lock(&ime_m);
@@ -2781,11 +2811,22 @@ static uint32_t* decode_image(const void* data, size_t n, int* w, int* h) {
     for (NSImageRep* r in [NSBitmapImageRep imageRepsWithData:d]) if ([r isKindOfClass:[NSBitmapImageRep class]]) { src = (NSBitmapImageRep*)r; break; }
     if (!src) return NULL;
     int W = (int)src.pixelsWide, H = (int)src.pixelsHigh;
+    CGImageRef img = src.CGImage;
+    if (!img || W <= 0 || H <= 0) return NULL;
     uint32_t* px = calloc((size_t)W * H, 4);
-    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
-        NSColor* c = [[src colorAtX:x y:y] colorUsingColorSpace:[NSColorSpace deviceRGBColorSpace]];
-        uint32_t a = (uint32_t)lround(c.alphaComponent * 255), r = (uint32_t)lround(c.redComponent * 255), g = (uint32_t)lround(c.greenComponent * 255), b = (uint32_t)lround(c.blueComponent * 255);
-        px[y * W + x] = a << 24 | r << 16 | g << 8 | b;
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef cg = CGBitmapContextCreate(px, (size_t)W, (size_t)H, 8, (size_t)W * 4, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(cs);
+    if (!cg) { free(px); return NULL; }
+    CGContextSetBlendMode(cg, kCGBlendModeCopy);
+    CGContextDrawImage(cg, CGRectMake(0, 0, W, H), img);
+    CGContextRelease(cg);
+    for (size_t i = 0; i < (size_t)W * H; i++) {
+        uint32_t v = px[i], a = v >> 24;
+        if (a && a != 255) {
+            uint32_t r = ((v >> 16) & 255) * 255 / a, g = ((v >> 8) & 255) * 255 / a, bl = (v & 255) * 255 / a;
+            px[i] = a << 24 | (r > 255 ? 255 : r) << 16 | (g > 255 ? 255 : g) << 8 | (bl > 255 ? 255 : bl);
+        }
     }
     *w = W;
     *h = H;
@@ -3436,7 +3477,7 @@ const y0_export y0_user32_exports[] = {
     U(LoadImageA) U(SetCursor) U(GetCursor) U(DestroyCursor) U(DestroyIcon) U(CreateIconIndirect) U(CopyIcon) U(GetIconInfo) U(DrawIconEx) U(DrawIcon) U(CreateCursor)
     U(MessageBeep) U(LoadStringW) U(LoadStringA) U(LoadAcceleratorsW) U(LoadAcceleratorsA) U(TranslateAcceleratorW) U(TranslateAcceleratorA)
     U(DestroyAcceleratorTable) U(CreateMenu) U(CreatePopupMenu) U(DestroyMenu) U(AppendMenuW) U(AppendMenuA) U(SetMenu) U(DrawMenuBar)
-    U(GetMenuItemCount) U(DeleteMenu) U(RemoveMenu) U(MessageBoxW) U(MessageBoxExW) U(MessageBoxExA) U(MessageBoxTimeoutA) U(MessageBoxTimeoutW) U(MessageBoxIndirectA) U(MessageBoxIndirectW) { "imm32", "ImmGetContext", h_ImmGetContext }, { "imm32", "ImmReleaseContext", h_ImmReleaseContext }, { "imm32", "ImmCreateContext", h_ImmCreateContext }, { "imm32", "ImmDestroyContext", h_ImmDestroyContext }, { "imm32", "ImmAssociateContext", h_ImmAssociateContext }, { "imm32", "ImmAssociateContextEx", h_ImmAssociateContextEx }, { "imm32", "ImmGetCompositionStringW", h_ImmGetCompositionStringW }, { "imm32", "ImmGetCompositionStringA", h_ImmGetCompositionStringA }, { "imm32", "ImmSetCompositionStringW", h_ImmSetCompositionStringW }, { "imm32", "ImmSetCompositionStringA", h_ImmSetCompositionStringA }, { "imm32", "ImmNotifyIME", h_ImmNotifyIME }, { "imm32", "ImmGetConversionStatus", h_ImmGetConversionStatus }, { "imm32", "ImmSetConversionStatus", h_ImmSetConversionStatus }, { "imm32", "ImmGetOpenStatus", h_ImmGetOpenStatus }, { "imm32", "ImmSetOpenStatus", h_ImmSetOpenStatus }, { "imm32", "ImmSetCompositionWindow", h_ImmSetCompositionWindow }, { "imm32", "ImmGetCompositionWindow", h_ImmGetCompositionWindow }, { "imm32", "ImmSetCandidateWindow", h_ImmSetCandidateWindow }, { "imm32", "ImmGetCandidateWindow", h_ImmGetCandidateWindow }, { "imm32", "ImmGetCandidateListW", h_ImmGetCandidateListW }, { "imm32", "ImmGetCandidateListA", h_ImmGetCandidateListA }, { "imm32", "ImmDisableIME", h_ImmDisableIME }, { "imm32", "ImmIsIME", h_ImmIsIME }, U(OpenClipboard) U(CloseClipboard) U(EmptyClipboard) U(SetClipboardData) U(GetClipboardData) U(IsClipboardFormatAvailable) U(CountClipboardFormats) U(EnumClipboardFormats) U(GetClipboardSequenceNumber) U(GetClipboardOwner) U(GetOpenClipboardWindow) U(RegisterClipboardFormatA) U(RegisterClipboardFormatW) U(GetClipboardFormatNameA) U(GetClipboardFormatNameW) U(GetPriorityClipboardFormat) U(GetMonitorInfoA)
+    U(GetMenuItemCount) U(DeleteMenu) U(RemoveMenu) U(MessageBoxW) U(MessageBoxExW) U(MessageBoxExA) U(MessageBoxTimeoutA) U(MessageBoxTimeoutW) U(MessageBoxIndirectA) U(MessageBoxIndirectW) { "imm32", "ImmGetContext", h_ImmGetContext }, { "imm32", "ImmReleaseContext", h_ImmReleaseContext }, { "imm32", "ImmCreateContext", h_ImmCreateContext }, { "imm32", "ImmDestroyContext", h_ImmDestroyContext }, { "imm32", "ImmAssociateContext", h_ImmAssociateContext }, { "imm32", "ImmAssociateContextEx", h_ImmAssociateContextEx }, { "imm32", "ImmGetCompositionStringW", h_ImmGetCompositionStringW }, { "imm32", "ImmGetCompositionStringA", h_ImmGetCompositionStringA }, { "imm32", "ImmSetCompositionStringW", h_ImmSetCompositionStringW }, { "imm32", "ImmSetCompositionStringA", h_ImmSetCompositionStringA }, { "imm32", "ImmNotifyIME", h_ImmNotifyIME }, { "imm32", "ImmGetConversionStatus", h_ImmGetConversionStatus }, { "imm32", "ImmSetConversionStatus", h_ImmSetConversionStatus }, { "imm32", "ImmGetOpenStatus", h_ImmGetOpenStatus }, { "imm32", "ImmSetOpenStatus", h_ImmSetOpenStatus }, { "imm32", "ImmSetCompositionWindow", h_ImmSetCompositionWindow }, { "imm32", "ImmGetCompositionWindow", h_ImmGetCompositionWindow }, { "imm32", "ImmSetCompositionFontW", h_ImmSetCompositionFontW }, { "imm32", "ImmSetCompositionFontA", h_ImmSetCompositionFontA }, { "imm32", "ImmGetCompositionFontW", h_ImmGetCompositionFontW }, { "imm32", "ImmGetCompositionFontA", h_ImmGetCompositionFontA }, { "imm32", "ImmGetIMEFileNameW", h_ImmGetIMEFileNameW }, { "imm32", "ImmGetIMEFileNameA", h_ImmGetIMEFileNameA }, { "imm32", "ImmGetDescriptionW", h_ImmGetDescriptionW }, { "imm32", "ImmGetDescriptionA", h_ImmGetDescriptionA }, { "imm32", "ImmSetCandidateWindow", h_ImmSetCandidateWindow }, { "imm32", "ImmGetCandidateWindow", h_ImmGetCandidateWindow }, { "imm32", "ImmGetCandidateListW", h_ImmGetCandidateListW }, { "imm32", "ImmGetCandidateListA", h_ImmGetCandidateListA }, { "imm32", "ImmDisableIME", h_ImmDisableIME }, { "imm32", "ImmIsIME", h_ImmIsIME }, U(OpenClipboard) U(CloseClipboard) U(EmptyClipboard) U(SetClipboardData) U(GetClipboardData) U(IsClipboardFormatAvailable) U(CountClipboardFormats) U(EnumClipboardFormats) U(GetClipboardSequenceNumber) U(GetClipboardOwner) U(GetOpenClipboardWindow) U(RegisterClipboardFormatA) U(RegisterClipboardFormatW) U(GetClipboardFormatNameA) U(GetClipboardFormatNameW) U(GetPriorityClipboardFormat) U(GetMonitorInfoA)
     U(EnumDisplaySettingsW) U(EnumDisplaySettingsA) U(EnumDisplaySettingsExW) U(EnumDisplaySettingsExA) U(EnumDisplayDevicesW)
     U(EnumDisplayDevicesA)
 };
