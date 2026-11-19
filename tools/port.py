@@ -19,7 +19,7 @@ ANTICHEAT = {
     "eac_launcher": "Easy Anti-Cheat", "start_protected_game": "Easy Anti-Cheat", "mhyprot": "mhyprot", "ace-base": "ACE",
 }
 REDIST = re.compile(r"^(vcruntime|ucrtbase|api-ms-win-|d3dcompiler_|xinput|x3daudio|xaudio|d3dx|dxcompiler|dxil|"
-                    r"unitycrashhandler|crashreport|crashpad|mono-2\.0|monoposixhelper|steam_api|steamclient|galaxy|eossdk|libcef|chrome_elf|"
+                    r"unitycrashhandler|crashreport|crashpad|mono-2\.0|monoposixhelper|steam_api|steamclient|galaxy|libcef|chrome_elf|"
                     r"vuplexwebview|d3d12core|d3d12sdklayers|openvr_api|openxr_loader|discord_game_sdk|nvngx|amd_fidelityfx|gfsdk|nvtt|"
                     r"bink2w64|granny2_x64|fmod|fmodstudio|wwise)", re.I)
 SKIP_DIRS = re.compile(r"(^|/)(_CommonRedist|redist|directx|vcredist|dotnet|EasyAntiCheat|BattlEye|__Installer|"
