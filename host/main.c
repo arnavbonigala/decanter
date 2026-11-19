@@ -175,6 +175,7 @@ void y0_dispatch(y0_ctx* c, uint64_t va) {
         y0_dispatch(c, *(const uint64_t*)slot);
         return;
     }
+    if (!f && y0_image_for(va) && *(const uint8_t*)va == 0xE9) { y0_dispatch(c, va + 5 + (int64_t)*(const int32_t*)(va + 1)); return; }
     if (!f && y0_image_for(va)) {
         _Noreturn void y0_resume_at(y0_ctx* c, uint64_t target);
         y0_resume_at(c, va);
