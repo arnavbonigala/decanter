@@ -1,0 +1,63 @@
+== setlocale
+query C
+cp C 0 max 1
+C mbtowc 80 1 80
+C wctomb 100 -1
+empty English_United States.1252
+cp empty 1252 max 1
+utf8 English_United States.utf8
+cp utf8 65001 max 4
+utf8 mblen 2 -1
+utf8 mbtowc 3 20ac
+utf8 mbstowcs 2 61 e9
+utf8 wcstombs 2 c3 a9
+UTF-8 upper English_United States.utf8
+de-DE de-DE
+de printf 1,50 2,25
+de strtod 25 rest x
+de strtod dot 30 rest .5
+de atof 725
+de lconv dec , thou . grouping 3
+numeric C C
+all mixed LC_COLLATE=de-DE;LC_CTYPE=de-DE;LC_MONETARY=de-DE;LC_NUMERIC=C;LC_TIME=de-DE
+mixed printf 0.5
+ctype de-DE
+German_Germany German_Germany.1252
+German German_Germany.1252
+french utf8 fr-FR.UTF-8
+bogus xx-YY
+after bogus xx-YY
+japan Japanese_Japan.932
+cp japan 932 max 2
+sjis mblen 2 1
+sjis mbtowc 2 3042
+ja-JP ja-JP
+dot1252 English_United States.1252
+bad cp (null)
+bad cat (null)
+C C
+wsetlocale en-US
+== nls
+user locale 6 en-US
+lcid 409 lang 409 ui 409 thread 409
+set thread de 1 now 407
+set thread bogus 0 err 87
+set ui de 407 get 407
+set ui 0 407
+ui langs size 1
+ui langs n 1 len 7
+ui langs 1 en-US
+ui ids 1 0409
+ui small 0 err 122 need 7
+process ui none 1 n 1 len 2
+set process ui 1 n 1
+process ui 1 n 1 de-DE
+geo 244
+geo iso2 3 US
+geo iso3 4 USA
+geo de iso2 3 DE
+geo nation 3 94
+norm nfc 0
+norm nfd 1
+norm plain 1
+== done

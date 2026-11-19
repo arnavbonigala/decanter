@@ -664,6 +664,7 @@ static size_t wnlen(const wch* w, size_t m) { size_t n = 0; while (n < m && w[n]
 typedef struct { const uint8_t* p; int wide; } fmtsrc;
 static uint32_t fat(fmtsrc* f, size_t i) { return f->wide ? ((const wch*)f->p)[i] : f->p[i]; }
 
+static char crt_dec;
 static void fmt_float(char* out, size_t cap, char conv, int flags_minus, int plus, int space, int alt, int zero, int width, int prec, double v, int three) {
     if (isnan(v) || isinf(v)) {
         uint64_t bits;
@@ -695,6 +696,7 @@ static void fmt_float(char* out, size_t cap, char conv, int flags_minus, int plu
     spec[k] = 0;
     if (prec < 0) prec = (conv == 'a' || conv == 'A') ? 13 : 6;
     snprintf(out, cap, spec, width, prec, v);
+    if (crt_dec != '.') { char* d = strchr(out, '.'); if (d) *d = crt_dec; }
     if (three && (conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G')) {
         char* e = strpbrk(out, "eE");
         if (e && (e[1] == '+' || e[1] == '-') && isdigit((uint8_t)e[2]) && isdigit((uint8_t)e[3]) && !isdigit((uint8_t)e[4])) {
@@ -1319,10 +1321,13 @@ static void h___pctype_func(y0_ctx* c) { RET(c, ct()); }
 static void h___pwctype_func(y0_ctx* c) { RET(c, ct()); }
 static void h__isctype(y0_ctx* c) { RET(c, ctype_of((int)c->rcx) & (uint16_t)c->rdx); }
 static void h__isctype_l(y0_ctx* c) { h__isctype(c); }
-static void h___ctype_get_mb_cur_max(y0_ctx* c) { RET(c, 1); }
-static void h____mb_cur_max_func(y0_ctx* c) { RET(c, 1); }
-static void h____lc_codepage_func(y0_ctx* c) { RET(c, 1252); }
-static void h____lc_collate_cp_func(y0_ctx* c) { RET(c, 1252); }
+static uint32_t crt_cp;
+static uint32_t crt_collate_cp(void);
+static int mb_cur_max(void) { return crt_cp == 65001 ? 4 : crt_cp == 932 || crt_cp == 936 || crt_cp == 949 || crt_cp == 950 ? 2 : 1; }
+static void h___ctype_get_mb_cur_max(y0_ctx* c) { RET(c, mb_cur_max()); }
+static void h____mb_cur_max_func(y0_ctx* c) { RET(c, mb_cur_max()); }
+static void h____lc_codepage_func(y0_ctx* c) { RET(c, crt_cp); }
+static void h____lc_collate_cp_func(y0_ctx* c) { RET(c, crt_collate_cp()); }
 #define CT(n, m) static void h_##n(y0_ctx* c) { RET(c, ctype_of((int)c->rcx) & (m)); }
 CT(isalpha, 0x103) CT(isupper, 1) CT(islower, 2) CT(isdigit, 4) CT(isxdigit, 0x80) CT(isspace, 8) CT(ispunct, 0x10)
 CT(isalnum, 0x107) CT(isprint, 0x157) CT(isgraph, 0x117) CT(iscntrl, 0x20) CT(isblank, 0x40)
@@ -1482,18 +1487,37 @@ static void h_atoi(y0_ctx* c) { RET(c, (uint32_t)(int32_t)parse_int((cs)c->rcx, 
 static void h_atol(y0_ctx* c) { h_atoi(c); }
 static void h_atoll(y0_ctx* c) { RET(c, parse_int((cs)c->rcx, NULL, 10, 64, 1)); }
 static void h__atoi64(y0_ctx* c) { h_atoll(c); }
+static const char* loc_num(const char* s, char* buf, size_t cap) {
+    if (crt_dec == '.') return s;
+    size_t i = 0;
+    for (; s[i] && i + 1 < cap; i++) buf[i] = s[i] == '.' ? '#' : s[i] == crt_dec ? '.' : s[i];
+    buf[i] = 0;
+    return buf;
+}
 static double parse_dbl(const char* s, char** end) {
+    char b[512];
+    const char* p = loc_num(s, b, sizeof b);
+    char* e;
     errno = 0;
-    double v = strtod(s, end);
+    double v = strtod(p, &e);
+    if (end) *end = (char*)s + (e - p);
     if (errno == ERANGE) t_errno = 34;
     return v;
 }
 static void h_strtod(y0_ctx* c) { RETD(c, parse_dbl((cs)c->rcx, (char**)c->rdx)); }
 static void h_strtold(y0_ctx* c) { h_strtod(c); }
-static void h_strtof(y0_ctx* c) { errno = 0; float v = strtof((cs)c->rcx, (char**)c->rdx); if (errno == ERANGE) t_errno = 34; RETF(c, v); }
+static void h_strtof(y0_ctx* c) {
+    char b[512], *e;
+    const char* p = loc_num((cs)c->rcx, b, sizeof b);
+    errno = 0;
+    float v = strtof(p, &e);
+    if (c->rdx) *(char**)c->rdx = (char*)(cs)c->rcx + (e - p);
+    if (errno == ERANGE) t_errno = 34;
+    RETF(c, v);
+}
 static void h_atof(y0_ctx* c) { RETD(c, parse_dbl((cs)c->rcx, NULL)); }
-static void h__atof_l(y0_ctx* c) { h_atof(c); }
-static void h__strtod_l(y0_ctx* c) { h_strtod(c); }
+static void h__atof_l(y0_ctx* c) { char d = crt_dec; crt_dec = '.'; h_atof(c); crt_dec = d; }
+static void h__strtod_l(y0_ctx* c) { char d = crt_dec; crt_dec = '.'; h_strtod(c); crt_dec = d; }
 static void wparse(y0_ctx* c, int kind) {
     char b[512];
     const wch* w = (const wch*)c->rcx;
@@ -1565,14 +1589,47 @@ static void h__ui64toa_s(y0_ctx* c) { itoa_any(c, (int64_t)c->rcx, 0, 64, 0, 1);
 static void h__itow_s(y0_ctx* c) { itoa_any(c, (int32_t)c->rcx, 1, 32, 1, 1); }
 static void h__i64tow_s(y0_ctx* c) { itoa_any(c, (int64_t)c->rcx, 1, 64, 1, 1); }
 
+int k32_cp_a2w(uint32_t cp, const char* s, int n, uint16_t* out, int cap);
+int k32_cp_w2a(uint32_t cp, const uint16_t* s, int n, char* out, int cap);
+int k32_cp_lead(uint32_t cp, uint8_t b);
+static int crt_a2w(const char* s, int n, wch* out, int cap) {
+    if (crt_cp) return k32_cp_a2w(crt_cp, s, n, out, cap);
+    if (n < 0) n = (int)strlen(s) + 1;
+    if (!out) return n;
+    int k = n < cap ? n : cap;
+    for (int i = 0; i < k; i++) out[i] = (uint8_t)s[i];
+    return k;
+}
+static int crt_w2a(const wch* s, int n, char* out, int cap) {
+    if (crt_cp) return k32_cp_w2a(crt_cp, s, n, out, cap);
+    if (n < 0) n = (int)wlen(s) + 1;
+    for (int i = 0; i < n; i++) if (s[i] > 255) return -1;
+    if (!out) return n;
+    int k = n < cap ? n : cap;
+    for (int i = 0; i < k; i++) out[i] = (char)s[i];
+    return k;
+}
+static int crt_mblen(const char* s, size_t n) {
+    if (!n) return -1;
+    uint8_t b = (uint8_t)s[0];
+    if (!b) return 0;
+    if (crt_cp == 65001) {
+        int l = b < 0x80 ? 1 : b >= 0xc2 && b < 0xe0 ? 2 : b >= 0xe0 && b < 0xf0 ? 3 : b >= 0xf0 && b < 0xf5 ? 4 : -1;
+        if (l < 0 || (size_t)l > n) return -1;
+        for (int i = 1; i < l; i++) if (((uint8_t)s[i] & 0xc0) != 0x80) return -1;
+        return l;
+    }
+    if (crt_cp && k32_cp_lead(crt_cp, b)) return n >= 2 && s[1] ? 2 : -1;
+    return 1;
+}
 static void h_mbstowcs(y0_ctx* c) {
     const char* s = (cs)c->rdx;
     wch* d = (wch*)c->rcx;
     size_t n = (size_t)c->r8, l = strlen(s);
-    int need = k32_a2w(s, (int)l, NULL, 0);
+    int need = crt_a2w(s, (int)l, NULL, 0);
     if (!d) { RET(c, need); return; }
     wch* tmp = malloc(((size_t)need + 1) * 2);
-    k32_a2w(s, (int)l, tmp, need);
+    crt_a2w(s, (int)l, tmp, need);
     size_t k = (size_t)need < n ? (size_t)need : n;
     memcpy(d, tmp, k * 2);
     if (k < n) d[k] = 0;
@@ -1583,10 +1640,10 @@ static void h_wcstombs(y0_ctx* c) {
     const wch* s = (const wch*)c->rdx;
     char* d = (char*)c->rcx;
     size_t n = (size_t)c->r8, l = wlen(s);
-    int need = l ? k32_w2a(s, (int)l, NULL, 0) : 0;
+    int need = l ? crt_w2a(s, (int)l, NULL, 0) : 0;
     if (!d) { RET(c, need); return; }
     char* tmp = malloc((size_t)need + 1);
-    if (l) k32_w2a(s, (int)l, tmp, need);
+    if (l) crt_w2a(s, (int)l, tmp, need);
     size_t k = (size_t)need < n ? (size_t)need : n;
     memcpy(d, tmp, k);
     if (k < n) d[k] = 0;
@@ -1599,12 +1656,12 @@ static void h_mbstowcs_s(y0_ctx* c) {
     size_t dsz = (size_t)c->r8, cnt = (size_t)ARG(c, 4);
     const char* s = (cs)c->r9;
     size_t l = strnlen(s, cnt == (size_t)-1 ? SIZE_MAX : cnt);
-    int need = l ? k32_a2w(s, (int)l, NULL, 0) : 0;
+    int need = l ? crt_a2w(s, (int)l, NULL, 0) : 0;
     if (ret) *ret = (size_t)need + 1;
     if (!d) { RET(c, 0); return; }
     if ((size_t)need + 1 > dsz && cnt != (size_t)-1) { if (dsz) d[0] = 0; RET(c, 34); return; }
     int k = need < (int)dsz - 1 ? need : (int)dsz - 1;
-    if (l) { wch* t = malloc((size_t)need * 2 + 2); k32_a2w(s, (int)l, t, need); memcpy(d, t, (size_t)k * 2); free(t); }
+    if (l) { wch* t = malloc((size_t)need * 2 + 2); crt_a2w(s, (int)l, t, need); memcpy(d, t, (size_t)k * 2); free(t); }
     d[k] = 0;
     if (ret) *ret = (size_t)k + 1;
     RET(c, 0);
@@ -1615,12 +1672,12 @@ static void h_wcstombs_s(y0_ctx* c) {
     size_t dsz = (size_t)c->r8, cnt = (size_t)ARG(c, 4);
     const wch* s = (const wch*)c->r9;
     size_t l = wnlen(s, cnt == (size_t)-1 ? SIZE_MAX : cnt);
-    int need = l ? k32_w2a(s, (int)l, NULL, 0) : 0;
+    int need = l ? crt_w2a(s, (int)l, NULL, 0) : 0;
     if (ret) *ret = (size_t)need + 1;
     if (!d) { RET(c, 0); return; }
     if ((size_t)need + 1 > dsz && cnt != (size_t)-1) { if (dsz) d[0] = 0; RET(c, 34); return; }
     int k = need < (int)dsz - 1 ? need : (int)dsz - 1;
-    if (l) { char* t = malloc((size_t)need + 1); k32_w2a(s, (int)l, t, need); memcpy(d, t, (size_t)k); free(t); }
+    if (l) { char* t = malloc((size_t)need + 1); crt_w2a(s, (int)l, t, need); memcpy(d, t, (size_t)k); free(t); }
     d[k] = 0;
     if (ret) *ret = (size_t)k + 1;
     RET(c, 0);
@@ -1630,38 +1687,48 @@ static void h_mbtowc(y0_ctx* c) {
     if (!s) { RET(c, 0); return; }
     if (!c->r8) { RET(c, (uint32_t)-1); return; }
     if (!*s) { if (c->rcx) *(wch*)c->rcx = 0; RET(c, 0); return; }
-    wch w = 0;
-    k32_a2w(s, 1, &w, 1);
-    if (c->rcx) *(wch*)c->rcx = w;
-    RET(c, 1);
+    int l = crt_mblen(s, (size_t)c->r8);
+    wch w[2] = { 0, 0 };
+    if (l < 0 || crt_a2w(s, l, w, 2) <= 0) { t_errno = 42; RET(c, (uint32_t)-1); return; }
+    if (c->rcx) *(wch*)c->rcx = w[0];
+    RET(c, (uint32_t)l);
 }
 static void h_wctomb(y0_ctx* c) {
     if (!c->rcx) { RET(c, 0); return; }
     wch w = (wch)c->rdx;
-    int n = k32_w2a(&w, 1, (char*)c->rcx, 4);
+    int n = crt_w2a(&w, 1, (char*)c->rcx, 4);
     RET(c, (uint32_t)(n > 0 ? n : -1));
 }
 static void h_wctomb_s(y0_ctx* c) {
     wch w = (wch)c->r9;
     char b[8];
-    int n = k32_w2a(&w, 1, b, sizeof b);
+    int n = crt_w2a(&w, 1, b, sizeof b);
     if (c->rcx) *(int*)c->rcx = n;
     if (c->rdx && (size_t)n <= c->r8) memcpy((void*)c->rdx, b, (size_t)n);
     RET(c, 0);
 }
-static void h_mblen(y0_ctx* c) { const char* s = (cs)c->rcx; RET(c, !s ? 0 : !c->rdx ? (uint32_t)-1 : *s ? 1 : 0); }
-static void h_btowc(y0_ctx* c) { int ch = (int)c->rcx; if (ch == EOF) { RET(c, 0xffff); return; } char b = (char)ch; wch w = 0; k32_a2w(&b, 1, &w, 1); RET(c, w); }
-static void h_wctob(y0_ctx* c) { wch w = (wch)c->rcx; char b[4]; int n = k32_w2a(&w, 1, b, 4); RET(c, n == 1 ? (uint32_t)(uint8_t)b[0] : (uint32_t)EOF); }
+static void h_mblen(y0_ctx* c) { const char* s = (cs)c->rcx; RET(c, !s ? 0 : (uint32_t)crt_mblen(s, (size_t)c->rdx)); }
+static void h_btowc(y0_ctx* c) { int ch = (int)c->rcx; if (ch == EOF) { RET(c, 0xffff); return; } char b = (char)ch; wch w = 0; crt_a2w(&b, 1, &w, 1); RET(c, w); }
+static void h_wctob(y0_ctx* c) { wch w = (wch)c->rcx; char b[4]; int n = crt_w2a(&w, 1, b, 4); RET(c, n == 1 ? (uint32_t)(uint8_t)b[0] : (uint32_t)EOF); }
 static void h_mbrtowc(y0_ctx* c) {
     const char* s = (cs)c->rdx;
     if (!s) { RET(c, 0); return; }
     if (!c->r8) { RET(c, (uint64_t)-2); return; }
-    wch w = 0;
-    if (*s) k32_a2w(s, 1, &w, 1);
-    if (c->rcx) *(wch*)c->rcx = w;
-    RET(c, *s ? 1 : 0);
+    if (!*s) { if (c->rcx) *(wch*)c->rcx = 0; RET(c, 0); return; }
+    int l = crt_mblen(s, (size_t)c->r8);
+    wch w[2] = { 0, 0 };
+    if (l < 0) {
+        int full = crt_mblen(s, 8);
+        if (full > 0 && (size_t)full > (size_t)c->r8) { RET(c, (uint64_t)-2); return; }
+        t_errno = 42;
+        RET(c, (uint64_t)-1);
+        return;
+    }
+    crt_a2w(s, l, w, 2);
+    if (c->rcx) *(wch*)c->rcx = w[0];
+    RET(c, (uint64_t)l);
 }
-static void h_wcrtomb(y0_ctx* c) { if (!c->rcx) { RET(c, 1); return; } wch w = (wch)c->rdx; int n = k32_w2a(&w, 1, (char*)c->rcx, 4); RET(c, n > 0 ? (uint64_t)n : (uint64_t)-1); }
+static void h_wcrtomb(y0_ctx* c) { if (!c->rcx) { RET(c, 1); return; } wch w = (wch)c->rdx; int n = crt_w2a(&w, 1, (char*)c->rcx, 4); RET(c, n > 0 ? (uint64_t)n : (uint64_t)-1); }
 static void h_mbsinit(y0_ctx* c) { RET(c, 1); }
 
 typedef struct { y0_ctx* c; uint64_t fn, ctx; int with_ctx; } cmpctx;
@@ -1716,39 +1783,103 @@ static void h_lldiv(y0_ctx* c) {
 }
 static void h_imaxdiv(y0_ctx* c) { h_lldiv(c); }
 
-static const char* cur_locale = "C";
-static void h_setlocale(y0_ctx* c) {
-    const char* l = (cs)c->rdx;
-    if (!l) { RET(c, cur_locale); return; }
-    if (!*l) { cur_locale = "English_United States.1252"; RET(c, cur_locale); return; }
-    if (!strcmp(l, "C") || !strcmp(l, "POSIX")) { cur_locale = "C"; RET(c, cur_locale); return; }
-    if (!strncasecmp(l, "en", 2) || !strncasecmp(l, "English", 7) || strstr(l, "1252") || !strcasecmp(l, ".utf8") || !strcasecmp(l, ".UTF-8")) {
-        cur_locale = strcasestr(l, "utf") ? "English_United States.utf8" : "English_United States.1252";
-        RET(c, cur_locale);
-        return;
+const char* k32_locale_lookup(const char* name, uint32_t* lcid, uint32_t* acp, const char** lang, const char** ctry, const char** dec, const char** thou);
+int k32_cp_valid(uint32_t cp);
+static char cat_name[6][96] = { "C", "C", "C", "C", "C", "C" };
+static char crt_dec = '.';
+static char crt_thou[8];
+static char lc_all_buf[600];
+static const char* const cat_label[6] = { "", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_NUMERIC", "LC_TIME" };
+static int resolve_locale(const char* in, char* out, size_t cap, uint32_t* cp_out, char* dec, char* thou) {
+    uint32_t lcid, acp;
+    const char *lang, *ctry, *d = ".", *t = "";
+    if (!strcmp(in, "C") || !strcmp(in, "POSIX")) { snprintf(out, cap, "C"); *cp_out = 0; *dec = '.'; thou[0] = 0; return 1; }
+    char base[96];
+    const char* dotp = strrchr(in, '.');
+    size_t bl = dotp ? (size_t)(dotp - in) : strlen(in);
+    if (bl >= sizeof base) return 0;
+    memcpy(base, in, bl);
+    base[bl] = 0;
+    const char* name = k32_locale_lookup(bl ? base : NULL, &lcid, &acp, &lang, &ctry, &d, &t);
+    if (!name) return 0;
+    uint32_t cp = acp;
+
+    if (dotp) {
+        const char* q = dotp + 1;
+        if (!strcasecmp(q, "utf8") || !strcasecmp(q, "utf-8") || !strcmp(q, "65001")) cp = 65001;
+        else if (!strcasecmp(q, "ACP")) cp = acp;
+        else if (!strcasecmp(q, "OCP")) return 0;
+        else {
+            char* e;
+            unsigned long v = strtoul(q, &e, 10);
+            if (*e || !v || v == 1200 || v == 1201 || !k32_cp_valid((uint32_t)v)) return 0;
+            cp = (uint32_t)v;
+        }
     }
-    RET(c, 0);
+    if (bl && strchr(base, '-')) snprintf(out, cap, "%s%s%s", base, dotp ? "." : "", dotp ? dotp + 1 : "");
+    else if (cp == 65001) snprintf(out, cap, "%s_%s.utf8", lang, ctry);
+    else snprintf(out, cap, "%s_%s.%u", lang, ctry, cp);
+    *cp_out = cp;
+    *dec = d[0] && !d[1] ? d[0] : '.';
+    snprintf(thou, 8, "%s", t);
+    return 1;
+}
+static uint32_t crt_collate_cp(void) {
+    const char* d = strrchr(cat_name[1], '.');
+    return !d ? 0 : !strcasecmp(d + 1, "utf8") || !strcasecmp(d + 1, "utf-8") ? 65001 : (uint32_t)strtoul(d + 1, NULL, 10);
+}
+static const char* lc_all(void) {
+    int same = 1;
+    for (int i = 2; i < 6; i++) same &= !strcmp(cat_name[i], cat_name[1]);
+    if (same) return cat_name[1];
+    size_t k = 0;
+    for (int i = 1; i < 6; i++) k += (size_t)snprintf(lc_all_buf + k, sizeof lc_all_buf - k, "%s%s=%s", i > 1 ? ";" : "", cat_label[i], cat_name[i]);
+    return lc_all_buf;
+}
+static void h_setlocale(y0_ctx* c) {
+    int cat = (int)c->rcx;
+    const char* l = (cs)c->rdx;
+    if (cat < 0 || cat > 5) { t_errno = 22; RET(c, 0); return; }
+    if (!l) { RET(c, cat == 0 ? lc_all() : cat_name[cat]); return; }
+    char out[96], thou[8], dec;
+    uint32_t cp;
+    if (!resolve_locale(l, out, sizeof out, &cp, &dec, thou)) { RET(c, 0); return; }
+    for (int i = 1; i < 6; i++) {
+        if (cat && cat != i) continue;
+        snprintf(cat_name[i], sizeof cat_name[i], "%s", out);
+        if (i == 2) crt_cp = cp;
+        if (i == 4) { crt_dec = dec; snprintf(crt_thou, sizeof crt_thou, "%s", thou); }
+    }
+    RET(c, cat == 0 ? lc_all() : cat_name[cat]);
 }
 static void h__wsetlocale(y0_ctx* c) {
-    static wch out[64];
+    static wch out[600];
     char n[128];
     if (c->rdx) { w2n((const wch*)c->rdx, n, sizeof n); c->rdx = (uint64_t)n; }
     h_setlocale(c);
     if (!c->rax) return;
-    k32_a2w((cs)c->rax, -1, out, 64);
+    k32_a2w((cs)c->rax, -1, out, 600);
     RET(c, out);
 }
 static uint8_t lconv_buf[160];
 static void h_localeconv(y0_ctx* c) {
-    static const wch wdot[] = { '.', 0 }, wempty[] = { 0 };
-    static const char dot[] = ".", empty[] = "";
+    static wch wdot[2], wthou[8], wempty[] = { 0 };
+    static char dot[2], thou[8], grouping[2], empty[] = "";
+    dot[0] = crt_dec;
+    snprintf(thou, sizeof thou, "%s", crt_thou);
+    grouping[0] = crt_thou[0] ? 3 : 0;
+    wdot[0] = (wch)(uint8_t)crt_dec;
+    k32_a2w(thou, -1, wthou, 8);
     uint64_t* p = (uint64_t*)lconv_buf;
     p[0] = (uint64_t)dot;
-    for (int i = 1; i < 10; i++) p[i] = (uint64_t)empty;
+    p[1] = (uint64_t)thou;
+    p[2] = (uint64_t)grouping;
+    for (int i = 3; i < 10; i++) p[i] = (uint64_t)empty;
     memset(lconv_buf + 80, 0x7f, 8);
     uint64_t* w = (uint64_t*)(lconv_buf + 88);
     w[0] = (uint64_t)wdot;
-    for (int i = 1; i < 9; i++) w[i] = (uint64_t)wempty;
+    w[1] = (uint64_t)wthou;
+    for (int i = 2; i < 9; i++) w[i] = (uint64_t)wempty;
     RET(c, lconv_buf);
 }
 static void h__create_locale(y0_ctx* c) { static uint64_t loc[2]; RET(c, loc); }

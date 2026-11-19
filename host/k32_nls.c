@@ -429,6 +429,10 @@ static int wc2mb(uint32_t cp, uint32_t flags, const uint16_t* src, int n, uint8_
     return o;
 }
 
+int k32_cp_a2w(uint32_t cp, const char* s, int n, uint16_t* out, int cap) { return mb2wc(cp, 0, (const uint8_t*)s, n, out, cap); }
+int k32_cp_w2a(uint32_t cp, const uint16_t* s, int n, char* out, int cap) { return wc2mb(cp, 0, s, n, (uint8_t*)out, cap, NULL, NULL); }
+int k32_cp_valid(uint32_t cp) { return valid_cp(cp); }
+int k32_cp_lead(uint32_t cp, uint8_t b) { cpinfo_t* ci = cp_get(cp); return ci && ci->lead[b]; }
 static void h_MultiByteToWideChar(y0_ctx* c) { RET(c, (uint32_t)mb2wc((uint32_t)c->rcx, (uint32_t)c->rdx, (const uint8_t*)c->r8, (int32_t)c->r9, (uint16_t*)ARG(c, 4), (int32_t)ARG(c, 5))); }
 static void h_WideCharToMultiByte(y0_ctx* c) {
     int used = 0;
@@ -787,21 +791,111 @@ static const locdef locs[] = {
 static const char* const days[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
 static const char* const months[12] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
 
+static const struct { const char* c2; uint32_t geo; } geos[] = {
+    { "US", 244 }, { "GB", 242 }, { "AU", 12 }, { "CA", 39 }, { "DE", 94 }, { "FR", 84 }, { "ES", 217 }, { "MX", 166 }, { "IT", 118 }, { "BR", 32 },
+    { "PT", 193 }, { "NL", 176 }, { "RU", 203 }, { "PL", 191 }, { "CZ", 75 }, { "TR", 235 }, { "GR", 98 }, { "SE", 221 }, { "DK", 61 }, { "NO", 177 },
+    { "FI", 77 }, { "JP", 122 }, { "KR", 134 }, { "CN", 45 }, { "TW", 237 },
+};
+#define NLOCS (sizeof locs / sizeof *locs)
+static const locdef* loc_match(const char* name) {
+    char b[64];
+    snprintf(b, sizeof b, "%s", name);
+    for (char* p = b; *p; p++) if (*p == '_') *p = '-';
+    char* at = strchr(b, '@');
+    if (at) *at = 0;
+    if (!strncasecmp(b, "zh-Hans", 7)) snprintf(b, sizeof b, "zh-CN");
+    else if (!strncasecmp(b, "zh-Hant", 7)) snprintf(b, sizeof b, "zh-TW");
+    for (size_t i = 0; i + 1 < NLOCS; i++) if (!strcasecmp(locs[i].name, b)) return &locs[i];
+    char lang[8] = { 0 };
+    size_t n = strcspn(b, "-");
+    if (n == 0 || n >= sizeof lang) return NULL;
+    memcpy(lang, b, n);
+    for (size_t i = 0; i + 1 < NLOCS; i++) if (!strcasecmp(locs[i].iso1, lang)) return &locs[i];
+    return NULL;
+}
+static const locdef* user_locdef, *ui_locdef[8];
+static int n_ui;
+static pthread_once_t user_once = PTHREAD_ONCE_INIT;
+static void user_init(void) {
+    const char* env = getenv("Y0_LOCALE");
+    char id[64] = "en-US";
+    if (env && *env) snprintf(id, sizeof id, "%s", env);
+    else {
+        CFLocaleRef cl = CFLocaleCopyCurrent();
+        CFStringRef lang = CFLocaleGetValue(cl, kCFLocaleLanguageCode), ctry = CFLocaleGetValue(cl, kCFLocaleCountryCode);
+        char l[16] = "en", r[16] = "";
+        if (lang) CFStringGetCString(lang, l, sizeof l, kCFStringEncodingUTF8);
+        if (ctry) CFStringGetCString(ctry, r, sizeof r, kCFStringEncodingUTF8);
+        snprintf(id, sizeof id, "%s%s%s", l, r[0] ? "-" : "", r);
+        CFRelease(cl);
+    }
+    user_locdef = loc_match(id);
+    if (!user_locdef) { fprintf(stderr, "[y0 nls] locale %s has no Windows locale data here; using en-US\n", id); user_locdef = &locs[0]; }
+    if (env && *env) ui_locdef[n_ui++] = user_locdef;
+    else {
+        CFArrayRef pl = CFLocaleCopyPreferredLanguages();
+        for (CFIndex i = 0; pl && i < CFArrayGetCount(pl) && n_ui < 8; i++) {
+            char b[64];
+            if (!CFStringGetCString(CFArrayGetValueAtIndex(pl, i), b, sizeof b, kCFStringEncodingUTF8)) continue;
+            const locdef* L = loc_match(b);
+            int dup = 0;
+            for (int k = 0; k < n_ui; k++) dup |= ui_locdef[k] == L;
+            if (L && !dup) ui_locdef[n_ui++] = L;
+        }
+        if (pl) CFRelease(pl);
+    }
+    if (!n_ui) ui_locdef[n_ui++] = user_locdef;
+}
+static const locdef* user_loc(void) { pthread_once(&user_once, user_init); return user_locdef; }
+static const locdef* ui_loc(void) { pthread_once(&user_once, user_init); return ui_locdef[0]; }
+static __thread uint32_t thread_lcid, thread_ui;
 static const locdef* loc_by_lcid(uint32_t lcid) {
-    if (lcid == 0x400 || lcid == 0x800 || lcid == 0 || lcid == 0x409) return &locs[0];
-    if (lcid == 0x7f) return &locs[sizeof locs / sizeof *locs - 1];
-    for (size_t i = 0; i < sizeof locs / sizeof *locs; i++) if (locs[i].lcid == (lcid & 0xffff)) return &locs[i];
+    if (lcid == 0x400 || lcid == 0x800 || lcid == 0 || lcid == 0xc00 || lcid == 0x1000 || lcid == 0x1400) return user_loc();
+    if (lcid == 0x7f) return &locs[NLOCS - 1];
+    if (lcid >> 20) return NULL;
+    for (size_t i = 0; i < NLOCS; i++) if (locs[i].lcid == (lcid & 0xffff)) return &locs[i];
     return NULL;
 }
 static const locdef* loc_by_name(const uint16_t* w) {
-    if (!w) return &locs[0];
+    if (!w) return user_loc();
     char b[86];
     k32_w2u(w, b, sizeof b);
-    if (!b[0]) return &locs[sizeof locs / sizeof *locs - 1];
-    if (!strcmp(b, "!x-sys-default-locale")) return &locs[0];
-    for (size_t i = 0; i < sizeof locs / sizeof *locs; i++) if (!strcasecmp(locs[i].name, b)) return &locs[i];
-    for (size_t i = 0; i < sizeof locs / sizeof *locs; i++) if (!strncasecmp(locs[i].name, b, 2) && !b[2]) return &locs[i];
+    if (!b[0]) return &locs[NLOCS - 1];
+    if (!strcmp(b, "!x-sys-default-locale")) return user_loc();
+    for (size_t i = 0; i < NLOCS; i++) if (!strcasecmp(locs[i].name, b)) return &locs[i];
+    for (size_t i = 0; i < NLOCS; i++) if (!strncasecmp(locs[i].name, b, 2) && !b[2]) return &locs[i];
     return NULL;
+}
+const char* k32_locale_lookup(const char* name, uint32_t* lcid, uint32_t* acp, const char** lang, const char** ctry, const char** dec, const char** thou) {
+    const locdef* L = NULL;
+    if (!name) L = user_loc();
+    else if (strchr(name, '-')) {
+        L = loc_match(name);
+        size_t n = strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-");
+        if (!L && n == strlen(name) && n >= 4 && name[0] != '-' && name[n - 1] != '-') L = &locs[0];
+    }
+    else {
+        for (size_t i = 0; i + 1 < NLOCS && !L; i++) {
+            size_t n = strlen(locs[i].lang);
+            if (strncasecmp(name, locs[i].lang, n) || (name[n] && name[n] != '_' && name[n] != '.')) continue;
+            if (name[n] != '_') { L = &locs[i]; break; }
+            const char* cp = name + n + 1;
+            for (size_t j = i; j + 1 < NLOCS; j++) {
+                size_t m = strlen(locs[j].ctry);
+                if (!strcasecmp(locs[j].lang, locs[i].lang) && !strncasecmp(cp, locs[j].ctry, m) && (!cp[m] || cp[m] == '.')) { L = &locs[j]; break; }
+            }
+            if (!L) return NULL;
+        }
+        if (!L && (strlen(name) == 2 || (strlen(name) == 5 && name[2] == '_'))) L = loc_match(name);
+    }
+    if (!L) return NULL;
+    if (lcid) *lcid = L->lcid;
+    if (acp) *acp = L->ansi;
+    if (lang) *lang = L->lang;
+    if (ctry) *ctry = L->ctry;
+    if (dec) *dec = L->dec;
+    if (thou) *thou = L->thou;
+    return L->name;
 }
 
 static int locale_value(const locdef* L, uint32_t type, char* out, size_t cap) {
@@ -943,16 +1037,29 @@ static void ver_language_name(y0_ctx* c, int wide) {
 }
 static void h_VerLanguageNameW(y0_ctx* c) { ver_language_name(c, 1); }
 static void h_VerLanguageNameA(y0_ctx* c) { ver_language_name(c, 0); }
-static void h_GetUserDefaultLCID(y0_ctx* c) { RET(c, 0x409); }
-static void h_GetSystemDefaultLCID(y0_ctx* c) { RET(c, 0x409); }
-static void h_GetUserDefaultLangID(y0_ctx* c) { RET(c, 0x409); }
-static void h_GetSystemDefaultLangID(y0_ctx* c) { RET(c, 0x409); }
-static void h_GetUserDefaultUILanguage(y0_ctx* c) { RET(c, 0x409); }
-static void h_GetSystemDefaultUILanguage(y0_ctx* c) { RET(c, 0x409); }
-static void h_GetThreadLocale(y0_ctx* c) { RET(c, 0x409); }
-static void h_SetThreadLocale(y0_ctx* c) { RET(c, 1); }
-static void h_GetThreadUILanguage(y0_ctx* c) { RET(c, 0x409); }
-static void h_SetThreadUILanguage(y0_ctx* c) { RET(c, c->rcx ? c->rcx : 0x409); }
+static void h_GetUserDefaultLCID(y0_ctx* c) { RET(c, user_loc()->lcid); }
+static void h_GetSystemDefaultLCID(y0_ctx* c) { RET(c, user_loc()->lcid); }
+static void h_GetUserDefaultLangID(y0_ctx* c) { RET(c, user_loc()->lcid & 0xffff); }
+static void h_GetSystemDefaultLangID(y0_ctx* c) { RET(c, user_loc()->lcid & 0xffff); }
+static void h_GetUserDefaultUILanguage(y0_ctx* c) { RET(c, ui_loc()->lcid & 0xffff); }
+static void h_GetSystemDefaultUILanguage(y0_ctx* c) { RET(c, ui_loc()->lcid & 0xffff); }
+static void h_GetThreadLocale(y0_ctx* c) { RET(c, thread_lcid ? thread_lcid : user_loc()->lcid); }
+static void h_SetThreadLocale(y0_ctx* c) {
+    uint32_t l = (uint32_t)c->rcx;
+    const locdef* L = loc_by_lcid(l);
+    if (!L || l == 0x7f) { SETERR(87); RET(c, 0); return; }
+    thread_lcid = L->lcid;
+    RET(c, 1);
+}
+static void h_GetThreadUILanguage(y0_ctx* c) { RET(c, thread_ui ? thread_ui : ui_loc()->lcid & 0xffff); }
+static void h_SetThreadUILanguage(y0_ctx* c) {
+    uint32_t l = (uint32_t)c->rcx & 0xffff;
+    if (!l) { RET(c, thread_ui ? thread_ui : ui_loc()->lcid & 0xffff); return; }
+    const locdef* L = loc_by_lcid(l);
+    if (!L) { SETERR(87); RET(c, 0); return; }
+    thread_ui = L->lcid & 0xffff;
+    RET(c, thread_ui);
+}
 static int put_wstr(const char* s, uint16_t* out, int cap) {
     uint16_t w[128];
     int n = (int)k32_u2w(s, w, 128) + 1;
@@ -961,8 +1068,8 @@ static int put_wstr(const char* s, uint16_t* out, int cap) {
     memcpy(out, w, (size_t)n * 2);
     return n;
 }
-static void h_GetUserDefaultLocaleName(y0_ctx* c) { RET(c, (uint32_t)put_wstr("en-US", (uint16_t*)c->rcx, (int32_t)c->rdx)); }
-static void h_GetSystemDefaultLocaleName(y0_ctx* c) { RET(c, (uint32_t)put_wstr("en-US", (uint16_t*)c->rcx, (int32_t)c->rdx)); }
+static void h_GetUserDefaultLocaleName(y0_ctx* c) { RET(c, (uint32_t)put_wstr(user_loc()->name, (uint16_t*)c->rcx, (int32_t)c->rdx)); }
+static void h_GetSystemDefaultLocaleName(y0_ctx* c) { RET(c, (uint32_t)put_wstr(user_loc()->name, (uint16_t*)c->rcx, (int32_t)c->rdx)); }
 static void h_LCIDToLocaleName(y0_ctx* c) {
     const locdef* L = loc_by_lcid((uint32_t)c->rcx);
     if (!L) { SETERR(87); RET(c, 0); return; }
@@ -997,24 +1104,95 @@ static void enum_locales(y0_ctx* c, int mode) {
 static void h_EnumSystemLocalesA(y0_ctx* c) { enum_locales(c, 0); }
 static void h_EnumSystemLocalesW(y0_ctx* c) { enum_locales(c, 1); }
 static void h_EnumSystemLocalesEx(y0_ctx* c) { enum_locales(c, 2); }
-static void ui_langs(y0_ctx* c) {
-    static const uint16_t list[] = { 'e', 'n', '-', 'U', 'S', 0, 0 };
-    *(uint32_t*)c->rdx = 1;
+static const locdef* proc_ui[8];
+static int n_proc_ui;
+static void ui_langs(y0_ctx* c, int which) {
+    uint32_t flags = (uint32_t)c->rcx;
+    uint32_t* num = (uint32_t*)c->rdx;
+    uint16_t* buf = (uint16_t*)c->r8;
     uint32_t* len = (uint32_t*)c->r9;
-    if (!c->r8) { *len = 7; RET(c, 1); return; }
-    if (*len < 7) { *len = 7; SETERR(122); RET(c, 0); return; }
-    memcpy((void*)c->r8, list, sizeof list);
-    *len = 7;
+    if (!num || !len || (flags & 0xc) == 0xc || (buf && !*len) || (!buf && *len)) { SETERR(87); RET(c, 0); return; }
+    pthread_once(&user_once, user_init);
+    const locdef* const* list = ui_locdef;
+    int n = n_ui;
+    if (which == 1) { list = proc_ui; n = n_proc_ui; }
+    uint16_t out[512];
+    uint32_t k = 0;
+    for (int i = 0; i < n; i++) {
+        char b[16];
+        if (flags & 0x4) snprintf(b, sizeof b, "%04X", list[i]->lcid & 0xffff); else snprintf(b, sizeof b, "%s", list[i]->name);
+        k += (uint32_t)k32_u2w(b, out + k, 32) + 1;
+    }
+    if (!n) out[k++] = 0;
+    out[k++] = 0;
+    if (n) *num = (uint32_t)n;
+    if (!buf) { *len = k; SETERR(0); RET(c, 1); return; }
+    if (*len < k) { *len = k; SETERR(122); RET(c, 0); return; }
+    memcpy(buf, out, k * 2);
+    *len = k;
+    SETERR(0);
     RET(c, 1);
 }
-static void h_GetUserPreferredUILanguages(y0_ctx* c) { ui_langs(c); }
-static void h_GetThreadPreferredUILanguages(y0_ctx* c) { ui_langs(c); }
-static void h_GetProcessPreferredUILanguages(y0_ctx* c) { ui_langs(c); }
-static void h_GetSystemPreferredUILanguages(y0_ctx* c) { ui_langs(c); }
-static void h_SetProcessPreferredUILanguages(y0_ctx* c) { RET(c, 1); }
-static void h_SetThreadPreferredUILanguages(y0_ctx* c) { RET(c, 1); }
-static void h_GetUserGeoID(y0_ctx* c) { RET(c, 244); }
-static void h_GetGeoInfoW(y0_ctx* c) { RET(c, (uint32_t)put_wstr((uint32_t)c->rdx == 4 ? "US" : "USA", (uint16_t*)c->r8, (int32_t)c->r9)); }
+static void h_GetUserPreferredUILanguages(y0_ctx* c) { ui_langs(c, 0); }
+static void h_GetThreadPreferredUILanguages(y0_ctx* c) { ui_langs(c, 0); }
+static void h_GetProcessPreferredUILanguages(y0_ctx* c) { ui_langs(c, 1); }
+static void h_GetSystemPreferredUILanguages(y0_ctx* c) { ui_langs(c, 0); }
+static void set_ui(y0_ctx* c) {
+    uint32_t flags = (uint32_t)c->rcx;
+    const uint16_t* buf = (const uint16_t*)c->rdx;
+    if (!buf) { n_proc_ui = 0; if (c->r8) *(uint32_t*)c->r8 = 0; RET(c, 1); return; }
+    const locdef* got[8];
+    int n = 0;
+    for (const uint16_t* p = buf; *p && n < 8; p += k32_wlen(p) + 1) {
+        const locdef* L = NULL;
+        if (flags & 0x4) {
+            char b[16];
+            k32_w2u(p, b, sizeof b);
+            L = loc_by_lcid((uint32_t)strtoul(b, NULL, 16));
+        } else L = loc_by_name(p);
+        if (!L) { SETERR(87); RET(c, 0); return; }
+        got[n++] = L;
+    }
+    memcpy(proc_ui, got, sizeof(got[0]) * (size_t)n);
+    n_proc_ui = n;
+    if (c->r8) *(uint32_t*)c->r8 = (uint32_t)n;
+    RET(c, 1);
+}
+static void h_SetProcessPreferredUILanguages(y0_ctx* c) { set_ui(c); }
+static void h_SetThreadPreferredUILanguages(y0_ctx* c) { set_ui(c); }
+static uint32_t geo_of(const char* c2) {
+    for (size_t i = 0; i < sizeof geos / sizeof *geos; i++) if (!strcmp(geos[i].c2, c2)) return geos[i].geo;
+    return 39070;
+}
+static void h_GetUserGeoID(y0_ctx* c) {
+    uint32_t cls = (uint32_t)c->rcx;
+    if (cls != 16) { RET(c, (uint32_t)-1); return; }
+    RET(c, geo_of(user_loc()->c2));
+}
+static void h_GetUserDefaultGeoName(y0_ctx* c) { RET(c, (uint32_t)put_wstr(user_loc()->c2, (uint16_t*)c->rcx, (int32_t)c->rdx)); }
+static void h_GetGeoInfoW(y0_ctx* c) {
+    uint32_t id = (uint32_t)c->rcx, type = (uint32_t)c->rdx;
+    const locdef* L = NULL;
+    for (size_t g = 0; g < sizeof geos / sizeof *geos && !L; g++)
+        if (geos[g].geo == id)
+            for (size_t i = 0; i + 1 < NLOCS; i++) if (!strcmp(locs[i].c2, geos[g].c2)) { L = &locs[i]; break; }
+    if (!L) { SETERR(87); RET(c, 0); return; }
+    char b[64];
+    switch (type) {
+    case 1: snprintf(b, sizeof b, "%u", id); break;
+    case 4: snprintf(b, sizeof b, "%s", L->c2); break;
+    case 5: snprintf(b, sizeof b, "%s", L->c3); break;
+    case 6: snprintf(b, sizeof b, "%s", L->name); break;
+    case 7: snprintf(b, sizeof b, "%08x", L->lcid); break;
+    case 8: case 9: snprintf(b, sizeof b, "%s", L->ctry); break;
+    case 15: snprintf(b, sizeof b, "%s", L->intl); break;
+    case 16: snprintf(b, sizeof b, "%s", L->cur); break;
+    case 17: snprintf(b, sizeof b, "%s", L->c2); break;
+    case 18: snprintf(b, sizeof b, "%u", id); break;
+    default: SETERR(1004); RET(c, 0); return;
+    }
+    RET(c, (uint32_t)put_wstr(b, (uint16_t*)c->r8, (int32_t)c->r9));
+}
 static void h_IsValidLanguageGroup(y0_ctx* c) { RET(c, 1); }
 static void h_NormalizeString(y0_ctx* c) {
     const uint16_t* s = (const uint16_t*)c->rdx;
@@ -1032,7 +1210,22 @@ static void h_NormalizeString(y0_ctx* c) {
     CFRelease(m);
     RET(c, (uint32_t)l);
 }
-static void h_IsNormalizedString(y0_ctx* c) { RET(c, 1); }
+static void h_IsNormalizedString(y0_ctx* c) {
+    const uint16_t* s = (const uint16_t*)c->rdx;
+    int n = (int32_t)c->r8;
+    uint32_t form = (uint32_t)c->rcx;
+    if (!s || (form != 1 && form != 2 && form != 5 && form != 6)) { SETERR(87); RET(c, 0); return; }
+    if (n < 0) n = (int)k32_wlen(s);
+    CFMutableStringRef m = CFStringCreateMutable(NULL, 0);
+    CFStringAppendCharacters(m, (const UniChar*)s, n);
+    CFStringNormalize(m, form == 1 ? kCFStringNormalizationFormC : form == 2 ? kCFStringNormalizationFormD : form == 5 ? kCFStringNormalizationFormKC : kCFStringNormalizationFormKD);
+    CFIndex l = CFStringGetLength(m);
+    int same = l == n;
+    for (CFIndex i = 0; same && i < l; i++) same = CFStringGetCharacterAtIndex(m, i) == s[i];
+    CFRelease(m);
+    SETERR(0);
+    RET(c, same);
+}
 
 static int days_in(int y, int m) {
     static const int d[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
@@ -1475,7 +1668,7 @@ const y0_export y0_k32nls_exports[] = {
     X(LCIDToLocaleName) X(LocaleNameToLCID) X(IsValidLocale) X(IsValidLocaleName) X(ResolveLocaleName) X(EnumSystemLocalesA)
     X(EnumSystemLocalesW) X(EnumSystemLocalesEx) X(GetUserPreferredUILanguages) X(GetThreadPreferredUILanguages)
     X(GetProcessPreferredUILanguages) X(GetSystemPreferredUILanguages) X(SetProcessPreferredUILanguages) X(SetThreadPreferredUILanguages)
-    X(GetUserGeoID) X(GetGeoInfoW) X(IsValidLanguageGroup) X(NormalizeString) X(IsNormalizedString) X(GetDateFormatA) X(GetTimeFormatA)
+    X(GetUserGeoID) X(GetUserDefaultGeoName) X(GetGeoInfoW) X(IsValidLanguageGroup) X(NormalizeString) X(IsNormalizedString) X(GetDateFormatA) X(GetTimeFormatA)
     X(GetDateFormatW) X(GetTimeFormatW) X(GetDateFormatEx) X(GetTimeFormatEx) X(GetNumberFormatA) X(GetNumberFormatW) X(GetNumberFormatEx)
     X(GetCurrencyFormatW) X(GetCurrencyFormatEx) X(FormatMessageA) X(FormatMessageW) X(VerLanguageNameW) X(VerLanguageNameA)
     { "version", "VerLanguageNameW", h_VerLanguageNameW }, { "version", "VerLanguageNameA", h_VerLanguageNameA },
