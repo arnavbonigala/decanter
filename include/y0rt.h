@@ -517,6 +517,69 @@ Y0I y0_xmm y0_pclmulqdq(y0_xmm a, y0_xmm b, int imm) {
     y0_xmm r; memcpy(&r, &p, 16); return r;
 }
 
+Y0I int y0_pstr_len(y0_xmm v, int n, int wide) {
+    for (int i = 0; i < n; i++) if (wide ? !v.w[i] : !v.b[i]) return i;
+    return n;
+}
+Y0I int y0_pstr_el(y0_xmm v, int i, int fmt) {
+    switch (fmt) { case 0: return v.b[i]; case 1: return v.w[i]; case 2: return v.sb[i]; default: return v.sw[i]; }
+}
+Y0I void y0_pcmpstr(y0_ctx *c, y0_xmm a, y0_xmm b, int imm, int expl, int w64, int mask) {
+    int fmt = imm & 3, wide = fmt & 1, n = wide ? 8 : 16, agg = (imm >> 2) & 3, pol = (imm >> 4) & 3;
+    int la, lb;
+    if (expl) {
+        int64_t ra = w64 ? (int64_t)c->rax : (int64_t)(int32_t)c->rax, rd = w64 ? (int64_t)c->rdx : (int64_t)(int32_t)c->rdx;
+        if (ra < 0) ra = -ra;
+        if (rd < 0) rd = -rd;
+        la = ra > n || ra < 0 ? n : (int)ra;
+        lb = rd > n || rd < 0 ? n : (int)rd;
+    } else {
+        la = y0_pstr_len(a, n, wide);
+        lb = y0_pstr_len(b, n, wide);
+    }
+    uint32_t r1 = 0;
+    for (int j = 0; j < n; j++) {
+        int bit = 0;
+        if (agg == 0) {
+            for (int i = 0; i < n && !bit; i++) bit = i < la && j < lb && y0_pstr_el(a, i, fmt) == y0_pstr_el(b, j, fmt);
+        } else if (agg == 1) {
+            for (int i = 0; i + 1 < n && !bit; i += 2) {
+                int v = y0_pstr_el(b, j, fmt);
+                int ge = i < la && j < lb && v >= y0_pstr_el(a, i, fmt);
+                int le = i + 1 < la && j < lb && v <= y0_pstr_el(a, i + 1, fmt);
+                bit = ge && le;
+            }
+        } else if (agg == 2) {
+            bit = (j >= la && j >= lb) ? 1 : (j < la && j < lb) ? y0_pstr_el(a, j, fmt) == y0_pstr_el(b, j, fmt) : 0;
+        } else {
+            bit = 1;
+            for (int i = 0; i < n - j && bit; i++) {
+                int k = j + i;
+                int av = i < la, bv = k < lb;
+                bit = !av ? 1 : !bv ? 0 : y0_pstr_el(a, i, fmt) == y0_pstr_el(b, k, fmt);
+            }
+        }
+        r1 |= (uint32_t)bit << j;
+    }
+    uint32_t all = (1u << n) - 1, r2 = r1;
+    if (pol == 1) r2 = ~r1 & all;
+    else if (pol == 3) r2 = (r1 ^ ((1u << lb) - 1)) & all;
+    c->rflags &= ~(uint64_t)(Y0_CF | Y0_ZF | Y0_SF | Y0_OF | Y0_AF | Y0_PF);
+    c->fundef = 0;
+    if (r2) c->rflags |= Y0_CF;
+    if (lb < n) c->rflags |= Y0_ZF;
+    if (la < n) c->rflags |= Y0_SF;
+    if (r2 & 1) c->rflags |= Y0_OF;
+    if (!mask) {
+        c->rcx = !r2 ? (uint64_t)n : (imm & 0x40) ? (uint64_t)(31 - __builtin_clz(r2)) : (uint64_t)__builtin_ctz(r2);
+        return;
+    }
+    y0_xmm m = { 0 };
+    if (imm & 0x40) {
+        for (int j = 0; j < n; j++) if ((r2 >> j) & 1) { if (wide) m.w[j] = 0xffff; else m.b[j] = 0xff; }
+    } else m.d[0] = r2;
+    c->xmm[0] = m;
+}
 Y0I uint16_t y0_f2h(float f, int rm) {
     int o = fegetround();
     fesetround(rm == 0 ? FE_TONEAREST : rm == 1 ? FE_DOWNWARD : rm == 2 ? FE_UPWARD : FE_TOWARDZERO);

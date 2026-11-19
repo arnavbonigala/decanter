@@ -1305,6 +1305,13 @@ class Lifter:
             else:
                 emit(f"Y0_ST(y0_xmm,{self.addr(d, insn)},c->xmm[{XMM[s.reg]}]);")
             return out
+        if m in ("pcmpistri", "pcmpistrm", "pcmpestri", "pcmpestrm"):
+            expl = 1 if "estr" in m else 0
+            raw = bytes(insn.bytes)
+            pre = raw[:raw.index(0x0f)] if 0x0f in raw else b""
+            w64 = 1 if any(0x48 <= x <= 0x4f for x in pre) else 0
+            emit(f"y0_pcmpstr(c,{rx(ops[0])},{ld_xmm_or_mem(ops[1])},{ops[2].imm & 0xff},{expl},{w64},{1 if m.endswith('m') else 0});")
+            return out
         if m in ("dpps", "dppd"):
             imm = ops[2].imm
             d = rx(ops[0])

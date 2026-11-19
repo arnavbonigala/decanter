@@ -312,6 +312,10 @@ def native_snippets():
         s += [f"dpps xmm0, xmm1, {imm}", f"vdpps xmm2, xmm3, xmm4, {imm}"]
     for imm in (0x33, 0x31, 0x12, 0x20):
         s += [f"dppd xmm0, xmm1, {imm}", f"dppd xmm5, xmmword ptr [rcx+16], {imm}"]
+    for imm in (0x00, 0x04, 0x08, 0x0c, 0x01, 0x10, 0x30, 0x40, 0x1a, 0x3a, 0x45, 0x0d, 0x02, 0x6c):
+        s += [f"pcmpistri xmm0, xmm1, {imm}", f"pcmpistrm xmm2, xmm3, {imm}", f"pcmpistri xmm4, xmmword ptr [rcx+16], {imm}",
+              f"mov eax, 5\nmov edx, 9\npcmpestri xmm0, xmm1, {imm}", f"mov eax, -3\nmov edx, 20\npcmpestrm xmm5, xmm6, {imm}",
+              f"mov rax, 7\nmov rdx, -2\npcmpestri xmm1, xmm2, {imm}", "pxor xmm7, xmm7\nmovss xmm7, xmm1\n" + f"pcmpistri xmm0, xmm7, {imm}"]
     s += ["movbe ax, word ptr [rcx+2]", "movbe word ptr [rcx+2], si", "crc32 eax, si", "crc32 eax, sil", "crc32 rax, sil", "crc32 eax, word ptr [rcx+2]"]
     return s
 
