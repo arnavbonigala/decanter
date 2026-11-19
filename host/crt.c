@@ -383,6 +383,14 @@ static void std_init(void) {
     stdf[2] = (cfile){ stderr, 0, 1, 0, 0, -1, { 0 } };
 }
 static cfile* CF(uint64_t p) { pthread_once(&std_once, std_init); return (cfile*)p; }
+static void h__get_stream_buffer_pointers(y0_ctx* c) {
+    cfile* f = (cfile*)c->rcx;
+    if (!f) { RET(c, 22); return; }
+    if (c->rdx) *(uint64_t*)c->rdx = (uint64_t)&f->pad[0];
+    if (c->r8) *(uint64_t*)c->r8 = (uint64_t)&f->pad[8];
+    if (c->r9) *(uint64_t*)c->r9 = (uint64_t)&f->pad[16];
+    RET(c, 0);
+}
 static void h___acrt_iob_func(y0_ctx* c) { pthread_once(&std_once, std_init); RET(c, (uint32_t)c->rcx < 3 ? &stdf[c->rcx] : NULL); }
 static void h___iob_func(y0_ctx* c) { pthread_once(&std_once, std_init); RET(c, stdf); }
 static void track(cfile* f, int add) {
@@ -2359,6 +2367,148 @@ static void h___CxxFrameHandler3(y0_ctx* c) {
     RET(c, 1);
 }
 static void h___CxxFrameHandler(y0_ctx* c) { h___CxxFrameHandler3(c); }
+static uint32_t fh4_u(const uint8_t** b) {
+    const uint8_t* p = *b;
+    uint32_t r;
+    if (!(p[0] & 1)) { r = p[0] >> 1; p += 1; }
+    else if ((p[0] & 3) == 1) { r = (p[0] >> 2) | ((uint32_t)p[1] << 6); p += 2; }
+    else if ((p[0] & 7) == 3) { r = (p[0] >> 3) | ((uint32_t)p[1] << 5) | ((uint32_t)p[2] << 13); p += 3; }
+    else if ((p[0] & 15) == 7) { r = (p[0] >> 4) | ((uint32_t)p[1] << 4) | ((uint32_t)p[2] << 12) | ((uint32_t)p[3] << 20); p += 4; }
+    else { memcpy(&r, p + 1, 4); p += 5; }
+    *b = p;
+    return r;
+}
+static uint32_t fh4_rva(const uint8_t** b) { uint32_t r; memcpy(&r, *b, 4); *b += 4; return r; }
+typedef struct { uint8_t hdr; uint32_t unwind_map, try_map, ip_map, frame; } fh4_info;
+static void fh4_read_info(const uint8_t* p, fh4_info* fi) {
+    memset(fi, 0, sizeof *fi);
+    fi->hdr = *p++;
+    if (fi->hdr & 4) fh4_u(&p);
+    if (fi->hdr & 8) fi->unwind_map = fh4_rva(&p);
+    if (fi->hdr & 16) fi->try_map = fh4_rva(&p);
+    fi->ip_map = fh4_rva(&p);
+    if (fi->hdr & 1) fi->frame = fh4_u(&p);
+}
+static int fh4_ipstate(const fh4_info* fi, uint64_t base, uint64_t fstart, uint64_t pc) {
+    const uint8_t* p = (const uint8_t*)(base + fi->ip_map);
+    if (fi->hdr & 2) {
+        uint32_t n = fh4_u(&p), map = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t fn = fh4_rva(&p), m = fh4_rva(&p);
+            if (base + fn == fstart) map = m;
+        }
+        if (!map) return -1;
+        p = (const uint8_t*)(base + map);
+    }
+    uint32_t n = fh4_u(&p), off = 0;
+    int st = -1;
+    for (uint32_t i = 0; i < n; i++) {
+        off += fh4_u(&p);
+        if (off > pc - fstart) break;
+        st = (int)fh4_u(&p) - 1;
+    }
+    return st;
+}
+typedef struct { int prev; uint8_t type; uint32_t action, obj; } fh4_uw;
+static int fh4_unwind_map(const fh4_info* fi, uint64_t base, fh4_uw** out) {
+    *out = NULL;
+    if (!fi->unwind_map) return 0;
+    const uint8_t* p = (const uint8_t*)(base + fi->unwind_map);
+    uint32_t n = fh4_u(&p);
+    const uint8_t* start = p;
+    fh4_uw* e = calloc(n ? n : 1, sizeof *e);
+    uint32_t* at = calloc(n ? n : 1, 4);
+    for (uint32_t i = 0; i < n; i++) {
+        at[i] = (uint32_t)(p - start);
+        uint32_t v = fh4_u(&p), back = v >> 2;
+        e[i].type = v & 3;
+        e[i].prev = -1;
+        if (back) for (uint32_t k = 0; k < i; k++) if (at[k] == at[i] - back) e[i].prev = (int)k;
+        if (e[i].type) { e[i].action = fh4_rva(&p); if (e[i].type != 3) e[i].obj = fh4_u(&p); }
+    }
+    free(at);
+    *out = e;
+    return (int)n;
+}
+static void fh4_unwind_to(y0_ctx* c, const fh4_info* fi, uint64_t base, uint64_t frame, int cur, int target) {
+    fh4_uw* e;
+    int n = fh4_unwind_map(fi, base, &e);
+    while (cur > target && cur >= 0 && cur < n) {
+        fh4_uw u = e[cur];
+        cur = u.prev;
+        if (!u.type || !u.action) continue;
+        if (u.type == 3) { uint64_t a[2] = { frame, frame }; y0_guest_call(c, base + u.action, 2, a); continue; }
+        uint64_t obj = frame + u.obj;
+        if (u.type == 2) obj = *(uint64_t*)obj;
+        uint64_t a[1] = { obj };
+        y0_guest_call(c, base + u.action, 1, a);
+    }
+    free(e);
+}
+static void h___CxxFrameHandler4(y0_ctx* c) {
+    uint8_t* rec = (uint8_t*)c->rcx;
+    uint64_t frame = c->rdx;
+    uint64_t* dc = (uint64_t*)c->r9;
+    uint64_t pc = dc[0], base = dc[1];
+    uint64_t fstart = base + *(const uint32_t*)dc[2];
+    fh4_info fi;
+    fh4_read_info((const uint8_t*)(base + *(const uint32_t*)dc[7]), &fi);
+    uint32_t flags = *(uint32_t*)(rec + 4), code = *(uint32_t*)rec;
+    int ip = fh4_ipstate(&fi, base, fstart, pc);
+    uint64_t est = (fi.hdr & 1) ? *(uint64_t*)(frame + fi.frame) : frame;
+    if (flags & 6) {
+        if (!(flags & 0x20)) fh4_unwind_to(c, &fi, base, est, ip, -1);
+        RET(c, 1);
+        return;
+    }
+    const uint64_t* prm = (const uint64_t*)(rec + 32);
+    if (code != CXX_CODE || *(uint32_t*)(rec + 24) < 3 || (prm[0] - 0x19930520u) > 2 || !prm[2] || !fi.try_map) { RET(c, 1); return; }
+    uint64_t obj = prm[1], ti = prm[2], tbase = *(uint32_t*)(rec + 24) >= 4 ? prm[3] : 0;
+    const uint8_t* tp = (const uint8_t*)(base + fi.try_map);
+    uint32_t ntry = fh4_u(&tp);
+    for (uint32_t i = 0; i < ntry; i++) {
+        int low = (int)fh4_u(&tp), high = (int)fh4_u(&tp);
+        fh4_u(&tp);
+        uint32_t harr = fh4_rva(&tp);
+        if (ip < low || ip > high) continue;
+        const uint8_t* hp = (const uint8_t*)(base + harr);
+        uint32_t nh = fh4_u(&hp);
+        for (uint32_t k = 0; k < nh; k++) {
+            uint8_t hh = *hp++;
+            fh3_handler h = { 0 };
+            if (hh & 1) h.adj = fh4_u(&hp);
+            if (hh & 2) h.type = fh4_rva(&hp);
+            if (hh & 4) h.catch_obj = (int32_t)fh4_u(&hp);
+            h.handler = fh4_rva(&hp);
+            uint64_t cont[2] = { 0, 0 };
+            int ncont = (hh >> 4) & 3;
+            for (int q = 0; q < ncont && q < 2; q++) cont[q] = (hh & 8) ? base + fh4_rva(&hp) : fstart + fh4_u(&hp);
+            const cxx_ctype* ct = cxx_match(&h, base, ti, tbase);
+            if (!ct) continue;
+            int depth = y0_eh_depth() - 1;
+            cxx_build_catch_obj(c, &h, base, ct, tbase, obj, est);
+            uint8_t* fctx = malloc(0x4d0);
+            if (!y0_unwind_frames(c, rec, frame, est, fctx)) y0_fatal("C++ catch: could not unwind to frame %llx", (unsigned long long)est);
+            fh4_unwind_to(c, &fi, base, est, ip, low);
+            cur_cxx saved = cxx_cur;
+            cxx_cur = (cur_cxx){ obj, ti, tbase };
+            cxx_uncaught--;
+            cur_exc = (uint64_t)rec;
+            y0_cont_push(fctx);
+            uint64_t a[2] = { est, est };
+            uint64_t r = y0_guest_call(c, base + h.handler, 2, a);
+            y0_cont_pop();
+            uint64_t contaddr = ncont ? (ncont > 1 && r == 1 ? cont[1] : cont[0]) : r;
+            uint32_t dtor = ((const uint32_t*)ti)[1];
+            if (dtor) { uint64_t d[1] = { obj }; y0_guest_call(c, tbase + dtor, 1, d); }
+            cxx_cur = saved;
+            cur_exc = 0;
+            y0_resume_ctx(c, fctx, contaddr, depth);
+        }
+    }
+    RET(c, 1);
+}
+static void h___AdjustPointer(y0_ctx* c) { RET(c, adjust_ptr(c->rcx, (const cxx_ctype*)(c->rdx - 8))); }
 static void h___std_terminate(y0_ctx* c) { fprintf(stderr, "terminate called\n"); finish(3); }
 static void h___uncaught_exceptions(y0_ctx* c) { RET(c, cxx_uncaught > 0 ? cxx_uncaught : 0); }
 static void h___uncaught_exception(y0_ctx* c) { RET(c, cxx_uncaught > 0); }
@@ -2535,6 +2685,71 @@ uint64_t y0_crt_data(const char* dll, const char* name) {
     if (!strcmp(name, "_daylight")) { tzfill(); return (uint64_t)&tz_daylight; }
     return 0;
 }
+static void h____lc_locale_name_func(y0_ctx* c) { static uint64_t names[6]; RET(c, names); }
+static void h_lgammal(y0_ctx* c) { RETD(c, lgamma(XD(c, 0))); }
+static void h__invoke_watson(y0_ctx* c) { fprintf(stderr, "[y0 crt] _invoke_watson\n"); finish(3); }
+static void h___strncnt(y0_ctx* c) { RET(c, c->rcx ? strnlen((const char*)c->rcx, (size_t)c->rdx) : 0); }
+static const char* const day_names[] = { "Sun", "Sunday", "Mon", "Monday", "Tue", "Tuesday", "Wed", "Wednesday", "Thu", "Thursday", "Fri", "Friday", "Sat", "Saturday" };
+static const char* const mon_names[] = { "Jan", "January", "Feb", "February", "Mar", "March", "Apr", "April", "May", "May", "Jun", "June", "Jul", "July", "Aug", "August", "Sep", "September", "Oct", "October", "Nov", "November", "Dec", "December" };
+static void* name_list(const char* const* v, int n, int wide) {
+    size_t len = 1;
+    for (int i = 0; i < n; i++) len += strlen(v[i]) + 1;
+    uint8_t* out = malloc(len * (wide ? 2 : 1));
+    size_t k = 0;
+    for (int i = 0; i < n; i++) {
+        const char* p = v[i];
+        if (wide) ((wch*)out)[k++] = ':'; else out[k++] = ':';
+        for (; *p; p++) { if (wide) ((wch*)out)[k++] = (wch)*p; else out[k++] = (uint8_t)*p; }
+    }
+    if (wide) ((wch*)out)[k] = 0; else out[k] = 0;
+    return out;
+}
+static void h__Getdays(y0_ctx* c) { RET(c, name_list(day_names, 14, 0)); }
+static void h__Getmonths(y0_ctx* c) { RET(c, name_list(mon_names, 24, 0)); }
+static void h__W_Getdays(y0_ctx* c) { RET(c, name_list(day_names, 14, 1)); }
+static void h__W_Getmonths(y0_ctx* c) { RET(c, name_list(mon_names, 24, 1)); }
+static void* tnames(void) {
+    static const char* const ampm[] = { "AM", "PM" }, * const fmts[] = { "MM/dd/yy", "dddd, MMMM dd, yyyy", "HH:mm:ss" };
+    const char* nar[43];
+    int k = 0;
+    for (int i = 0; i < 7; i++) nar[k++] = day_names[2 * i];
+    for (int i = 0; i < 7; i++) nar[k++] = day_names[2 * i + 1];
+    for (int i = 0; i < 12; i++) nar[k++] = mon_names[2 * i];
+    for (int i = 0; i < 12; i++) nar[k++] = mon_names[2 * i + 1];
+    nar[k++] = ampm[0]; nar[k++] = ampm[1];
+    for (int i = 0; i < 3; i++) nar[k++] = fmts[i];
+    size_t strs = 0;
+    for (int i = 0; i < 43; i++) strs += (strlen(nar[i]) + 1) * 3;
+    size_t hdr = 43 * 8 + 8 + 44 * 8;
+    uint8_t* b = calloc(1, hdr + strs + 16);
+    uint64_t* np = (uint64_t*)b;
+    int32_t* ints = (int32_t*)(b + 43 * 8);
+    uint64_t* wp = (uint64_t*)(b + 43 * 8 + 8);
+    uint8_t* sp = b + hdr;
+    ints[0] = 1;
+    ints[1] = 1;
+    for (int i = 0; i < 43; i++) {
+        size_t l = strlen(nar[i]) + 1;
+        memcpy(sp, nar[i], l);
+        np[i] = (uint64_t)sp;
+        sp += l;
+    }
+    sp = (uint8_t*)(((uint64_t)sp + 1) & ~1ull);
+    for (int i = 0; i < 43; i++) {
+        wch* w = (wch*)sp;
+        size_t l = strlen(nar[i]);
+        for (size_t q = 0; q <= l; q++) w[q] = (wch)(uint8_t)nar[i][q];
+        wp[i] = (uint64_t)w;
+        sp += (l + 1) * 2;
+    }
+    static const wch en[] = { 'e', 'n', '-', 'U', 'S', 0 };
+    wp[43] = (uint64_t)en;
+    return b;
+}
+static void h__Gettnames(y0_ctx* c) { RET(c, tnames()); }
+static void h__W_Gettnames(y0_ctx* c) { RET(c, tnames()); }
+static void h__Strftime(y0_ctx* c) { h_strftime(c); }
+static void h__Wcsftime(y0_ctx* c) { h_wcsftime(c); }
 #define E(n) { "ucrtbase", #n, h_##n },
 const y0_export y0_crt_exports[] = {
     E(_errno) E(__doserrno) E(_get_errno) E(_set_errno) E(strerror) E(strerror_s) E(_wcserror) E(perror)
@@ -2598,7 +2813,7 @@ const y0_export y0_crt_exports[] = {
     E(_stat64i32) E(_stat64) E(_stat32) E(_stat32i64) E(_wstat64i32) E(_wstat64) E(_wstat32) E(_fstat64i32) E(_fstat64)
     E(_fstat32) E(_access) E(_access_s) E(_waccess) E(_waccess_s) E(remove) E(_unlink) E(_mkdir) E(_rmdir) E(rename) E(_chmod)
     E(_wremove) E(_wunlink) E(_wmkdir) E(_wrmdir) E(_wrename) E(_wchmod) E(_getcwd) E(_wgetcwd) E(_getdrive)
-    E(_chdir) E(_wchdir) E(_fullpath) E(_wfullpath) E(_assert) E(_wassert) E(_findclose)
+    E(_get_stream_buffer_pointers) E(_chdir) E(_wchdir) E(_fullpath) E(_wfullpath) E(_assert) E(_wassert) E(_findclose)
     E(_findfirst32) E(_findnext32) E(_wfindfirst32) E(_wfindnext32) E(_findfirst32i64) E(_findnext32i64) E(_wfindfirst32i64)
     E(_wfindnext32i64) E(_findfirst64i32) E(_findnext64i32) E(_wfindfirst64i32) E(_wfindnext64i32) E(_findfirst64)
     E(_findnext64) E(_wfindfirst64) E(_wfindnext64) E(_findfirst) E(_findnext) E(_wfindfirst) E(_wfindnext)
@@ -2606,7 +2821,8 @@ const y0_export y0_crt_exports[] = {
     E(_setjmp) E(__intrinsic_setjmp) E(_setjmpex) E(__intrinsic_setjmpex) E(setjmp) E(longjmp)
     E(__C_specific_handler) E(__current_exception) E(__current_exception_context) E(__processing_throw)
     E(__std_type_info_destroy_list) E(__std_type_info_compare) E(__std_type_info_hash) E(__std_type_info_name)
-    E(__std_exception_copy) E(__std_exception_destroy) E(_CxxThrowException) E(__CxxFrameHandler3) E(__CxxFrameHandler)
+    E(__std_exception_copy) E(__std_exception_destroy) E(_CxxThrowException) E(__CxxFrameHandler3) E(__CxxFrameHandler) E(__CxxFrameHandler4) E(__AdjustPointer)
+    E(___lc_locale_name_func) E(lgammal) E(_invoke_watson) E(__strncnt) E(_Getdays) E(_Getmonths) E(_W_Getdays) E(_W_Getmonths) E(_Gettnames) E(_W_Gettnames) E(_Strftime) E(_Wcsftime)
     E(__std_terminate) E(__uncaught_exceptions) E(__uncaught_exception)
     E(_beginthreadex) E(_beginthread) E(_endthreadex) E(_endthread) E(system)
     E(acos) E(asin) E(atan) E(ceil) E(cos) E(cosh) E(exp) E(fabs) E(floor) E(log) E(log10) E(sin) E(sinh) E(sqrt) E(tan) E(tanh)
