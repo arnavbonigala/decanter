@@ -560,13 +560,35 @@ static uint64_t fake_base(void) {
     }
     return (uint64_t)fake_module;
 }
+#define MAXFAKE 256
+static uint8_t (*fake_mods)[0x1000];
+static char fake_names[MAXFAKE][48];
+static int nfake;
+static pthread_mutex_t fake_lk = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t fake_for(const char* stem) {
+    if (!strcmp(stem, "kernel32")) return fake_base();
+    pthread_mutex_lock(&fake_lk);
+    for (int i = 0; i < nfake; i++) if (!strcmp(fake_names[i], stem)) { pthread_mutex_unlock(&fake_lk); return (uint64_t)fake_mods[i]; }
+    if (!fake_mods) fake_mods = mmap(NULL, (size_t)MAXFAKE * 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (nfake >= MAXFAKE) y0_fatal("too many distinct system DLL handles");
+    fake_base();
+    memcpy(fake_mods[nfake], fake_module, 0x1000);
+    snprintf(fake_names[nfake], sizeof fake_names[nfake], "%s", stem);
+    uint64_t r = (uint64_t)fake_mods[nfake++];
+    pthread_mutex_unlock(&fake_lk);
+    return r;
+}
+static const char* fake_name(uint64_t h) {
+    if (h == (uint64_t)fake_module) return "kernel32";
+    if (!fake_mods || h < (uint64_t)fake_mods || h >= (uint64_t)fake_mods + (uint64_t)nfake * 0x1000 || (h & 0xfff)) return NULL;
+    return fake_names[(h - (uint64_t)fake_mods) / 0x1000];
+}
 static uint8_t steam_module[0x1000] __attribute__((aligned(4096)));
 static uint64_t steam_base(void) {
     if (!steam_module[0]) { fake_base(); memcpy(steam_module, fake_module, sizeof steam_module); }
     return (uint64_t)steam_module;
 }
-static void steam_zero(y0_ctx* c) { RET(c, 0); }
-static void steam_init_flat(y0_ctx* c) { RET(c, 2); }
+y0_hostfn y0_steam_proc(const char* name);
 static const char* const known_dlls[] = { "kernel32", "kernelbase", "ntdll", "user32", "gdi32", "advapi32", "shell32", "ole32", "oleaut32",
                                           "ws2_32", "winmm", "version", "shlwapi", "dbghelp", "imm32", "setupapi", "hid", "crypt32", "bcrypt",
                                           "winhttp", "wininet", "iphlpapi", "secur32", "psapi", "dwmapi", "uxtheme", "comctl32", "comdlg32",
@@ -574,6 +596,7 @@ static const char* const known_dlls[] = { "kernel32", "kernelbase", "ntdll", "us
                                           "d3dcompiler_43", "xaudio2_7", "xaudio2_8", "xaudio2_9", "mfplat", "userenv", "wintrust", "rpcrt4", "dsound", "cfgmgr32", "msimg32",
                                           "vcruntime140", "vcruntime140_1", "msvcrt" };
 uint64_t y0_module_load(const char* name);
+int y0_module_mapped(const char* name);
 uint64_t y0_module_handle(const char* name);
 int y0_module_free(uint64_t base);
 uint64_t y0_module_proc(uint64_t base, const char* name, uint32_t ord);
@@ -605,7 +628,7 @@ static uint64_t module_for(const char* name) {
     }
     if (!strcmp(stem, "steam_api64") || !strcmp(stem, "steam_api")) return steam_base();
     if (!found) { SETERR(126); return 0; }
-    return fake_base();
+    return !strncmp(stem, "api-ms-win-", 11) || !strncmp(stem, "ext-ms-win-", 11) ? fake_base() : fake_for(stem);
 }
 static void h_GetModuleHandleA(y0_ctx* c) { RET(c, module_for((const char*)c->rcx)); }
 static void h_GetModuleHandleW(y0_ctx* c) {
@@ -620,7 +643,11 @@ static void module_ex(y0_ctx* c, const char* name) {
         uint64_t a = c->rdx;
         r = y0_module_of(a);
         if (!r) SETERR(126);
-    } else r = module_for(name);
+    } else {
+        r = module_for(name);
+        if (!r) SETERR(126);
+    }
+    if (r && !(fl & 2)) { void y0_module_addref(uint64_t base, int pin); y0_module_addref(r, fl & 1); }
     if (c->r8) *(uint64_t*)c->r8 = r;
     RET(c, r != 0);
 }
@@ -633,6 +660,12 @@ static void h_GetModuleHandleExW(y0_ctx* c) {
 static const char* module_path(uint64_t h, char* buf) {
     if (!h || h == y0_main.image_base) return exe_path;
     if (h == (uint64_t)fake_module) return "C:\\Windows\\System32\\KERNEL32.DLL";
+    const char* fn = fake_name(h);
+    if (fn) {
+        snprintf(buf, 1100, "C:\\Windows\\System32\\%s.dll", fn);
+        for (char* q = buf + 20; *q; q++) if (*q >= 'a' && *q <= 'z') *q -= 32;
+        return buf;
+    }
     const char* n = y0_module_name(h);
     if (!n) return NULL;
     const char* sl = strrchr(exe_path, '\\');
@@ -694,7 +727,7 @@ static void h_K32EnumProcessModules(y0_ctx* c) {
     RET(c, 1);
 }
 static void h_K32EnumProcessModulesEx(y0_ctx* c) { h_K32EnumProcessModules(c); }
-static int module_known(uint64_t h) { return h == y0_main.image_base || h == (uint64_t)fake_module || y0_is_module(h); }
+static int module_known(uint64_t h) { return h == y0_main.image_base || fake_name(h) || y0_is_module(h); }
 static void h_K32GetModuleInformation(y0_ctx* c) {
     if (!own_process(c->rcx)) { RET(c, 0); return; }
     if ((uint32_t)ARG(c, 3) < 24) { SETERR(122); RET(c, 0); return; }
@@ -751,8 +784,7 @@ static void h_GetProcAddress(y0_ctx* c) {
         return;
     }
     if (c->rcx == (uint64_t)steam_module && name) {
-        int flat = !strcmp(name, "SteamAPI_InitFlat") || !strcmp(name, "SteamInternal_SteamAPI_Init");
-        RET(c, y0_thunk_new("steam_api64", name, flat ? steam_init_flat : steam_zero));
+        RET(c, y0_thunk_new("steam_api64", name, y0_steam_proc(name)));
         return;
     }
     if (c->rcx == y0_main.image_base) {
@@ -761,9 +793,19 @@ static void h_GetProcAddress(y0_ctx* c) {
         RET(c, r);
         return;
     }
-    if (!name) { SETERR(127); RET(c, 0); return; }
     size_t n;
     const y0_export* ex = y0_exports(&n);
+    if (!name) {
+        const char* fn = fake_name(c->rcx);
+        char ord[16];
+        snprintf(ord, sizeof ord, "#%u", (unsigned)(uint16_t)c->rdx);
+        for (size_t i = 0; fn && i < n; i++)
+            if (!strcasecmp(ex[i].dll, fn) && !strcmp(ex[i].name, ord)) { RET(c, y0_thunk_for(ex[i].dll, ord)); return; }
+        y0_log("GetProcAddress(%s, ordinal %u) not available", fn ? fn : "?", (unsigned)(uint16_t)c->rdx);
+        SETERR(127);
+        RET(c, 0);
+        return;
+    }
     for (size_t i = 0; i < n; i++)
         if (!strcmp(ex[i].name, name)) { RET(c, y0_thunk_for(ex[i].dll, name)); return; }
     if (!strncmp(name, "__vcrt_", 7))
@@ -776,6 +818,7 @@ static void h_GetProcAddress(y0_ctx* c) {
 static uint64_t load_library(const char* name) {
     if (!name) { SETERR(87); return 0; }
     uint64_t own = y0_module_load(name);
+    if (!own && y0_module_mapped(name)) { SETERR(1114); return 0; }
     return own ? own : module_for(name);
 }
 static void h_LoadLibraryA(y0_ctx* c) { y0_log("LoadLibraryA(%s)", (const char*)c->rcx); RET(c, load_library((const char*)c->rcx)); }
@@ -783,7 +826,8 @@ static void h_LoadLibraryW(y0_ctx* c) { W2U(c->rcx, b); y0_log("LoadLibraryW(%s)
 static void h_LoadLibraryExA(y0_ctx* c) { h_LoadLibraryA(c); }
 static void h_LoadLibraryExW(y0_ctx* c) { h_LoadLibraryW(c); }
 static void h_FreeLibrary(y0_ctx* c) { int r = y0_module_free(c->rcx); RET(c, r != 0); }
-static void h_DisableThreadLibraryCalls(y0_ctx* c) { RET(c, 1); }
+int y0_module_disable_thread_calls(uint64_t base);
+static void h_DisableThreadLibraryCalls(y0_ctx* c) { int r = y0_module_disable_thread_calls(c->rcx); if (!r) SETERR(6); RET(c, r); }
 static void h_SetDllDirectoryA(y0_ctx* c) { RET(c, 1); }
 static void h_SetDllDirectoryW(y0_ctx* c) { RET(c, 1); }
 static void h_AddDllDirectory(y0_ctx* c) { RET(c, 1); }
