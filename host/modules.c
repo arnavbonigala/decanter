@@ -113,7 +113,31 @@ uint64_t y0_module_import(const char* dll, const char* name, uint32_t ord) {
     return va;
 }
 
+static uint64_t find_export2(mod_t* m, const char* name, uint32_t ord, int depth);
+static uint64_t eos_cb, eos_set_cb, eos_set_lvl;
+static void eos_log(y0_ctx* c) {
+    uint64_t* m = (uint64_t*)c->rcx;
+    { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); fprintf(stderr, "[eos %d %ld.%03ld] %s: %s\n", *(int32_t*)(m + 2), ts.tv_sec % 1000, ts.tv_nsec / 1000000, (char*)m[0], (char*)m[1]); }
+    if (eos_cb) { uint64_t a[1] = { c->rcx }; y0_guest_call(c, eos_cb, 1, a); }
+}
+static void eos_hook_set_cb(y0_ctx* c) {
+    eos_cb = c->rcx;
+    uint64_t a[1] = { y0_thunk_new("eosdbg", "log", eos_log) };
+    uint64_t r = y0_guest_call(c, eos_set_cb, 1, a);
+    uint64_t l[2] = { 0x7fffffff, 600 };
+    y0_guest_call(c, eos_set_lvl, 2, l);
+    RET(c, r);
+}
+static void eos_hook_set_lvl(y0_ctx* c) { uint64_t l[2] = { 0x7fffffff, 600 }; RET(c, y0_guest_call(c, eos_set_lvl, 2, l)); }
 static uint64_t find_export(mod_t* m, const char* name, uint32_t ord, int depth) {
+    uint64_t r = find_export2(m, name, ord, depth);
+    if (r && name && getenv("Y0_EOSLOG")) {
+        if (!strcmp(name, "EOS_Logging_SetCallback")) { eos_set_cb = r; eos_set_lvl = find_export2(m, "EOS_Logging_SetLogLevel", 0, 0); return y0_thunk_new("eosdbg", name, eos_hook_set_cb); }
+        if (!strcmp(name, "EOS_Logging_SetLogLevel")) { eos_set_lvl = r; return y0_thunk_new("eosdbg", name, eos_hook_set_lvl); }
+    }
+    return r;
+}
+static uint64_t find_export2(mod_t* m, const char* name, uint32_t ord, int depth) {
     const uint8_t* b = m->img.base;
     uint32_t pe = *(const uint32_t*)(b + 0x3c);
     uint32_t rva = *(const uint32_t*)(b + pe + 24 + 112), size = *(const uint32_t*)(b + pe + 24 + 116);
