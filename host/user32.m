@@ -897,14 +897,16 @@ static void autokeys(void) {
             fseek(f, keyofs, SEEK_SET);
             while (fgets(line, sizeof line, f) && strchr(line, '\n')) {
                 keyofs = ftell(f);
-                if (n == 64) { int k = 0; for (int i = 0; i < n; i++) if (phase[i] < (vk[i] ? 2 : 1)) { at[k] = at[i]; hold[k] = hold[i]; vk[k] = vk[i]; phase[k] = phase[i]; mdx[k] = mdx[i]; mdy[k] = mdy[i]; k++; } n = k; }
+                if (n == 64) { int k = 0; for (int i = 0; i < n; i++) if (phase[i] < (vk[i] ? 2 : 1)) { at[k] = at[i]; hold[k] = hold[i]; vk[k] = vk[i]; phase[k] = phase[i]; mdx[k] = mdx[i]; mdy[k] = mdy[i]; ispos[k] = ispos[i]; k++; } n = k; }
                 if (n == 64) break;
                 double h = 0.15;
                 unsigned v;
                 int d;
                 char axis;
-                if (sscanf(line, "m%c %d", &axis, &d) == 2) { at[n] = now; vk[n] = 0; phase[n] = 0; mdx[n] = axis == 'x' ? d : 0; mdy[n] = axis == 'y' ? d : 0; n++; }
-                else if (sscanf(line, "%x %lf", &v, &h) >= 1 && v) { at[n] = now; hold[n] = h; vk[n] = (uint8_t)v; phase[n] = 0; n++; }
+                int px, py;
+                if (sscanf(line, "p %d %d", &px, &py) == 2) { at[n] = now; vk[n] = 0; phase[n] = 0; ispos[n] = 1; mdx[n] = px; mdy[n] = py; n++; }
+                else if (sscanf(line, "m%c %d", &axis, &d) == 2) { at[n] = now; vk[n] = 0; phase[n] = 0; ispos[n] = 0; mdx[n] = axis == 'x' ? d : 0; mdy[n] = axis == 'y' ? d : 0; n++; }
+                else if (sscanf(line, "%x %lf", &v, &h) >= 1 && v) { at[n] = now; hold[n] = h; vk[n] = (uint8_t)v; phase[n] = 0; ispos[n] = 0; n++; }
             }
             fclose(f);
         }
