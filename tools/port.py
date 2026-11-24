@@ -213,6 +213,8 @@ def build(p, out, log):
     lifted = sorted(f for f in os.listdir(ld) if f.startswith("shard_"))
     if sh([PY, "tools/fix_labels.py"] + [os.path.join(ld, f) for f in lifted], log, None, ROOT):
         return "label fix failed", 0
+    if sh([PY, "tools/split_shards.py", ld], log, None, ROOT):
+        return "shard split failed", 0
     for f in os.listdir(ld):
         a, b = os.path.join(ld, f), os.path.join(prev, f)
         if os.path.exists(b) and filecmp.cmp(a, b, shallow=False):
