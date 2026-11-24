@@ -1,0 +1,20 @@
+LIBRARY steam_api64.dll
+EXPORTS
+    SteamAPI_Init
+    SteamAPI_Shutdown
+    SteamAPI_RunCallbacks
+    SteamAPI_RegisterCallback
+    SteamAPI_UnregisterCallback
+    SteamAPI_RegisterCallResult
+    SteamAPI_UnregisterCallResult
+    SteamAPI_GetHSteamUser
+    SteamAPI_GetHSteamPipe
+    SteamInternal_ContextInit
+    SteamInternal_FindOrCreateUserInterface
+    SteamInternal_CreateInterface
+    SteamAPI_ManualDispatch_Init
+    SteamAPI_ManualDispatch_RunFrame
+    SteamAPI_ManualDispatch_GetNextCallback
+    SteamAPI_ManualDispatch_FreeLastCallback
+    SteamAPI_ManualDispatch_GetAPICallResult
+    SteamAPI_ISteamUser_GetSteamID
