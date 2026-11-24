@@ -342,8 +342,9 @@ uint32_t* y0_spvx_vs_capture(const uint32_t* w, size_t n, size_t* outn, y0_spvx_
     ssbo_types(m, &s);
     uint32_t outbuf = ssbo_var(m, s.p_st_u4, Y0_SPVX_VS_OUT);
     uint32_t params = ssbo_var(m, s.p_st_u_ro, Y0_SPVX_VS_PARAMS);
-    uint32_t vidx = 0;
+    uint32_t vidx = 0, binst = 0;
     for (uint32_t id = 1; id < m->bound; id++) if (m->var_sc[id] == SpvStorageClassInput && m->builtin[id] == SpvBuiltInVertexIndex) vidx = id;
+    for (uint32_t id = 1; id < m->bound; id++) if (m->var_sc[id] == SpvStorageClassInput && m->builtin[id] == SpvBuiltInBaseInstance) binst = id;
     int added_vidx = 0;
     if (!vidx) {
         vidx = nid(m);
@@ -383,6 +384,14 @@ uint32_t* y0_spvx_vs_capture(const uint32_t* w, size_t n, size_t* outn, y0_spvx_
     for (size_t i = 0; i < src->n;) {
         uint32_t op = src->w[i] & 0xffff, len = src->w[i] >> 16;
         if (op == SpvOpFunction) cur_fn = src->w[i + 2];
+        if (op == SpvOpLoad && binst && src->w[i + 3] == binst) {
+            uint32_t t = src->w[i + 1], r = src->w[i + 2], p = nid(m);
+            ins(&f, SpvOpAccessChain, 5, s.p_u, p, params, cu(m, 0), cu(m, 2));
+            if (t == m->t_uint) ins(&f, SpvOpLoad, 3, t, r, p);
+            else ins(&f, SpvOpBitcast, 3, t, r, ld(m, &f, m->t_uint, p));
+            i += len;
+            continue;
+        }
         if (op == SpvOpReturn && cur_fn == m->main_id) {
             uint32_t vt = m->var_type[vidx];
             uint32_t vi = ld(m, &f, vt, vidx);

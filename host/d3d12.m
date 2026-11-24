@@ -884,9 +884,9 @@ static void gs_draw(rp12* p, int indexed, uint32_t count, uint32_t first, int32_
         [p->re setRenderPipelineState:s->cap_rps];
         bind_ops(p, s, 4);
         bind_vbs(p, s, p->re);
-        uint32_t cp[2] = { capbase, vstride };
+        uint32_t cp[3] = { capbase, vstride, first_inst };
         [p->re setVertexBuffer:cap offset:0 atIndex:13];
-        [p->re setVertexBuffer:[dev newBufferWithBytes:cp length:8 options:MTLResourceStorageModeShared] offset:0 atIndex:12];
+        [p->re setVertexBuffer:[dev newBufferWithBytes:cp length:sizeof cp options:MTLResourceStorageModeShared] offset:0 atIndex:12];
         [p->re drawIndexedPrimitives:MTLPrimitiveTypePoint indexCount:nv indexType:MTLIndexTypeUInt32 indexBuffer:verts indexBufferOffset:0 instanceCount:1 baseVertex:(NSInteger)(int32_t)capbase baseInstance:first_inst + ii];
         end_enc(p);
         ce = comp_enc(p);

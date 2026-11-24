@@ -2301,8 +2301,8 @@ static uint32_t* build_prims(int indexed, uint32_t count, uint32_t first, int32_
     return prims;
 }
 static void tess_draw(int indexed, uint32_t count, uint32_t first, int32_t base, uint32_t ninst, uint32_t first_inst);
-static int vs_capture_pass(uint32_t minv, uint32_t nverts, id<MTLBuffer> capbuf, uint32_t inst) {
-    uint32_t cparams[2] = { minv, (uint32_t)st.vs->xinfo->stride };
+static int vs_capture_pass(uint32_t minv, uint32_t nverts, id<MTLBuffer> capbuf, uint32_t first_inst, uint32_t inst) {
+    uint32_t cparams[3] = { minv, (uint32_t)st.vs->xinfo->stride, first_inst };
     end_enc();
     st.dirty_targets = 1;
     begin_cmd();
@@ -2356,7 +2356,7 @@ static void gs_draw(int indexed, uint32_t count, uint32_t first, int32_t base, u
         uint32_t* ip = [idxbuf contents];
         for (uint32_t k = 0; k < nidx; k++) ip[k] = nout;
         uint32_t gparams[4] = { np, vstride, ostride, gin };
-        if (!vs_capture_pass(minv, nverts, capbuf, first_inst + ii)) return;
+        if (!vs_capture_pass(minv, nverts, capbuf, first_inst, first_inst + ii)) return;
         id<MTLComputeCommandEncoder> ge = [cmd computeCommandEncoder];
         [ge setComputePipelineState:g->cpso];
         bind_stage_res(ge, g, 3, 1);
@@ -2412,7 +2412,7 @@ static void tess_draw(int indexed, uint32_t count, uint32_t first, int32_t base,
         id<MTLBuffer> patchbuf = [dev newBufferWithLength:(NSUInteger)np * pstride * 16 options:MTLResourceStorageModePrivate];
         id<MTLBuffer> facbuf = [dev newBufferWithLength:(NSUInteger)np * nw * 4 options:MTLResourceStorageModePrivate];
         uint32_t hparams[3] = { vstride, ostride, pstride };
-        if (!vs_capture_pass(minv, nverts, capbuf, first_inst + ii)) return;
+        if (!vs_capture_pass(minv, nverts, capbuf, first_inst, first_inst + ii)) return;
         id<MTLComputeCommandEncoder> he = [cmd computeCommandEncoder];
         [he setComputePipelineState:h->cpso];
         bind_stage_res(he, h, 5, 1);
