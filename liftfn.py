@@ -270,7 +270,7 @@ class FnLifter:
             bound = False
             dirty = False
             live = set()
-            window = insns[max(0, k - 16):k]
+            window = insns[max(0, k - 32):k]
             for q, p in enumerate(reversed(window)):
                 if tab is None and rel is None and p.mnemonic in ("mov", "movsxd") and len(p.operands) == 2 and p.operands[1].type == X.X86_OP_MEM:
                     m = p.operands[1].mem
@@ -327,9 +327,14 @@ class FnLifter:
                 continue
             self._jt_cand.add(i.address)
             if bytetab is not None:
-                if not n or not 0 < n <= 4096:
+                gap = bytetab - tab if rel is None else 0
+                if n and 0 < n <= 4096:
+                    n = max(self.img.code(bytetab, n)) + 1
+                elif 0 < gap <= 4 * 4096 and not gap % 4:
+                    n = gap // 4
+                    bound = True
+                else:
                     continue
-                n = max(self.img.code(bytetab, n)) + 1
             cap = n if n and 0 < n <= 4096 else 256
             mine = set()
             full = bound and not dirty and n and 0 < n <= 4096
