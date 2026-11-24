@@ -26,7 +26,7 @@ The host runs recompiled x86-64 Windows game code as a native ARM64 macOS proces
 | HID | setupapi, cfgmgr32 and hid.dll over IOKit HID: game controllers enumerate as HID interfaces with Windows-style paths, open as files with overlapped report reads and writes, and expose feature reports, strings and HidP caps, usages and values parsed from the real report descriptor (`Y0_SELFTEST=hid` checks the parser) |
 | Audio | XAudio2 2.7, 2.8 and 2.9 on CoreAudio: source voices with resampling, volume, looping, and voice callbacks on a dedicated engine thread; winmm timers and waveOut on AudioQueue; WASAPI shared-mode render streams (event and timer driven, any PCM format with AUTOCONVERTPCM) with clock, volume and session interfaces |
 | Exceptions | Win64 unwinder over the game's own .pdata and unwind info, two-phase SEH dispatch, vectored handlers, RtlUnwindEx, exceptions raised from inside unwind handlers, MSVC C++ exceptions (`__CxxFrameHandler3`), and non-local resume into recompiled frames |
-| Storefront | Steam API entry points with inert interfaces so offline play does not depend on a client |
+| Storefront | steam_api64 on the Mac Steam client's libsteam_api: guest C++ interface objects get Win64 vtables generated from the Steamworks 1.57 headers by `tools/gen_steam.py` (MSVC slot order, sret returns, XMM floats) that call the native objects, CCallback and CCallResult objects are mirrored by native shadows whose Run calls back into guest code, and every callback, call result, manual dispatch message and struct argument is repacked between the 8-byte Windows layout and the 4-byte Mac layout. Without a client the entry points stay inert so offline play still works |
 
 ## Build
 

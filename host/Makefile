@@ -3,7 +3,7 @@ OUT ?= $(GAME_OUT)/build
 VKD3D ?= ../deps/vkd3d-1.19
 CFLAGS = -O2 -g -Wall -Wno-unused-parameter -D_DARWIN_C_SOURCE -I../include -I$(VKD3D)/include -I/opt/homebrew/include
 LIBS = $(VKD3D)/.libs/libvkd3d-shader.a $(VKD3D)/.libs/libvkd3d-common.a -L/opt/homebrew/opt/spirv-cross/lib -lspirv-cross-c -lspirv-cross-msl -lspirv-cross-hlsl -lspirv-cross-cpp -lspirv-cross-glsl -lspirv-cross-reflect -lspirv-cross-util -lspirv-cross-core -lc++
-SRCS = selftest.c discord.c main.c loader.c thunks.c kernel32.c k32_obj.c k32_mem.c k32_file.c k32_nls.c k32_time.c advapi.c modules.c crt.c ws2.c bcrypt.c ole.c winmm.c misc.c rt.c xsave.c com.c shader.c spvx.c unwind.c xaudio.c mmdev.c hid.c winhttp.c gdi.c eh.c mono.c mono_fs.c steam.c steam_fwd.c crypt32.c schannel.c d3dcompiler.c d3dreflect.c winextra.c mono_gen.c icall.S ../out/gen/com_gen.c ../out/gen/vk_gen.c ../out/gen/gl_gen.c
+SRCS = selftest.c discord.c main.c loader.c thunks.c kernel32.c k32_obj.c k32_mem.c k32_file.c k32_nls.c k32_time.c advapi.c modules.c crt.c ws2.c bcrypt.c ole.c winmm.c misc.c rt.c xsave.c com.c shader.c spvx.c unwind.c xaudio.c mmdev.c hid.c winhttp.c gdi.c eh.c mono.c mono_fs.c steam.c steam_fwd.c steam_gen.c crypt32.c schannel.c d3dcompiler.c d3dreflect.c winextra.c mono_gen.c icall.S ../out/gen/com_gen.c ../out/gen/vk_gen.c ../out/gen/gl_gen.c
 VKXML ?= /opt/homebrew/share/vulkan/registry/vk.xml
 FUNCS ?= nofuncs.c
 FRAMEWORKS = -framework Cocoa -framework Metal -framework QuartzCore -framework AudioToolbox -framework CoreAudio -framework IOKit -framework Network -framework CoreText -framework GameController -framework CoreFoundation -framework ImageIO -framework OpenGL -framework IOSurface -framework Security -framework CoreHaptics -liconv
@@ -25,7 +25,7 @@ $(GLXML):
 	@mkdir -p ../out/gen
 	python3 ../tools/gen_gl.py $(GLXML) $@ > /dev/null
 
-$(OUT)/y0host: $(SRCS) mono_bridge.h opengl.m vulkan.m user32.m d3d11.m d3d12.m shader12.h xinput.m $(FUNCS) host.h com.h k32.h ../tools/gen_com.py
+$(OUT)/y0host: $(SRCS) mono_bridge.h opengl.m vulkan.m user32.m d3d11.m d3d12.m shader12.h xinput.m $(FUNCS) host.h com.h k32.h steam_gen.h ../tools/gen_com.py
 	@mkdir -p $(OUT)
 	clang -std=gnu11 $(CFLAGS) -c $(SRCS) $(FUNCS)
 	clang $(CFLAGS) -fobjc-arc -c user32.m d3d11.m d3d12.m xinput.m vulkan.m opengl.m
@@ -42,7 +42,7 @@ $(LIFT_OBJ)/%.o: $(LIFTED)/%.c $(wildcard ../include/*.h)
 	@mkdir -p $(LIFT_OBJ)
 	@clang $(LIFT_CFLAGS) $$([ $$(stat -f%z $<) -gt 6000000 ] && echo -O1) -c $< -o $@
 
-game: $(LIFT_OBJS) $(SRCS) mono_bridge.h opengl.m vulkan.m user32.m d3d11.m d3d12.m shader12.h xinput.m host.h com.h k32.h ../tools/gen_com.py
+game: $(LIFT_OBJS) $(SRCS) mono_bridge.h opengl.m vulkan.m user32.m d3d11.m d3d12.m shader12.h xinput.m host.h com.h k32.h steam_gen.h ../tools/gen_com.py
 	@mkdir -p $(OUT)
 	clang -std=gnu11 $(CFLAGS) -c $(SRCS)
 	clang $(CFLAGS) -fobjc-arc -c user32.m d3d11.m d3d12.m xinput.m vulkan.m opengl.m
