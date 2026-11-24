@@ -28,3 +28,6 @@ ds_tri:ds_6_0
 hs_quad:hs_6_0
 ds_quad:ds_6_0
 vs_ik:vs_6_0
+cs_wave:cs_6_0
+ps_quad:ps_6_0
+cs_int64:cs_6_0

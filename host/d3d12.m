@@ -3020,6 +3020,8 @@ M(dev_CheckFeatureSupport) {
     case D3D12_FEATURE_D3D12_OPTIONS1: {
         D3D12_FEATURE_DATA_D3D12_OPTIONS1* o = (D3D12_FEATURE_DATA_D3D12_OPTIONS1*)d;
         fill_bits(o, size < sizeof *o ? size : sizeof *o);
+        o->WaveOps = 1;
+        o->Int64ShaderOps = 1;
         o->WaveLaneCountMin = o->WaveLaneCountMax = 32;
         o->TotalLaneCount = 32 * 1024;
         o->ExpandedComputeResourceStates = 1;

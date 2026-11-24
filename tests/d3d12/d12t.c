@@ -1950,6 +1950,45 @@ static void t_placed(void) {
     ID3D12Heap_Release(heap);
 }
 
+static void t_wave(void) {
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 o1;
+    memset(&o1, 0, sizeof o1);
+    ID3D12Device_CheckFeatureSupport(dev, D3D12_FEATURE_D3D12_OPTIONS1, &o1, sizeof o1);
+    char m[128];
+    int n = wsprintfA(m, "wave ops %d lanes %u-%u int64 %d\n", o1.WaveOps, o1.WaveLaneCountMin, o1.WaveLaneCountMax, o1.Int64ShaderOps);
+    save("wave_info", m, (DWORD)n);
+    D3D12_ROOT_PARAMETER p[2];
+    memset(p, 0, sizeof p);
+    p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    p[0].Constants.Num32BitValues = 2;
+    p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    D3D12_ROOT_SIGNATURE_DESC rd = { 2, p, 0, NULL, 0 };
+    ID3D12RootSignature* rs = root(&rd);
+    ID3D12Resource* out = buffer(D3D12_HEAP_TYPE_DEFAULT, 4096, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    static const struct { const char* name; const unsigned char* cs; UINT n; UINT size; } k[2] = { { "wave_cs", cs_wave_cso, sizeof cs_wave_cso, 4096 }, { "int64_cs", cs_int64_cso, sizeof cs_int64_cso, 2048 } };
+    for (int i = 0; i < 2; i++) {
+        ID3D12PipelineState* pso = compute(rs, k[i].cs, k[i].n);
+        ID3D12GraphicsCommandList_SetComputeRootSignature(cl, rs);
+        ID3D12GraphicsCommandList_SetPipelineState(cl, pso);
+        ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(cl, 1, ID3D12Resource_GetGPUVirtualAddress(out));
+        ID3D12GraphicsCommandList_Dispatch(cl, 1, 1, 1);
+        uav_barrier(out);
+        dump_buf(k[i].name, out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, k[i].size);
+        ID3D12PipelineState_Release(pso);
+    }
+    ID3D12Resource_Release(out);
+    ID3D12RootSignature_Release(rs);
+    rs = root_k(0, 0);
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d = gdesc(rs, vs_quad_cso, vs_quad_cso_len, ps_quad_cso, ps_quad_cso_len);
+    ID3D12PipelineState* ps = gpso(&d);
+    clear_black();
+    begin_draw(rs, ps, NULL);
+    ID3D12GraphicsCommandList_DrawInstanced(cl, 3, 1, 0, 0);
+    dump_tex("wave_quad", rt, D3D12_RESOURCE_STATE_RENDER_TARGET, 4);
+    ID3D12PipelineState_Release(ps);
+    ID3D12RootSignature_Release(rs);
+}
+
 static LONG WINAPI veh(EXCEPTION_POINTERS* e) {
     char m[128];
     HMODULE mod = NULL;
@@ -2006,6 +2045,7 @@ void start(void) {
     t_gs();
     t_tess();
     t_placed();
+    t_wave();
     t_swap();
     t_device_extra();
     t_serialize();

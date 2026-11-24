@@ -201,6 +201,36 @@ static void copy_sig(const struct vkd3d_shader_signature* s, y0_sig12* out, int*
     }
 }
 static const enum vkd3d_shader_spirv_extension exts12[] = { VKD3D_SHADER_SPIRV_EXTENSION_EXT_DESCRIPTOR_INDEXING };
+static const char wave64_msl[] =
+    "static inline ulong y0_sh(ulong v, ushort l) { return as_type<ulong>(simd_shuffle(as_type<uint2>(v), l)); }\n"
+    "static inline long y0_sh(long v, ushort l) { return as_type<long>(simd_shuffle(as_type<uint2>(v), l)); }\n"
+    "static inline ulong y0_mask() { return ulong(simd_vote::vote_t(simd_active_threads_mask())); }\n"
+    "static inline ushort y0_lane(ulong m) { uint k = simd_prefix_exclusive_sum(1u); ushort l = 0; for (; l < 64; l++) if ((m >> l) & 1) { if (!k) break; k--; } return l; }\n"
+    "#define Y0_RED(T, N, OP) static inline T N(T v) { ulong m = y0_mask(); ushort f = ushort(ctz(m)); T r = y0_sh(v, f); for (ushort l = f + 1; l < 64; l++) if ((m >> l) & 1) { T x = y0_sh(v, l); r = OP; } return r; }\n"
+    "#define Y0_PRE(T, N, OP, I) static inline T N(T v) { ulong m = y0_mask(); ushort me = y0_lane(m); T r = I; for (ushort l = 0; l < 64; l++) if ((m >> l) & 1) { T x = y0_sh(v, l); if (l < me) r = OP; } return r; }\n"
+    "#define Y0_W64(T) Y0_RED(T, simd_sum, r + x) Y0_RED(T, simd_product, r * x) Y0_RED(T, simd_min, min(r, x)) Y0_RED(T, simd_max, max(r, x)) "
+    "Y0_RED(T, simd_and, r & x) Y0_RED(T, simd_or, r | x) Y0_RED(T, simd_xor, r ^ x) "
+    "Y0_PRE(T, simd_prefix_exclusive_sum, r + x, 0) Y0_PRE(T, simd_prefix_exclusive_product, r * x, 1) "
+    "static inline T simd_broadcast_first(T v) { return as_type<T>(simd_broadcast_first(as_type<uint2>(v))); } "
+    "static inline T simd_broadcast(T v, ushort l) { return as_type<T>(simd_broadcast(as_type<uint2>(v), l)); } "
+    "static inline T simd_shuffle(T v, ushort l) { return as_type<T>(simd_shuffle(as_type<uint2>(v), l)); } "
+    "static inline T simd_shuffle_xor(T v, ushort l) { return as_type<T>(simd_shuffle_xor(as_type<uint2>(v), l)); } "
+    "static inline T quad_broadcast(T v, ushort l) { return as_type<T>(quad_broadcast(as_type<uint2>(v), l)); } "
+    "static inline T quad_shuffle(T v, ushort l) { return as_type<T>(quad_shuffle(as_type<uint2>(v), l)); } "
+    "static inline T quad_shuffle_xor(T v, ushort l) { return as_type<T>(quad_shuffle_xor(as_type<uint2>(v), l)); }\n"
+    "Y0_W64(ulong)\nY0_W64(long)\n";
+static char* add_wave64(const char* src) {
+    const char* at = strstr(src, "using namespace metal;\n");
+    if (!at || !strstr(src, "long") || !(strstr(src, "simd_") || strstr(src, "quad_"))) return strdup(src);
+    at += strlen("using namespace metal;\n");
+    size_t a = (size_t)(at - src), n = strlen(src);
+    char* r = malloc(n + sizeof wave64_msl);
+    memcpy(r, src, a);
+    memcpy(r + a, wave64_msl, sizeof wave64_msl - 1);
+    memcpy(r + a + sizeof wave64_msl - 1, at, n - a + 1);
+    return r;
+}
+static const struct vkd3d_shader_compile_option opts12[] = { { VKD3D_SHADER_COMPILE_OPTION_FEATURE, VKD3D_SHADER_COMPILE_OPTION_FEATURE_INT64 | VKD3D_SHADER_COMPILE_OPTION_FEATURE_WAVE_OPS } };
 static const uint32_t xbind12_vs[][2] = { { Y0_SPVX_VS_OUT, 13 }, { Y0_SPVX_VS_PARAMS, 12 } };
 int y0_translate_shader12_ex(const void* code, size_t len, y0_shader12* out, int mode) {
     memset(out, 0, sizeof *out);
@@ -213,6 +243,8 @@ int y0_translate_shader12_ex(const void* code, size_t len, y0_shader12* out, int
         .source = { code, len },
         .source_type = dxil ? VKD3D_SHADER_SOURCE_DXBC_DXIL : VKD3D_SHADER_SOURCE_DXBC_TPF,
         .target_type = VKD3D_SHADER_TARGET_SPIRV_BINARY,
+        .options = opts12,
+        .option_count = 1,
         .log_level = VKD3D_SHADER_LOG_WARNING,
     };
     char* log = NULL;
@@ -260,7 +292,7 @@ int y0_translate_shader12_ex(const void* code, size_t len, y0_shader12* out, int
     if (nbuf > Y0_VB12_FIRST || ntex > 128 || nsamp > 16) fprintf(stderr, "[y0 d3d12] shader uses %u buffers, %u textures, %u samplers; over Metal limits\n", nbuf, ntex, nsamp);
     struct vkd3d_shader_spirv_target_info ti = {
         .type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_TARGET_INFO,
-        .environment = VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_0,
+        .environment = VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_1,
         .extensions = exts12,
         .extension_count = 1,
     };
@@ -347,7 +379,7 @@ int y0_translate_shader12_ex(const void* code, size_t len, y0_shader12* out, int
         }
     }
     if (spvc_compiler_compile(comp, &src) != SPVC_SUCCESS) { fprintf(stderr, "[y0 d3d12] spirv-cross: %s\n", spvc_context_get_last_error_string(ctx)); goto done; }
-    out->msl = strdup(src);
+    out->msl = add_wave64(src);
     snprintf(out->entry, sizeof out->entry, "%s", spvc_compiler_get_cleansed_entry_point_name(comp, "main", model));
     rc = 0;
 done:

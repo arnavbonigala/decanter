@@ -128,3 +128,54 @@ float4 ps_col66(VD i) : SV_Target { return i.col * 0.5 + qcol * 0.25; }
 [numthreads(64, 1, 1)]
 void cs_root66(uint3 id : SV_DispatchThreadID) { outb.Store(id.x * 4, id.x * mulk + addk + 7); }
 #endif
+
+[numthreads(64, 1, 1)]
+void cs_wave(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x, b = i * 64;
+    outb.Store(b + 0, WaveActiveSum(i));
+    outb.Store(b + 4, WavePrefixSum(i));
+    outb.Store(b + 8, WaveActiveBallot(i & 1).x);
+    outb.Store(b + 12, WaveReadLaneAt(i * 3, 5));
+    outb.Store(b + 16, WaveReadLaneFirst(i + 100));
+    outb.Store(b + 20, (WaveIsFirstLane() ? 1 : 0) | (WaveActiveAllEqual(i / 32) ? 2 : 0) | (WaveActiveAnyTrue(i == 7) ? 4 : 0) | (WaveActiveAllTrue(i < 40) ? 8 : 0));
+    outb.Store(b + 24, WaveActiveMax(i ^ 5) + WaveActiveMin(i + 3) * 1000);
+    outb.Store(b + 28, WaveActiveBitOr(1u << (i & 7)) + (WaveActiveBitAnd(~(1u << (i & 15))) >> 8) + (WaveActiveBitXor(i) << 24));
+    outb.Store(b + 32, WaveActiveCountBits(i % 3 == 0) + WavePrefixCountBits(i & 1) * 256);
+    outb.Store(b + 36, asuint(WaveActiveSum((float)i * 0.5) + WavePrefixProduct(i < 4 ? 2.0f : 1.0f)));
+    outb.Store(b + 40, WaveGetLaneCount() * 1000 + WaveGetLaneIndex());
+    outb.Store(b + 44, (uint)WaveActiveMin((int)i - 20) + (uint)WaveActiveMax(-(int)i) * 7);
+    uint d = 0;
+    if (i & 1) d = WaveActiveSum(i) + WaveReadLaneFirst(i) * 10000 + WaveActiveCountBits(true) * 1000000;
+    else if (i % 4 == 0) d = WavePrefixSum(1u) + (WaveIsFirstLane() ? 500 : 0);
+    outb.Store(b + 48, d);
+    outb.Store(b + 52, WaveActiveProduct(i < 3 ? i + 2 : 1u) + WavePrefixProduct(i % 8 == 1 ? 3u : 1u) * 100);
+    outb.Store(b + 56, asuint(WaveActiveMax(i == 9 ? 2.5f : -1.0f)));
+    outb.Store(b + 60, WaveActiveBallot(i > 40).y);
+}
+float4 ps_quad(VO i) : SV_Target {
+    float x = i.pos.x, y = i.pos.y;
+    float4 c = float4(QuadReadAcrossX(x) / 64, QuadReadAcrossY(y) / 64, QuadReadAcrossDiagonal(x + y) / 128, QuadReadLaneAt(x * 2 + y, 2) / 192);
+    return WaveActiveAllTrue(true) ? c : c * 0.5;
+}
+[numthreads(32, 1, 1)]
+void cs_int64(uint3 id : SV_DispatchThreadID) {
+    uint64_t v = (uint64_t)(id.x + 1) * 0x9E3779B97F4A7C15ull;
+    v ^= v >> 29;
+    v += (uint64_t)id.x << 40;
+    int64_t s = (int64_t)v >> 7;
+    uint64_t m = WaveActiveSum((uint64_t)id.x << 33);
+    uint b = id.x * 64;
+    outb.Store2(b + 0, uint2((uint)v, (uint)(v >> 32)));
+    outb.Store2(b + 8, uint2((uint)s, (uint)((uint64_t)s >> 32)));
+    outb.Store2(b + 16, uint2((uint)m, (uint)(m >> 32) + (v > 0x8000000000000000ull ? 0x10000000u : 0u)));
+    uint64_t p = WavePrefixSum(v) ^ WaveReadLaneAt(v, 7) ^ WaveActiveBitOr(1ull << (id.x + 20));
+    outb.Store2(b + 24, uint2((uint)p, (uint)(p >> 32)));
+    int64_t mx = WaveActiveMax(s) - WaveActiveMin(-s);
+    outb.Store2(b + 32, uint2((uint)mx, (uint)((uint64_t)mx >> 32)));
+    uint64_t d = 0;
+    if (id.x % 3 == 1) d = WavePrefixSum((uint64_t)id.x << 31) + WaveReadLaneFirst(v) + WavePrefixProduct((uint64_t)id.x | 1);
+    outb.Store2(b + 40, uint2((uint)d, (uint)(d >> 32)));
+    uint64_t q = WaveActiveProduct((uint64_t)(id.x & 3) + 1) + WaveActiveBitAnd(~(1ull << (id.x + 30))) + WaveActiveBitXor(v);
+    outb.Store2(b + 48, uint2((uint)q, (uint)(q >> 32)));
+    outb.Store2(b + 56, uint2(WaveActiveAllEqual(v >> 60) ? 1u : 0u, WaveActiveAllEqual((uint64_t)7 << 40) ? 1u : 0u));
+}
