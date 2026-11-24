@@ -2570,6 +2570,12 @@ static void srv_make(y0_ctx* c) {
         }
     }
     if (type == MTLTextureType2DArray && r->tex.textureType == MTLTextureType2D) type = MTLTextureType2DArray;
+    if (pf == MTLPixelFormatX32_Stencil8) {
+        static const uint32_t plane[4] = { 4, 0, 4, 5 };
+        uint32_t m = 0x1000;
+        for (int i = 0; i < 4; i++) { uint32_t s = (map >> (3 * i)) & 7; m |= (s < 4 ? plane[s] : s) << (3 * i); }
+        map = m;
+    }
     out->tex = (__bridge void*)tex_view(r, pf, type, mip0, nm, s0, ns, map);
 }
 M(dev_CreateShaderResourceView) {
