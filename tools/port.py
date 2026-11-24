@@ -239,7 +239,7 @@ def runtime_env(p, log):
     return env
 
 
-def smoke(p, out, secs, log, shot):
+def smoke(p, out, secs, log, shot, extra=()):
     renv = runtime_env(p, log)
     if renv is None:
         return {"result": "runtime setup failed"}
@@ -252,7 +252,7 @@ def smoke(p, out, secs, log, shot):
     if os.path.exists(shot):
         os.remove(shot)
     args = ["-screen-fullscreen", "0", "-screen-width", "1280", "-screen-height", "720"] if p["engine"].startswith("unity") else ["-windowed", "-ResX=1280", "-ResY=720"] if p["engine"] == "unreal" else []
-    env["Y0_ARGS"] = " ".join(args + (["-logFile", "-"] if p["engine"].startswith("unity") else []))
+    env["Y0_ARGS"] = " ".join(args + (["-logFile", "-"] if p["engine"].startswith("unity") else []) + list(extra))
     run_log = os.path.join(os.path.dirname(log), "run.log")
     with open(run_log, "w") as fh:
         proc = subprocess.Popen([os.path.join(out, "build", "y0game"), p["game_dir"]], stdout=fh, stderr=subprocess.STDOUT, env=env)
@@ -287,6 +287,7 @@ def main():
     ap.add_argument("--plan-only", action="store_true")
     ap.add_argument("--no-build", action="store_true", help="reuse an existing build")
     ap.add_argument("--seconds", type=int, default=90, help="smoke test length")
+    ap.add_argument("--args", default="", help="extra command-line arguments for the game")
     a = ap.parse_args()
     name = a.name or re.sub(r"[^a-z0-9]+", "-", os.path.basename(os.path.abspath(a.game)).lower()).strip("-")
     work = os.path.join(a.work, name)
@@ -305,7 +306,7 @@ def main():
         if err:
             report["result"] = err
         else:
-            report.update(smoke(p, out, a.seconds, log, os.path.join(work, "shot.png")))
+            report.update(smoke(p, out, a.seconds, log, os.path.join(work, "shot.png"), a.args.split()))
     with open(os.path.join(work, "report.json"), "w") as fh:
         json.dump(report, fh, indent=1)
     print(json.dumps({k: v for k, v in report.items() if k != "plan"} | {"engine": p["engine"], "exe": p["exe"], "lift_dlls": len(p["lift_dlls"]), "lift_mb": p["lift_mb"]}, indent=1))
