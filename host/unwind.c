@@ -13,8 +13,8 @@
 static uint64_t* reg(uint8_t* ctx, int r) { return (uint64_t*)(ctx + CTX_RAX + 8 * r); }
 
 typedef struct { const uint32_t* tab; uint32_t n; uint64_t base; } dyn_tab;
-static dyn_tab dyn[256];
-static int ndyn;
+static dyn_tab* dyn;
+static int ndyn, capdyn;
 static pthread_rwlock_t dyn_lk = PTHREAD_RWLOCK_INITIALIZER;
 static const uint32_t* dyn_lookup(uint64_t pc, uint64_t* base) {
     const uint32_t* r = NULL;
@@ -45,7 +45,11 @@ const uint32_t* y0_lookup_function(uint64_t pc) {
 static void h_RtlAddFunctionTable(y0_ctx* c) {
     if (!c->rcx || !(uint32_t)c->rdx) { RET(c, 0); return; }
     pthread_rwlock_wrlock(&dyn_lk);
-    if (ndyn >= 256) { pthread_rwlock_unlock(&dyn_lk); y0_fatal("RtlAddFunctionTable: more than 256 dynamic function tables"); }
+    if (ndyn == capdyn) {
+        capdyn = capdyn ? capdyn * 2 : 256;
+        dyn = realloc(dyn, (size_t)capdyn * sizeof *dyn);
+        if (!dyn) y0_fatal("RtlAddFunctionTable: out of memory");
+    }
     dyn[ndyn++] = (dyn_tab){ (const uint32_t*)c->rcx, (uint32_t)c->rdx, c->r8 };
     pthread_rwlock_unlock(&dyn_lk);
     RET(c, 1);
