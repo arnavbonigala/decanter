@@ -556,6 +556,7 @@ static int prim(uint32_t t, MTLPrimitiveType* out) {
 static int prepare_dispatch(rp12* p) {
     pso12* s = p->pso;
     if (!s || !s->compute || !s->cps) return 0;
+    if (prof12 > 0 && p->ce && p->prof_n) end_enc(p);
     id<MTLComputeCommandEncoder> e = comp_enc(p);
     if (!p->prof_sh) p->prof_sh = s->sh;
     p->prof_n++;
