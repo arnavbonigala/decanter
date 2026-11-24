@@ -18,12 +18,10 @@
  };
  
  struct sm6_ssa_data
-@@ -871,6 +875,16 @@
-     struct vkd3d_shader_register_range range;
-     enum dxil_resource_kind kind;
+@@ -873,6 +877,16 @@
      enum vsir_data_type resource_data_type;
-+};
-+
+ };
+ 
 +#define SM6_HEAP_REGISTER_SPACE 0x40000000u
 +
 +struct sm6_heap_descriptor
@@ -32,9 +30,11 @@
 +    uint32_t props[2];
 +    bool sampler_heap;
 +    struct sm6_heap_descriptor *next;
- };
- 
++};
++
  struct dxil_parameter_attribute
+ {
+     uint64_t *groups;
 @@ -954,6 +968,8 @@
      size_t descriptor_capacity;
      size_t descriptor_count;
@@ -44,7 +44,7 @@
      unsigned int indexable_temp_count;
      unsigned int icb_count;
      unsigned int tgsm_count;
-@@ -7461,6 +7477,249 @@
+@@ -7461,8 +7477,251 @@
      }
  
      sm6_parser_emit_dx_input_register_mov(dxil, state, type, VSIR_DATA_U32, true);
@@ -262,8 +262,8 @@
 +    h->next = sm6->heap_descriptors;
 +    sm6->heap_descriptors = h;
 +    return &h->d;
-+}
-+
+ }
+ 
 +static void sm6_parser_emit_dx_annotate_handle(struct sm6_parser *sm6, enum dx_intrinsic_opcode op,
 +        const struct sm6_value **operands, struct function_emission_state *state)
 +{
@@ -291,9 +291,11 @@
 +    if (!(dst->u.handle.d = sm6_parser_get_heap_descriptor(sm6, src->u.handle.sampler_heap,
 +            operands[1]->u.constant.immconst.immconst_u32[0], operands[1]->u.constant.immconst.immconst_u32[1])))
 +        dst->value_type = VALUE_TYPE_INVALID;
- }
- 
++}
++
  struct sm6_dx_opcode_info
+ {
+     const char *ret_type;
 @@ -7495,6 +7754,7 @@
  static const struct sm6_dx_opcode_info sm6_dx_op_table[] =
  {
@@ -311,7 +313,18 @@
      [DX_CUT_STREAM                    ] = {"v", "c",    sm6_parser_emit_dx_stream},
      [DX_DERIV_COARSEX                 ] = {"e", "R",    sm6_parser_emit_dx_unary},
      [DX_DERIV_COARSEY                 ] = {"e", "R",    sm6_parser_emit_dx_unary},
-@@ -11563,6 +11825,12 @@
+@@ -11425,6 +11687,10 @@
+                case SHADER_PROPERTIES_COMPUTE:
+                     if ((ret = sm6_parser_emit_thread_group(sm6, node->operands[i + 1])) < 0)
+                         return ret;
++                    break;
++                case SHADER_PROPERTIES_AUTO_BINDING_SPACE:
++                case SHADER_PROPERTIES_SHADER_KIND:
++                case SHADER_PROPERTIES_WAVE_SIZE:
+                     break;
+                 default:
+                     FIXME("Unhandled tag %#x.\n", tag);
+@@ -11563,6 +11829,12 @@
      sm6_parser_cleanup_attribute_groups(sm6);
      sm6_parser_metadata_cleanup(sm6);
      vkd3d_free(sm6->descriptors);
