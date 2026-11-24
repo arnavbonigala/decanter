@@ -1985,7 +1985,8 @@ static id<MTLFunction> compile(NSString* src, const char* entry) {
     NSError* err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:o error:&err];
     if (!lib) { fprintf(stderr, "[y0 d3d12] MSL compile error: %s\n", err.localizedDescription.UTF8String); if (getenv("Y0_D3D12_DUMP")) fprintf(stderr, "%s\n", src.UTF8String); return nil; }
-    f = [lib newFunctionWithName:@(entry)];
+    f = [lib newFunctionWithName:@(entry) constantValues:[MTLFunctionConstantValues new] error:nil];
+    if (!f) f = [lib newFunctionWithName:@(entry)];
     pthread_mutex_lock(&cache_lk);
     if (f) fn_cache[src] = f;
     pthread_mutex_unlock(&cache_lk);
@@ -3070,6 +3071,20 @@ M(dev_CheckFeatureSupport) {
         o->WaveLaneCountMin = o->WaveLaneCountMax = 32;
         o->TotalLaneCount = 32 * 1024;
         o->ExpandedComputeResourceStates = 1;
+        RET(c, HR_OK);
+        return;
+    }
+    case D3D12_FEATURE_D3D12_OPTIONS9: {
+        D3D12_FEATURE_DATA_D3D12_OPTIONS9* o = (D3D12_FEATURE_DATA_D3D12_OPTIONS9*)d;
+        fill_bits(o, size < sizeof *o ? size : sizeof *o);
+        if (size >= sizeof *o) o->AtomicInt64OnTypedResourceSupported = o->AtomicInt64OnGroupSharedSupported = 1;
+        RET(c, HR_OK);
+        return;
+    }
+    case D3D12_FEATURE_D3D12_OPTIONS11: {
+        D3D12_FEATURE_DATA_D3D12_OPTIONS11* o = (D3D12_FEATURE_DATA_D3D12_OPTIONS11*)d;
+        fill_bits(o, size < sizeof *o ? size : sizeof *o);
+        if (size >= sizeof *o) o->AtomicInt64OnDescriptorHeapResourceSupported = 1;
         RET(c, HR_OK);
         return;
     }
