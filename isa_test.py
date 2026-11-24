@@ -607,8 +607,32 @@ def main(iters=400, seed=5):
                 continue
             entries.append({"rva": erva, "src": res[0], "insns": res[2],
                             "name": "SYNTH-ENTRY-NOT-LOWEST: " + text.replace("\n", "; ")})
+    extra = {}
+    abic = ["mov r10, rcx\nlea r11, [rdx+1]\nmov rsi, r9\ncall 1f\nlea rax, [r12+rsi]\nadd rax, r13\nret\n.org 0x40\n1:\nadd r12, r10\nmov rsi, r11\nmov r13, r12\nret",
+            "mov r10, rcx\nmov r12, r8\ncall 1f\nlea rax, [r12+r10]\nret\n.org 0x40\n1:\nlea r12, [r12+r10*2]\nxor r10d, r10d\nret"]
+    if not only or "abicall" in only:
+        cbase = (len(img.mem) + SLOT - 1) // SLOT * SLOT
+        img.mem = bytearray(img.mem) + bytearray(cbase - len(img.mem) + SLOT * len(abic))
+        img.text = (".text", img.text[1], cbase + SLOT * len(abic) - img.text[1], img.text[3])
+        for k, text in enumerate(abic):
+            b = assemble(".org 0\n" + text)
+            o = cbase + k * SLOT
+            if b is None:
+                bad_asm.append(text)
+                continue
+            img.mem[o:o + len(b)] = b
+            known |= {o, o + 0x40}
+            fl.abi_calls = True
+            res = fl.lift_synthetic(o, known)
+            fl.abi_calls = False
+            hres = fl.lift_synthetic(o + 0x40, known)
+            if not res or res[1] or not hres or hres[1]:
+                unsupported.append((text, "abicall lift failed"))
+                continue
+            extra[o + 0x40] = hres[0]
+            entries.append({"rva": o, "src": res[0], "insns": res[2], "name": "abicall custom convention helper: " + text.replace("\n", "; ")})
     rng = random.Random(seed)
-    tot, reasons, per = harness.run_campaign(bytes(img.mem), entries, iters, rng, tag="isa")
+    tot, reasons, per = harness.run_campaign(bytes(img.mem), entries, iters, rng, tag="isa", extra=extra)
     refbug = [p for p in per if p.get("hard_fail") and any(k in p["name"] for k in list(KNOWN_REF_BUGS) + list(KNOWN_REF_DIVERGENCE))]
     fails = [p for p in per if p.get("hard_fail") and p not in refbug]
     nan_only = [p for p in per if p.get("nan_payload_only") and not p.get("hard_fail")]

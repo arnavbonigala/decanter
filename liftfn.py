@@ -49,7 +49,7 @@ def live_after(t, pos, g):
     return True
 
 
-def promote_regs(body, abi=False):
+def promote_regs(body, abi=False, custom=()):
     lines = body.split("\n")
     head, inner, tail = lines[0], "\n".join(lines[1:-1]), lines[-1]
     if not head.endswith("{") or tail != "}":
@@ -78,7 +78,7 @@ def promote_regs(body, abi=False):
             txt = m.group(0)
             if m.group(2):
                 return "{" + spill + txt[:-len("@@RET@@")] + "return;}"
-            if m.group(1) in ("y0_trap", "y0_fault", "y0_cpuid"):
+            if m.group(1) in ("y0_trap", "y0_fault", "y0_cpuid") or m.group(1) in custom:
                 return "{" + spill + txt + reload + "}"
             late = [g for g in VOLATILE_RELOAD if g in used and live_after(m.string, m.end(), g)]
             sp = "".join(f"c->{g}=_g_{g};" for g in mod if g in CALL_SPILL or g in late)
@@ -229,6 +229,47 @@ class FnLifter:
         if k >= 0 and self._rng[k][0] <= rva < self._rng[k][1]:
             return self._rng[k][2]
         return None
+
+    def custom_conv(self, rva, known_starts, seen=None):
+        memo = self.__dict__.setdefault("_cconv", {})
+        if rva in memo:
+            return memo[rva]
+        if not hasattr(self, "_pstarts"):
+            self._pstarts = set(f["start"] for f in self.img.functions()[0])
+        if rva in self._pstarts:
+            return False
+        seen = seen if seen is not None else set()
+        if rva in seen:
+            return False
+        seen.add(rva)
+        text_lo = self.img.base + self.img.text[1]
+        insns, _ = self.rd_decode(self.img.base + rva, text_lo, text_lo + self.img.text[2], known_starts or set())
+        bad, wr = False, set()
+        for i in insns:
+            m = i.mnemonic.split(" ")[-1]
+            if m == "call":
+                bad = True
+                break
+            if m == "jmp" and i.operands and i.operands[0].type == X.X86_OP_IMM:
+                t = i.operands[0].imm - self.img.base
+                if known_starts and t in known_starts and t != rva and self.custom_conv(t, known_starts, seen):
+                    bad = True
+                    break
+            try:
+                rd, w = i.regs_access()
+            except Exception:
+                continue
+            ops = i.operands
+            if m in ("xor", "sub") and len(ops) == 2 and ops[0].type == ops[1].type == X.X86_OP_REG and ops[0].reg == ops[1].reg:
+                rd = ()
+            rd = {g[0] for g in map(self.lift.gpr, rd) if g}
+            w = {g[0] for g in map(self.lift.gpr, w) if g}
+            if (rd & {"r10", "r11"}) - wr or w & set(NONVOL):
+                bad = True
+                break
+            wr |= w
+        memo[rva] = bad
+        return bad
 
     def ptr_jump(self, insns, i):
         op = i.operands[0]
@@ -822,7 +863,12 @@ class FnLifter:
             if self.stack_plain:
                 body = STACK_ACC.sub(r"Y0_\1P(\2,\3c->rsp", body)
             if self.promote:
-                body = promote_regs(body, self.abi_calls)
+                custom = set()
+                if self.abi_calls:
+                    for x in set(re.findall(r"\bf_([0-9a-f]+)\(c\);", body)):
+                        if self.custom_conv(int(x, 16) - self.img.name_off, known_starts):
+                            custom.add("f_" + x)
+                body = promote_regs(body, self.abi_calls, custom)
         defined = set(re.findall(r"^L_([0-9a-f]+):;", body, re.M))
         used = set(re.findall(r"goto L_([0-9a-f]+);", body))
         if used - defined:
