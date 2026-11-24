@@ -3054,6 +3054,35 @@ static uint64_t load_image(uint64_t mod, uint64_t name, uint32_t type, int cx, u
     }
     return load_cursor_icon(mod, name, type == 2, cx ? cx : 32);
 }
+static void h_SendInput(y0_ctx* c) {
+    uint32_t n = (uint32_t)c->rcx, sz = (uint32_t)c->r8;
+    const uint8_t* in = (const uint8_t*)c->rdx;
+    if (sz != 40 || !in) { SETERR(87); RET(c, 0); return; }
+    wnd* w = front_window();
+    uint64_t h = w ? w->id : 0;
+    for (uint32_t i = 0; i < n; i++, in += 40) {
+        uint32_t type = *(const uint32_t*)in;
+        if (type == 1) {
+            uint16_t vk = *(const uint16_t*)(in + 8), sc = *(const uint16_t*)(in + 10);
+            uint32_t fl = *(const uint32_t*)(in + 12);
+            int down = !(fl & 2);
+            if (fl & 4) { if (down && h) ipost(h, WM_CHAR, sc, 1); continue; }
+            if (fl & 1) sc |= 0x100;
+            if (!(fl & 8)) sc = vk_scan((uint8_t)vk);
+            if (vk < 256) { if (down && !keystate[vk]) keytoggle[vk] ^= 1; keystate[vk] = (uint8_t)down; }
+            y0_di_key(dik_of(sc), down);
+            if (h) { raw_kpost(h, sc, down, (uint8_t)vk); ipost(h, down ? WM_KEYDOWN : WM_KEYUP, vk, key_lparam(sc) | (down ? 0 : 3ull << 30)); }
+        } else if (type == 0) {
+            int32_t dx = *(const int32_t*)(in + 8), dy = *(const int32_t*)(in + 12);
+            uint32_t fl = *(const uint32_t*)(in + 20);
+            if ((fl & 1) && !(fl & 0x8000) && h) move_post(h, dx, dy);
+            static const uint32_t bits[] = { 2, 4, 8, 0x10, 0x20, 0x40 }, msgs[] = { WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, 0x207, 0x208 };
+            static const uint8_t vks[] = { 1, 1, 2, 2, 4, 4 }, mk[] = { 1, 1, 2, 2, 0x10, 0x10 };
+            for (int k = 0; k < 6; k++) if (fl & bits[k]) { keystate[vks[k]] = !(k & 1); if (h) ipost(h, msgs[k], !(k & 1) ? mk[k] : 0, 0); }
+        } else { SETERR(87); RET(c, i); return; }
+    }
+    RET(c, n);
+}
 static void h_LoadCursorFromFileW(y0_ctx* c) { RET(c, load_image(0, c->rcx, 2, 0, 0x10)); }
 static void h_LoadImageW(y0_ctx* c) { RET(c, load_image(c->rcx, c->rdx, (uint32_t)c->r8, (int)c->r9, (uint32_t)ARG(c, 5))); }
 static void h_LoadImageA(y0_ctx* c) {
@@ -3584,7 +3613,7 @@ const y0_export y0_user32_exports[] = {
     U(GetDpiForSystem) U(EnableNonClientDpiScaling) U(SetWindowsHookExW) U(SetWindowsHookExA) U(UnhookWindowsHookEx) U(CallNextHookEx)
     U(RegisterDeviceNotificationW) U(RegisterDeviceNotificationA) U(UnregisterDeviceNotification) U(RegisterPowerSettingNotification)
     U(UnregisterPowerSettingNotification) U(ChangeDisplaySettingsW) U(ChangeDisplaySettingsA) U(ChangeDisplaySettingsExW)
-    U(ChangeDisplaySettingsExA) U(MonitorFromWindow) U(MonitorFromPoint) U(MonitorFromRect) U(LoadCursorA) U(LoadIconA) U(LoadImageW) U(LoadCursorFromFileW)
+    U(ChangeDisplaySettingsExA) U(MonitorFromWindow) U(MonitorFromPoint) U(MonitorFromRect) U(LoadCursorA) U(LoadIconA) U(LoadImageW) U(LoadCursorFromFileW) U(SendInput)
     U(LoadImageA) U(SetCursor) U(GetCursor) U(DestroyCursor) U(DestroyIcon) U(CreateIconIndirect) U(CopyIcon) U(GetIconInfo) U(DrawIconEx) U(DrawIcon) U(CreateCursor)
     U(MessageBeep) U(LoadStringW) U(LoadStringA) U(LoadAcceleratorsW) U(LoadAcceleratorsA) U(TranslateAcceleratorW) U(TranslateAcceleratorA)
     U(DestroyAcceleratorTable) U(CreateMenu) U(CreatePopupMenu) U(DestroyMenu) U(AppendMenuW) U(AppendMenuA) U(SetMenu) U(DrawMenuBar)
