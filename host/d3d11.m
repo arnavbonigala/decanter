@@ -3469,9 +3469,16 @@ M(mt_GetMultithreadProtected) { RET(c, (uint32_t)mt_on); }
 static const com_method mt_methods[] = { { "Enter", mt_Enter }, { "Leave", mt_Leave }, { "SetMultithreadProtected", mt_SetMultithreadProtected },
     { "GetMultithreadProtected", mt_GetMultithreadProtected }, { NULL, NULL } };
 static const com_class cls_mt = { "Multithread", "ID3D11Multithread", mt_methods };
+M(ann_BeginEvent) { RET(c, (uint32_t)-1); }
+M(ann_EndEvent) { RET(c, (uint32_t)-1); }
+M(ann_SetMarker) { (void)c; }
+M(ann_GetStatus) { RET(c, 0); }
+static const com_method ann_methods[] = { { "BeginEvent", ann_BeginEvent }, { "EndEvent", ann_EndEvent }, { "SetMarker", ann_SetMarker }, { "GetStatus", ann_GetStatus }, { NULL, NULL } };
+static const com_class cls_ann = { "Annotation", "ID3DUserDefinedAnnotation", ann_methods };
 static const com_class cls_ctx = { "Context", "ID3D11DeviceContext4", ctx_methods, NULL, NULL, 1, &mt_lock, &mt_on, mt_query };
 static int mt_query(com_obj* ctx, y0_ctx* c) {
     if (ctx->primary) ctx = ctx->primary;
+    if (iid0(c->rdx) == 0xb2daad8b && com_is_a(&cls_ann, (const void*)c->rdx)) { com_out(c->r8, com_tearoff(ctx, cls_ann.iface, &cls_ann)); RET(c, HR_OK); return 1; }
     if (iid0(c->rdx) != 0x9b7e4e00 || !com_is_a(&cls_mt, (const void*)c->rdx)) return 0;
     mt_init();
     com_out(c->r8, com_tearoff(ctx, cls_mt.iface, &cls_mt));

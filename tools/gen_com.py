@@ -23,7 +23,7 @@ WANT = ["IUnknown", "IDXGIObject", "IDXGIFactory", "IDXGIFactory1", "IDXGIAdapte
         "ID3D11BlendState1", "ID3D11RasterizerState1", "ID3D11RasterizerState2", "ID3D11Texture2D1", "ID3D11Texture3D1",
         "ID3D11ShaderResourceView1", "ID3D11RenderTargetView1", "ID3D11UnorderedAccessView1", "ID3D11Query1", "ID3D11Fence", "ID3DDeviceContextState",
         "IDXGIDevice2", "IDXGIDevice3", "IDXGIDevice4", "IDXGIResource", "IDXGIResource1", "IDXGISurface1", "IDXGISurface2",
-        "ID3D11ShaderReflection", "ID3D11ShaderReflectionConstantBuffer", "ID3D11ShaderReflectionVariable", "ID3D11ShaderReflectionType", "ID3D11Multithread"]
+        "ID3D11ShaderReflection", "ID3D11ShaderReflectionConstantBuffer", "ID3D11ShaderReflectionVariable", "ID3D11ShaderReflectionType", "ID3D11Multithread", "ID3DUserDefinedAnnotation"]
 
 
 IIDS = {}
