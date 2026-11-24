@@ -737,6 +737,16 @@ static void move_post(uint64_t h, double dx, double dy) {
     if (ix) y0_di_mouse(0, ix);
     if (iy) y0_di_mouse(4, iy);
 }
+static int wheel_delta(NSEvent* e) {
+    if (![e hasPreciseScrollingDeltas]) return (int)([e scrollingDeltaY] * 40);
+    static double acc;
+    if ([e momentumPhase] != NSEventPhaseNone) return 0;
+    if ([e phase] == NSEventPhaseBegan) acc = 0;
+    acc += [e scrollingDeltaY] * 3;
+    int n = (int)(acc / 120);
+    acc -= n * 120;
+    return n * 120;
+}
 static void translate(NSEvent* e) {
     wnd* w = front_window();
     update_rel(w);
@@ -831,7 +841,14 @@ static void translate(NSEvent* e) {
         }
         break;
     }
-    case NSEventTypeScrollWheel: raw_post(h, 0x400, (uint16_t)(int16_t)([e scrollingDeltaY] * 40), 0, 0); y0_di_mouse(8, (int32_t)([e scrollingDeltaY] * 40)); ipost(h, WM_MOUSEWHEEL, (uint64_t)(uint16_t)(int16_t)([e scrollingDeltaY] * 40) << 16, mouse_lparam(w, e)); break;
+    case NSEventTypeScrollWheel: {
+        int d = wheel_delta(e);
+        if (!d) break;
+        raw_post(h, 0x400, (uint16_t)(int16_t)d, 0, 0);
+        y0_di_mouse(8, d);
+        ipost(h, WM_MOUSEWHEEL, (uint64_t)(uint16_t)(int16_t)d << 16, mouse_lparam(w, e));
+        break;
+    }
     default: break;
     }
 }
