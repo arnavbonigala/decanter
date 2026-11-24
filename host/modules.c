@@ -77,7 +77,7 @@ void y0_modules_init(const char* dir) {
         mod_t* m = &mods[nmods];
         snprintf(m->name, sizeof m->name, "%s", y0_modules[i].name);
         char path[1100];
-        if (!(own[0] && (snprintf(path, sizeof path, "%s/%s", own, m->name), access(path, R_OK) == 0)) && !find_file(dir, m->name, path, sizeof path, 4)) snprintf(path, sizeof path, "%s/%s", dir, m->name);
+        if (!(own[0] && (snprintf(path, sizeof path, "%s/%s", own, m->name), access(path, R_OK) == 0)) && !find_file(dir, m->name, path, sizeof path, 8)) snprintf(path, sizeof path, "%s/%s", dir, m->name);
         int r = y0_map_image(path, &m->img, y0_modules[i].base);
         if (r < 0) { fprintf(stderr, "[y0 modules] could not map %s (%d)\n", path, r); continue; }
         m->mapped = 1;
