@@ -904,7 +904,8 @@ static void autokeys(void) {
                 int d;
                 char axis;
                 int px, py;
-                if (sscanf(line, "p %d %d", &px, &py) == 2) { at[n] = now; vk[n] = 0; phase[n] = 0; ispos[n] = 1; mdx[n] = px; mdy[n] = py; n++; }
+                if (line[0] == 't' && line[1] == ' ') { for (char* q = line + 2; *q && *q != '\n'; q++) post(w->id, WM_CHAR, (uint8_t)*q, 1); fprintf(stderr, "[y0 autokeys] t=%.1f text %s", now, line + 2); }
+                else if (sscanf(line, "p %d %d", &px, &py) == 2) { at[n] = now; vk[n] = 0; phase[n] = 0; ispos[n] = 1; mdx[n] = px; mdy[n] = py; n++; }
                 else if (sscanf(line, "m%c %d", &axis, &d) == 2) { at[n] = now; vk[n] = 0; phase[n] = 0; ispos[n] = 0; mdx[n] = axis == 'x' ? d : 0; mdy[n] = axis == 'y' ? d : 0; n++; }
                 else if (sscanf(line, "%x %lf", &v, &h) >= 1 && v) { at[n] = now; hold[n] = h; vk[n] = (uint8_t)v; phase[n] = 0; ispos[n] = 0; n++; }
             }
