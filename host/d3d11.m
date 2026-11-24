@@ -962,14 +962,21 @@ static com_obj* make_view(const com_class* cls, com_obj* target, const uint32_t*
         }
         if ((cls == &cls_view_rtv || cls == &cls_view_dsv) && desc) {
             int dsv = cls == &cls_view_dsv;
-            uint32_t dim = desc[1], mip = desc[dsv ? 3 : 2], first = desc[dsv ? 4 : 3];
+            uint32_t dim = desc[1], mip = desc[dsv ? 3 : 2], first = desc[dsv ? 4 : 3], count = desc[dsv ? 5 : 4];
             int single = dsv ? dim == 3 : dim == 4;
             int arr = dsv ? dim == 4 : dim == 5;
             MTLPixelFormat vf = v->view_tex.pixelFormat;
-            int flat = t->tex.textureType == MTLTextureType2D;
+            MTLTextureType tt = t->tex.textureType;
+            int flat = tt == MTLTextureType2D;
             if (mip >= t->tex.mipmapLevelCount) mip = 0;
+            NSUInteger slices = tt == MTLTextureTypeCube ? 6 : tt == MTLTextureTypeCubeArray ? t->tex.arrayLength * 6 : t->tex.arrayLength;
+            if (first >= slices) first = 0;
+            if (!arr || flat) count = 1;
+            else if (count == ~0u || !count || first + count > slices) count = (uint32_t)(slices - first);
             if ((single || arr) && (flat ? t->tex.mipmapLevelCount > 1 : arr))
-                v->view_tex = [t->tex newTextureViewWithPixelFormat:vf textureType:MTLTextureType2D levels:NSMakeRange(mip, 1) slices:NSMakeRange(flat ? 0 : first, 1)];
+                v->view_tex = [t->tex newTextureViewWithPixelFormat:vf textureType:count > 1 ? MTLTextureType2DArray : MTLTextureType2D levels:NSMakeRange(mip, 1) slices:NSMakeRange(flat ? 0 : first, count)];
+            if (!dsv && dim == 8 && tt == MTLTextureType3D && mip)
+                v->view_tex = [t->tex newTextureViewWithPixelFormat:vf textureType:MTLTextureType3D levels:NSMakeRange(mip, 1) slices:NSMakeRange(0, 1)];
         }
     }
     if (cls == &cls_view_srv && t && t->tex && (v->desc[0] == 47 || v->desc[0] == 22) && t->tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
@@ -1667,12 +1674,19 @@ static void open_pass(void) {
         }
     }
     NSUInteger layers = 0;
-    for (int i = 0; i < 8; i++) if (enc_rt[i] && (enc_rt[i].textureType == MTLTextureType2DArray || enc_rt[i].textureType == MTLTextureTypeCube)) {
-        NSUInteger n = enc_rt[i].textureType == MTLTextureTypeCube ? 6 : enc_rt[i].arrayLength;
+    for (int i = 0; i < 8; i++) if (enc_rt[i]) {
+        id<MTLTexture> t = enc_rt[i];
+        NSUInteger n = t.textureType == MTLTextureTypeCube ? 6 : t.arrayLength;
+        if (t.textureType == MTLTextureType3D && enc_rv[i]->desc[1] == 8) {
+            NSUInteger first = MIN(enc_rv[i]->desc[3], t.depth - 1), want = enc_rv[i]->desc[4];
+            rp.colorAttachments[i].depthPlane = first;
+            n = want && want <= t.depth - first ? want : t.depth - first;
+        }
         layers = layers ? MIN(layers, n) : n;
     }
-    if (layers > 1) rp.renderTargetArrayLength = layers;
     id<MTLTexture> ds = want_ds();
+    if (ds) layers = layers ? MIN(layers, ds.arrayLength) : ds.arrayLength;
+    if (layers > 1) rp.renderTargetArrayLength = layers;
     enc_ds = ds;
     if (ds) {
         any = 1;
