@@ -66,10 +66,37 @@
  
      if (ins)
          vsir_instruction_init(ins, &sm6->p.location, VSIR_OP_DCL_INDEXABLE_TEMP);
-@@ -7463,6 +7476,249 @@
-     sm6_parser_emit_dx_input_register_mov(dxil, state, type, VSIR_DATA_U32, true);
+@@ -4827,11 +4840,12 @@
+     }
+     packed_operands &= ~(ALLOCA_FLAG_IN_ALLOCA | ALLOCA_FLAG_EXPLICIT_TYPE);
+ 
+-    if (!sm6_type_is_array(type[0]) || !sm6_type_is_numeric(elem_type = type[0]->u.array.elem_type))
++    elem_type = sm6_type_is_array(type[0]) ? type[0]->u.array.elem_type : type[0];
++    if (!sm6_type_is_numeric(elem_type))
+     {
+-        WARN("Type is not a numeric array.\n");
++        WARN("Type is not numeric.\n");
+         vkd3d_shader_parser_error(&sm6->p, VKD3D_SHADER_ERROR_DXIL_INVALID_OPERAND,
+-                "Result type of an ALLOCA instruction is not a numeric array.");
++                "Result type of an ALLOCA instruction is not numeric.");
+         return;
+     }
+     /* The second type operand is the type of the allocation size operand, in case it is a
+@@ -4872,7 +4886,7 @@
+     if (!(ins = sm6_parser_add_function_instruction(sm6, state)))
+         return;
+ 
+-    sm6_parser_declare_indexable_temp(sm6, elem_type, type[0]->u.array.count, alignment, true, 0, ins, dst);
++    sm6_parser_declare_indexable_temp(sm6, elem_type, elem_type == type[0] ? 1 : type[0]->u.array.count, alignment, true, 0, ins, dst);
  }
  
+ static enum vkd3d_shader_opcode map_dx_atomicrmw_op(uint64_t code)
+@@ -7461,8 +7475,251 @@
+     }
+ 
+     sm6_parser_emit_dx_input_register_mov(dxil, state, type, VSIR_DATA_U32, true);
++}
++
 +static enum vsir_data_type vsir_data_type_from_dxil_component_type(enum dxil_component_type type,
 +        struct sm6_parser *sm6);
 +
@@ -282,8 +309,8 @@
 +    h->next = sm6->heap_descriptors;
 +    sm6->heap_descriptors = h;
 +    return &h->d;
-+}
-+
+ }
+ 
 +static void sm6_parser_emit_dx_annotate_handle(struct sm6_parser *sm6, enum dx_intrinsic_opcode op,
 +        const struct sm6_value **operands, struct function_emission_state *state)
 +{
@@ -316,7 +343,7 @@
  struct sm6_dx_opcode_info
  {
      const char *ret_type;
-@@ -7495,6 +7751,7 @@
+@@ -7495,6 +7752,7 @@
  static const struct sm6_dx_opcode_info sm6_dx_op_table[] =
  {
      [DX_ACOS                          ] = {"g", "R",    sm6_parser_emit_dx_unary},
@@ -324,7 +351,7 @@
      [DX_ASIN                          ] = {"g", "R",    sm6_parser_emit_dx_unary},
      [DX_ATAN                          ] = {"g", "R",    sm6_parser_emit_dx_unary},
      [DX_ATOMIC_BINOP                  ] = {"o", "HciiiR", sm6_parser_emit_dx_atomic_binop},
-@@ -7510,6 +7767,8 @@
+@@ -7510,6 +7768,8 @@
      [DX_COUNT_BITS                    ] = {"i", "m",    sm6_parser_emit_dx_unary},
      [DX_COVERAGE                      ] = {"i", "",     sm6_parser_emit_dx_coverage},
      [DX_CREATE_HANDLE                 ] = {"H", "ccib", sm6_parser_emit_dx_create_handle},
@@ -333,7 +360,7 @@
      [DX_CUT_STREAM                    ] = {"v", "c",    sm6_parser_emit_dx_stream},
      [DX_DERIV_COARSEX                 ] = {"e", "R",    sm6_parser_emit_dx_unary},
      [DX_DERIV_COARSEY                 ] = {"e", "R",    sm6_parser_emit_dx_unary},
-@@ -11426,6 +11685,10 @@
+@@ -11426,6 +11686,10 @@
                      if ((ret = sm6_parser_emit_thread_group(sm6, node->operands[i + 1])) < 0)
                          return ret;
                      break;
@@ -344,7 +371,7 @@
                  default:
                      FIXME("Unhandled tag %#x.\n", tag);
                      vkd3d_shader_parser_error(&sm6->p, VKD3D_SHADER_ERROR_DXIL_INVALID_PROPERTIES,
-@@ -11563,6 +11826,12 @@
+@@ -11563,6 +11827,12 @@
      sm6_parser_cleanup_attribute_groups(sm6);
      sm6_parser_metadata_cleanup(sm6);
      vkd3d_free(sm6->descriptors);
