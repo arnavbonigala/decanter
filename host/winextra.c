@@ -539,6 +539,9 @@ static void h_QISearch(y0_ctx* c) {
 }
 
 #define X(d, n) { d, #n, h_##n },
+static void h_DirectSoundCreate(y0_ctx* c) { if (c->rdx) *(uint64_t*)c->rdx = 0; RET(c, 0x88780078u); }
+static void h_DirectSoundEnumerateW(y0_ctx* c) { RET(c, 0); }
+static void h_GetDeviceID(y0_ctx* c) { RET(c, 0x88780078u); }
 const y0_export y0_winextra_exports[] = {
     X("kernel32", IsProcessInJob) X("kernel32", CreateJobObjectW) X("kernel32", SetInformationJobObject) X("kernel32", QueryInformationJobObject)
     X("kernel32", AssignProcessToJobObject) X("kernel32", GetCurrentThreadStackLimits) X("kernel32", GetDllDirectoryW) X("kernel32", GetNumaProcessorNode)
@@ -554,7 +557,11 @@ const y0_export y0_winextra_exports[] = {
     X("api-ms-win-eventing-provider-l1-1-0", EventActivityIdControl) X("advapi32", EventActivityIdControl)
     X("api-ms-win-core-path-l1-1-0", PathCchRemoveBackslash) X("api-ms-win-core-path-l1-1-0", PathCchRemoveFileSpec)
     X("advapi32", AllocateLocallyUniqueId) X("iphlpapi", GetCurrentThreadCompartmentId) X("iphlpapi", SetCurrentThreadCompartmentId)
-    X("rpcrt4", UuidToStringA) X("rpcrt4", RpcStringFreeA) X("wintrust", WinVerifyTrust) { "shlwapi", "#219", h_QISearch }, X("shlwapi", QISearch)
+    X("rpcrt4", UuidToStringA) X("rpcrt4", RpcStringFreeA) X("wintrust", WinVerifyTrust) { "shlwapi", "#219", h_QISearch }, { "dsound", "#1", h_DirectSoundCreate }, { "dsound", "#11", h_DirectSoundCreate }, { "dsound", "#6", h_DirectSoundCreate }, { "dsound", "#12", h_DirectSoundCreate },
+    { "dsound", "DirectSoundCreate", h_DirectSoundCreate }, { "dsound", "DirectSoundCreate8", h_DirectSoundCreate }, { "dsound", "DirectSoundCaptureCreate", h_DirectSoundCreate }, { "dsound", "DirectSoundCaptureCreate8", h_DirectSoundCreate },
+    { "dsound", "#2", h_DirectSoundEnumerateW }, { "dsound", "#3", h_DirectSoundEnumerateW }, { "dsound", "#7", h_DirectSoundEnumerateW }, { "dsound", "#8", h_DirectSoundEnumerateW },
+    { "dsound", "DirectSoundEnumerateA", h_DirectSoundEnumerateW }, { "dsound", "DirectSoundEnumerateW", h_DirectSoundEnumerateW }, { "dsound", "DirectSoundCaptureEnumerateA", h_DirectSoundEnumerateW }, { "dsound", "DirectSoundCaptureEnumerateW", h_DirectSoundEnumerateW },
+    { "dsound", "#9", h_GetDeviceID }, { "dsound", "GetDeviceID", h_GetDeviceID }, X("shlwapi", QISearch)
     X("kernel32", InitializeProcThreadAttributeList) X("kernel32", UpdateProcThreadAttribute) X("kernel32", DeleteProcThreadAttributeList)
     X("kernel32", CreateToolhelp32Snapshot) X("kernel32", Thread32First) X("kernel32", Thread32Next)
     X("kernel32", K32GetProcessMemoryInfo) X("psapi", K32GetProcessMemoryInfo) { "psapi", "GetProcessMemoryInfo", h_K32GetProcessMemoryInfo }, X("kernel32", FreeLibraryAndExitThread)
