@@ -27,6 +27,8 @@ typedef struct {
     uint8_t* arena;
     size_t used, cap;
     der issuer, subject, exts;
+    uint8_t* pb0;
+    uint32_t cb0;
 } cctx;
 struct store_t {
     uint32_t magic;
@@ -212,6 +214,8 @@ static cctx* ctx_new(const uint8_t* pb, uint32_t cb) {
     c->pb = malloc(cb);
     memcpy(c->pb, pb, cb);
     c->cb = cb;
+    c->pb0 = c->pb;
+    c->cb0 = cb;
     c->refs = 1;
     if (!parse_cert(c)) { free(c->pb); free(c); return NULL; }
     CFDataRef d = CFDataCreate(NULL, pb, cb);
@@ -223,7 +227,7 @@ static cctx* ctx_ref(cctx* c) { if (c) __atomic_add_fetch(&c->refs, 1, __ATOMIC_
 static void ctx_unref(cctx* c) {
     if (!c || __atomic_sub_fetch(&c->refs, 1, __ATOMIC_SEQ_CST) > 0) return;
     if (c->sec) CFRelease(c->sec);
-    free(c->pb);
+    free(c->pb0);
     free(c);
 }
 
@@ -235,7 +239,7 @@ static store_t* store_new(void) {
     return s;
 }
 static store_t* as_store(uint64_t h) { store_t* s = (store_t*)h; return s && s->magic == STORE_MAGIC ? s : NULL; }
-static int same(cctx* a, cctx* b) { return a->cb == b->cb && !memcmp(a->pb, b->pb, a->cb); }
+static int same(cctx* a, cctx* b) { return a->cb0 == b->cb0 && !memcmp(a->pb0, b->pb0, a->cb0); }
 static void store_add(store_t* s, cctx* c) {
     pthread_mutex_lock(&s->lk);
     if (s->n == s->cap) { s->cap = s->cap * 2 + 16; s->v = realloc(s->v, sizeof *s->v * (size_t)s->cap); }
@@ -397,7 +401,7 @@ static void add_ctx(y0_ctx* c, store_t* s, cctx* x, uint32_t disp, uint64_t out)
         if (found >= 0 && disp == 1) { ctx_unref(x); SETERR(E_EXISTS); RET(c, 0); return; }
         if (found >= 0 && disp != 4) {
             cctx* e = s->v[found];
-            if (disp == 3 || disp == 5) memcpy(e->pb, x->pb, x->cb);
+            if (disp == 3 || disp == 5) memcpy(e->pb0, x->pb0, x->cb0);
             ctx_unref(x);
             x = ctx_ref(e);
         } else store_add(s, x);
@@ -413,7 +417,7 @@ static void h_CertAddEncodedCertificateToStore(y0_ctx* c) {
 }
 static void h_CertAddCertificateContextToStore(y0_ctx* c) {
     cctx* src = (cctx*)c->rdx;
-    cctx* x = src ? ctx_new(src->pb, src->cb) : NULL;
+    cctx* x = src ? ctx_new(src->pb0, src->cb0) : NULL;
     if (!x) { SETERR(E_INVALIDARG); RET(c, 0); return; }
     add_ctx(c, as_store(c->rcx), x, (uint32_t)c->r8, c->r9);
 }
@@ -438,6 +442,7 @@ static cctx* next_in(store_t* s, cctx* prev, int (*match)(cctx*, void*), void* a
 }
 static void h_CertEnumCertificatesInStore(y0_ctx* c) {
     cctx* r = next_in(as_store(c->rcx), (cctx*)c->rdx, NULL, NULL);
+    if (r) r->pb = r->pb0, r->cb = r->cb0;
     if (!r) SETERR(E_NOT_FOUND);
     RET(c, r);
 }
@@ -503,8 +508,8 @@ static int match_find(cctx* x, void* a) {
     case 0x10000: case 0x40000: {
         uint32_t cb = *(uint32_t*)q->para;
         const uint8_t* pb = *(uint8_t**)(q->para + 8);
-        if (q->type == 0x10000) { CC_SHA1(x->pb, x->cb, h); return cb == 20 && !memcmp(h, pb, 20); }
-        CC_MD5(x->pb, x->cb, h);
+        if (q->type == 0x10000) { CC_SHA1(x->pb0, x->cb0, h); return cb == 20 && !memcmp(h, pb, 20); }
+        CC_MD5(x->pb0, x->cb0, h);
         return cb == 16 && !memcmp(h, pb, 16);
     }
     case 0x20007: case 0x20004: {
@@ -534,6 +539,26 @@ static void h_CertFindCertificateInStore(y0_ctx* c) {
     RET(c, r);
 }
 
+static const uint8_t* find_ext(cctx* x, const char* oid, uint32_t* cb);
+static int dns_names(cctx* x, int all, char* out, size_t cap) {
+    uint32_t cb;
+    const uint8_t* e = find_ext(x, "2.5.29.17", &cb);
+    der d = { e, cb }, seq, v, w;
+    uint8_t t;
+    size_t o = 0;
+    if (!e || !rd(&d, &t, &seq, &w) || t != 0x30) return -1;
+    int found = 0;
+    while (rd(&seq, &t, &v, &w)) {
+        if (t != 0x82 || o + v.n + 2 > cap) continue;
+        memcpy(out + o, v.p, v.n);
+        o += v.n;
+        out[o++] = 0;
+        found = 1;
+        if (!all) break;
+    }
+    if (!found) return -1;
+    return (int)o - 1;
+}
 static int name_string(cctx* x, uint32_t type, uint32_t flags, uint64_t para, char* out, size_t cap) {
     der nm = flags & 1 ? x->issuer : x->subject;
     out[0] = 0;
@@ -545,38 +570,51 @@ static int name_string(cctx* x, uint32_t type, uint32_t flags, uint64_t para, ch
         if (!attr_value(nm, "2.5.4.3", out, cap) && !attr_value(nm, "2.5.4.11", out, cap) && !attr_value(nm, "2.5.4.10", out, cap))
             attr_value(nm, "1.2.840.113549.1.9.1", out, cap);
         break;
-    case 6: case 8: attr_value(nm, "2.5.4.3", out, cap); break;
+    case 6: { int n = flags & 1 ? -1 : dns_names(x, flags & 2, out, cap); if (n >= 0) return n; attr_value(nm, "2.5.4.3", out, cap); break; }
+    case 8: attr_value(nm, "2.5.4.3", out, cap); break;
     }
     return (int)strlen(out);
 }
+static size_t name_total(uint32_t type, uint32_t flags, int n) { return (size_t)n + 1 + (type == 6 && (flags & 2) && n > 0); }
 static void h_CertGetNameStringW(y0_ctx* c) {
     cctx* x = (cctx*)c->rcx;
-    char s[1024];
-    if (x) name_string(x, (uint32_t)c->rdx, (uint32_t)c->r8, c->r9, s, sizeof s);
-    else s[0] = 0;
+    char s[4096];
+    uint32_t type = (uint32_t)c->rdx, flags = (uint32_t)c->r8;
+    int n = x ? name_string(x, type, flags, c->r9, s, sizeof s - 2) : 0;
+    s[n] = s[n + 1] = 0;
+    size_t total = name_total(type, flags, n);
+    uint16_t w[4096];
+    size_t k = 0;
+    for (size_t i = 0; i < total; ) {
+        size_t seg = strlen(s + i);
+        k += k32_u2w(s + i, w + k, 4096 - k);
+        w[k++] = 0;
+        i += seg + 1;
+        if (!seg) break;
+    }
+    if (total > (size_t)n + 1) w[k - 1] = 0;
     uint16_t* out = (uint16_t*)ARG(c, 4);
     uint32_t cch = (uint32_t)ARG(c, 5);
-    uint16_t w[1024];
-    size_t n = k32_u2w(s, w, 1024);
-    if (!out || !cch) { RET(c, n + 1); return; }
-    size_t m = n < cch - 1 ? n : cch - 1;
+    if (!out || !cch) { RET(c, k); return; }
+    size_t m = k < cch ? k : cch;
     memcpy(out, w, m * 2);
-    out[m] = 0;
-    RET(c, m + 1);
+    out[m - 1] = 0;
+    RET(c, m);
 }
 static void h_CertGetNameStringA(y0_ctx* c) {
     cctx* x = (cctx*)c->rcx;
-    char s[1024];
-    if (x) name_string(x, (uint32_t)c->rdx, (uint32_t)c->r8, c->r9, s, sizeof s);
-    else s[0] = 0;
+    char s[4096];
+    uint32_t type = (uint32_t)c->rdx, flags = (uint32_t)c->r8;
+    int n = x ? name_string(x, type, flags, c->r9, s, sizeof s - 2) : 0;
+    s[n] = s[n + 1] = 0;
+    size_t total = name_total(type, flags, n);
     char* out = (char*)ARG(c, 4);
     uint32_t cch = (uint32_t)ARG(c, 5);
-    size_t n = strlen(s);
-    if (!out || !cch) { RET(c, n + 1); return; }
-    size_t m = n < cch - 1 ? n : cch - 1;
+    if (!out || !cch) { RET(c, total); return; }
+    size_t m = total < cch ? total : cch;
     memcpy(out, s, m);
-    out[m] = 0;
-    RET(c, m + 1);
+    out[m - 1] = 0;
+    RET(c, m);
 }
 
 static int give(y0_ctx* c, uint64_t pv, uint64_t pcb, const void* data, uint32_t n) {
@@ -601,9 +639,9 @@ static void h_CertGetCertificateContextProperty(y0_ctx* c) {
     uint32_t id = (uint32_t)c->rdx;
     uint8_t h[32];
     if (!x) { SETERR(E_INVALIDARG); RET(c, 0); return; }
-    if (id == 3) { CC_SHA1(x->pb, x->cb, h); RET(c, give(c, c->r8, c->r9, h, 20)); return; }
-    if (id == 4) { CC_MD5(x->pb, x->cb, h); RET(c, give(c, c->r8, c->r9, h, 16)); return; }
-    if (id == 107) { CC_SHA256(x->pb, x->cb, h); RET(c, give(c, c->r8, c->r9, h, 32)); return; }
+    if (id == 3) { CC_SHA1(x->pb0, x->cb0, h); RET(c, give(c, c->r8, c->r9, h, 20)); return; }
+    if (id == 4) { CC_MD5(x->pb0, x->cb0, h); RET(c, give(c, c->r8, c->r9, h, 16)); return; }
+    if (id == 107) { CC_SHA256(x->pb0, x->cb0, h); RET(c, give(c, c->r8, c->r9, h, 32)); return; }
     if (id == 20) {
         uint32_t cb;
         const uint8_t* e = find_ext(x, "2.5.29.14", &cb);
