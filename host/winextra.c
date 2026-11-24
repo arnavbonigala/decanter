@@ -4,6 +4,7 @@
 #include <netdb.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 int y0_module_free(uint64_t base);
 
@@ -378,8 +379,182 @@ static void h_InitCommonControls(y0_ctx* c) { RET(c, 0); }
 static void h_DwmDefWindowProc(y0_ctx* c) { int64_t* r = (int64_t*)ARG(c, 4); if (r) *r = 0; RET(c, 0); }
 static void h_DwmExtendFrameIntoClientArea(y0_ctx* c) { RET(c, c->rdx ? 0 : 0x80070057u); }
 
+typedef uint16_t wch16;
+static void h_IsProcessInJob(y0_ctx* c) { if (!c->r8) { SETERR(87); RET(c, 0); return; } *(uint32_t*)c->r8 = 0; RET(c, 1); }
+static void h_CreateJobObjectW(y0_ctx* c) { RET(c, k32_handle_new(H_TOKEN)); }
+static void h_SetInformationJobObject(y0_ctx* c) { RET(c, k32_hget(c->rcx) ? 1 : (SETERR(6), 0)); }
+static void h_QueryInformationJobObject(y0_ctx* c) {
+    if (c->r8) memset((void*)c->r8, 0, (uint32_t)c->r9);
+    uint32_t* ret = *(uint32_t**)(c->rsp + 40);
+    if (ret) *ret = (uint32_t)c->r9;
+    RET(c, 1);
+}
+static void h_AssignProcessToJobObject(y0_ctx* c) { RET(c, 1); }
+static void h_GetCurrentThreadStackLimits(y0_ctx* c) {
+    uint8_t* t = (uint8_t*)c->gs_base;
+    uint64_t hi = *(uint64_t*)(t + 8), lo = *(uint64_t*)(t + 0x1478);
+    if (!lo) lo = *(uint64_t*)(t + 0x10);
+    *(uint64_t*)c->rcx = lo;
+    *(uint64_t*)c->rdx = hi;
+}
+static void h_GetDllDirectoryW(y0_ctx* c) { if (c->rcx && c->rdx) *(wch16*)c->rdx = 0; SETERR(0); RET(c, 0); }
+static void h_GetNumaProcessorNode(y0_ctx* c) {
+    if ((uint8_t)c->rcx >= sysconf(_SC_NPROCESSORS_ONLN)) { *(uint8_t*)c->rdx = 0xff; SETERR(87); RET(c, 0); return; }
+    *(uint8_t*)c->rdx = 0; RET(c, 1);
+}
+static void h_CreateMemoryResourceNotification(y0_ctx* c) { RET(c, k32_handle_new(H_EVENT)); }
+static void h_QueryMemoryResourceNotification(y0_ctx* c) { *(uint32_t*)c->rdx = 0; RET(c, 1); }
+static void h_SetConsoleScreenBufferSize(y0_ctx* c) { SETERR(6); RET(c, 0); }
+static void h_SetConsoleWindowInfo(y0_ctx* c) { SETERR(6); RET(c, 0); }
+static void h_Process32FirstW(y0_ctx* c) { SETERR(6); RET(c, 0); }
+static void h_Process32NextW(y0_ctx* c) { SETERR(6); RET(c, 0); }
+
+static void h_NtSetInformationThread(y0_ctx* c) { RET(c, 0); }
+static void h_RtlInitUnicodeString(y0_ctx* c) {
+    uint8_t* d = (uint8_t*)c->rcx;
+    const wch16* w = (const wch16*)c->rdx;
+    size_t n = 0;
+    if (w) while (w[n]) n++;
+    *(uint16_t*)d = (uint16_t)(n * 2);
+    *(uint16_t*)(d + 2) = w ? (uint16_t)(n * 2 + 2) : 0;
+    *(uint64_t*)(d + 8) = (uint64_t)w;
+}
+static void h_RtlNtStatusToDosError(y0_ctx* c) {
+    static const uint32_t m[][2] = { { 0, 0 }, { 0x103, 997 }, { 0xC0000001, 31 }, { 0xC0000008, 6 }, { 0xC000000D, 87 }, { 0xC0000017, 8 },
+        { 0xC0000022, 5 }, { 0xC0000023, 122 }, { 0xC0000034, 2 }, { 0xC000003A, 3 }, { 0xC0000035, 183 }, { 0xC0000043, 32 }, { 0xC00000BB, 50 },
+        { 0x80000005, 234 }, { 0xC0000120, 995 }, { 0x102, 258 } };
+    uint32_t st = (uint32_t)c->rcx;
+    for (size_t i = 0; i < sizeof m / sizeof m[0]; i++) if (m[i][0] == st) { RET(c, m[i][1]); return; }
+    RET(c, (st & 0xffff0000) == 0x80070000 ? (st & 0xffff) : 317);
+}
+static void h_RtlUTF8ToUnicodeN(y0_ctx* c) {
+    wch16* d = (wch16*)c->rcx;
+    uint32_t cap = (uint32_t)c->rdx / 2, *outn = (uint32_t*)c->r8;
+    const uint8_t* s = (const uint8_t*)c->r9;
+    uint32_t sn = *(uint32_t*)(c->rsp + 40), o = 0, bad = 0;
+    for (uint32_t i = 0; i < sn;) {
+        uint32_t ch = s[i], k = ch < 0x80 ? 0 : (ch & 0xe0) == 0xc0 ? 1 : (ch & 0xf0) == 0xe0 ? 2 : (ch & 0xf8) == 0xf0 ? 3 : 4;
+        if (k == 4 || i + k >= sn + (k ? 0 : 1)) { ch = 0xfffd; i++; bad = 1; }
+        else {
+            if (k) ch &= 0x3f >> k;
+            for (uint32_t j = 1; j <= k; j++) {
+                if ((s[i + j] & 0xc0) != 0x80) { ch = 0xfffd; k = j - 1; bad = 1; break; }
+                ch = ch << 6 | (s[i + j] & 0x3f);
+            }
+            i += k + 1;
+        }
+        uint32_t need = ch >= 0x10000 ? 2 : 1;
+        if (d && o + need > cap) { if (outn) *outn = o * 2; RET(c, 0xC0000023); return; }
+        if (d) { if (need == 2) { ch -= 0x10000; d[o] = 0xd800 | ch >> 10; d[o + 1] = 0xdc00 | (ch & 0x3ff); } else d[o] = (wch16)ch; }
+        o += need;
+    }
+    if (outn) *outn = o * 2;
+    RET(c, bad ? 0x00000107 : 0);
+}
+
+static void h_DisableProcessWindowsGhosting(y0_ctx* c) { (void)c; }
+static void h_RegisterTouchWindow(y0_ctx* c) { RET(c, 1); }
+static void h_CloseTouchInputHandle(y0_ctx* c) { RET(c, 1); }
+static void h_GetTouchInputInfo(y0_ctx* c) { SETERR(6); RET(c, 0); }
+static void h_AddClipboardFormatListener(y0_ctx* c) { RET(c, 1); }
+static void h_GetWindowDisplayAffinity(y0_ctx* c) { *(uint32_t*)c->rdx = 0; RET(c, 1); }
+static void h_SetWindowDisplayAffinity(y0_ctx* c) { RET(c, 1); }
+static void h_RegisterHotKey(y0_ctx* c) { SETERR(1409); RET(c, 0); }
+static void h_UnregisterHotKey(y0_ctx* c) { SETERR(1419); RET(c, 0); }
+static void h_GetProcessWindowStation(y0_ctx* c) { RET(c, 0x7c0); }
+static void h_GetUserObjectInformationW(y0_ctx* c) { SETERR(50); RET(c, 0); }
+static void h_SetWindowTheme(y0_ctx* c) { RET(c, 0); }
+static void h_ImmGetProperty(y0_ctx* c) { RET(c, 0); }
+
+static void h_UiaClientsAreListening(y0_ctx* c) { RET(c, 0); }
+static void h_UiaRaiseAutomationEvent(y0_ctx* c) { RET(c, 0); }
+static void h_UiaRaiseAutomationPropertyChangedEvent(y0_ctx* c) { RET(c, 0); }
+static void h_UiaReturnRawElementProvider(y0_ctx* c) { RET(c, 0); }
+static void h_UiaHostProviderFromHwnd(y0_ctx* c) { if (c->rdx) *(uint64_t*)c->rdx = 0; RET(c, E_NOTIMPL); }
+
+static void h_GetCurrentPackageFullName(y0_ctx* c) { if (c->rcx) *(uint32_t*)c->rcx = 0; RET(c, 15700); }
+static void h_EventActivityIdControl(y0_ctx* c) {
+    static __thread uint8_t cur[16];
+    uint8_t* g = (uint8_t*)c->rdx;
+    uint32_t op = (uint32_t)c->rcx;
+    if (!g) { RET(c, 87); return; }
+    uint8_t t[16];
+    if (op == 1) memcpy(g, cur, 16);
+    else if (op == 2) memcpy(cur, g, 16);
+    else if (op == 3) { arc4random_buf(g, 16); g[7] = (g[7] & 0x0f) | 0x40; }
+    else if (op == 4) { memcpy(t, cur, 16); memcpy(cur, g, 16); memcpy(g, t, 16); }
+    else if (op == 5) { arc4random_buf(cur, 16); cur[7] = (cur[7] & 0x0f) | 0x40; memcpy(t, g, 16); memcpy(g, cur, 16); (void)t; }
+    else { RET(c, 87); return; }
+    RET(c, 0);
+}
+static size_t w16len(const wch16* w) { size_t n = 0; while (w[n]) n++; return n; }
+static void h_PathCchRemoveBackslash(y0_ctx* c) {
+    wch16* p = (wch16*)c->rcx;
+    size_t n = w16len(p);
+    if (n && p[n - 1] == '\\' && !(n == 3 && p[1] == ':') && !(n == 1)) { p[n - 1] = 0; RET(c, 0); return; }
+    RET(c, 1);
+}
+static void h_PathCchRemoveFileSpec(y0_ctx* c) {
+    wch16* p = (wch16*)c->rcx;
+    size_t n = w16len(p), root = n >= 2 && p[1] == ':' ? (n >= 3 && p[2] == '\\' ? 3 : 2) : (n && p[0] == '\\' ? 1 : 0);
+    size_t i = n;
+    while (i > root && p[i - 1] != '\\') i--;
+    size_t cut = i > root ? i - 1 : root;
+    if (cut >= n) { RET(c, 1); return; }
+    p[cut] = 0;
+    RET(c, 0);
+}
+static void h_AllocateLocallyUniqueId(y0_ctx* c) { static uint64_t next = 0x10000; *(uint64_t*)c->rcx = __atomic_fetch_add(&next, 1, __ATOMIC_RELAXED); RET(c, 1); }
+static void h_GetCurrentThreadCompartmentId(y0_ctx* c) { RET(c, 1); }
+static void h_SetCurrentThreadCompartmentId(y0_ctx* c) { RET(c, (uint32_t)c->rcx == 1 ? 0 : 87); }
+static void h_UuidToStringA(y0_ctx* c) {
+    const uint8_t* g = (const uint8_t*)c->rcx;
+    char* s = malloc(37);
+    snprintf(s, 37, "%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x", *(uint32_t*)g, *(uint16_t*)(g + 4), *(uint16_t*)(g + 6),
+             g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
+    *(char**)c->rdx = s;
+    RET(c, 0);
+}
+static void h_RpcStringFreeA(y0_ctx* c) { char** p = (char**)c->rcx; if (p && *p) { free(*p); *p = 0; } RET(c, 0); }
+static void h_WinVerifyTrust(y0_ctx* c) { RET(c, 0x800B0100); }
+static void h_QISearch(y0_ctx* c) {
+    static const uint8_t unk[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46 };
+    uint8_t* that = (uint8_t*)c->rcx;
+    const uint8_t* tab = (const uint8_t*)c->rdx;
+    const uint8_t* iid = (const uint8_t*)c->r8;
+    uint64_t* ppv = (uint64_t*)c->r9;
+    if (!ppv) { RET(c, 0x80004003); return; }
+    *ppv = 0;
+    for (const uint8_t* e = tab; *(uint64_t*)e; e += 16) {
+        if (!memcmp(*(void**)e, iid, 16) || (e == tab && !memcmp(iid, unk, 16))) {
+            uint64_t obj = (uint64_t)(that + *(uint32_t*)(e + 8));
+            *ppv = obj;
+            uint64_t a[1] = { obj };
+            y0_guest_call(c, (*(uint64_t**)obj)[1], 1, a);
+            RET(c, 0);
+            return;
+        }
+    }
+    RET(c, E_NOINTERFACE);
+}
+
 #define X(d, n) { d, #n, h_##n },
 const y0_export y0_winextra_exports[] = {
+    X("kernel32", IsProcessInJob) X("kernel32", CreateJobObjectW) X("kernel32", SetInformationJobObject) X("kernel32", QueryInformationJobObject)
+    X("kernel32", AssignProcessToJobObject) X("kernel32", GetCurrentThreadStackLimits) X("kernel32", GetDllDirectoryW) X("kernel32", GetNumaProcessorNode)
+    X("kernel32", CreateMemoryResourceNotification) X("kernel32", QueryMemoryResourceNotification) X("kernel32", SetConsoleScreenBufferSize)
+    X("kernel32", SetConsoleWindowInfo) X("kernel32", Process32FirstW) X("kernel32", Process32NextW)
+    X("ntdll", NtSetInformationThread) X("ntdll", RtlInitUnicodeString) X("ntdll", RtlNtStatusToDosError) X("ntdll", RtlUTF8ToUnicodeN)
+    X("user32", DisableProcessWindowsGhosting) X("user32", RegisterTouchWindow) X("user32", CloseTouchInputHandle) X("user32", GetTouchInputInfo)
+    X("user32", AddClipboardFormatListener) X("user32", GetWindowDisplayAffinity) X("user32", SetWindowDisplayAffinity) X("user32", RegisterHotKey)
+    X("user32", UnregisterHotKey) X("user32", GetProcessWindowStation) X("user32", GetUserObjectInformationW) X("uxtheme", SetWindowTheme) X("imm32", ImmGetProperty)
+    X("uiautomationcore", UiaClientsAreListening) X("uiautomationcore", UiaRaiseAutomationEvent) X("uiautomationcore", UiaRaiseAutomationPropertyChangedEvent)
+    X("uiautomationcore", UiaReturnRawElementProvider) X("uiautomationcore", UiaHostProviderFromHwnd)
+    X("api-ms-win-appmodel-runtime-l1-1-0", GetCurrentPackageFullName) X("kernel32", GetCurrentPackageFullName)
+    X("api-ms-win-eventing-provider-l1-1-0", EventActivityIdControl) X("advapi32", EventActivityIdControl)
+    X("api-ms-win-core-path-l1-1-0", PathCchRemoveBackslash) X("api-ms-win-core-path-l1-1-0", PathCchRemoveFileSpec)
+    X("advapi32", AllocateLocallyUniqueId) X("iphlpapi", GetCurrentThreadCompartmentId) X("iphlpapi", SetCurrentThreadCompartmentId)
+    X("rpcrt4", UuidToStringA) X("rpcrt4", RpcStringFreeA) X("wintrust", WinVerifyTrust) { "shlwapi", "#219", h_QISearch }, X("shlwapi", QISearch)
     X("kernel32", InitializeProcThreadAttributeList) X("kernel32", UpdateProcThreadAttribute) X("kernel32", DeleteProcThreadAttributeList)
     X("kernel32", CreateToolhelp32Snapshot) X("kernel32", Thread32First) X("kernel32", Thread32Next)
     X("kernel32", K32GetProcessMemoryInfo) X("psapi", K32GetProcessMemoryInfo) { "psapi", "GetProcessMemoryInfo", h_K32GetProcessMemoryInfo }, X("kernel32", FreeLibraryAndExitThread)

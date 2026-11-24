@@ -26,7 +26,7 @@ static y0_hostfn find_impl(const char* dll, const char* name) {
         if (!strcmp(want, have) && !strcmp(ex[i].name, name)) return ex[i].fn;
     }
     if (!strcmp(want, "steam_api64") || !strcmp(want, "steam_api")) { y0_hostfn y0_steam_proc(const char* name); return y0_steam_proc(name); }
-    if (strncmp(want, "api-ms-win-", 11) && strncmp(want, "ext-ms-win-", 11) && strcmp(want, "kernelbase") && strncmp(want, "vcruntime", 9) && strcmp(want, "ucrtbase") && strcmp(want, "msvcrt")) return NULL;
+    if (strncmp(want, "api-ms-win-", 11) && strncmp(want, "ext-ms-win-", 11) && strcmp(want, "kernelbase") && strcmp(want, "ntdll") && strncmp(want, "vcruntime", 9) && strcmp(want, "ucrtbase") && strcmp(want, "msvcrt")) return NULL;
     for (size_t i = 0; i < n; i++)
         if (!strcmp(ex[i].name, name)) return ex[i].fn;
     if (!strncmp(want, "vcruntime", 9) && !strncmp(name, "__vcrt_", 7)) return find_impl("kernel32", name + 7);
