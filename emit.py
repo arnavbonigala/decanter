@@ -186,6 +186,31 @@ def plan_module(img):
     return {"fl": fl, "img": img, "emitted": emitted, "by_rva": by_rva, "pdata": pdata_starts, "synth": synth_ok, "synth_fail": synth_fail}
 
 
+_PLANS = None
+_EMITTED = {}
+
+
+def _lift_one(job):
+    i, r = job
+    p = _PLANS[i]
+    fl, img, by_rva = p["fl"], p["img"], p["by_rva"]
+    es = _EMITTED.get(i)
+    if es is None:
+        es = _EMITTED[i] = set(p["emitted"])
+    try:
+        if r in by_rva:
+            src, uns, n = fl.lift_function(by_rva[r], known_starts=es)
+        else:
+            res = fl.lift_synthetic(r, es)
+            if not res:
+                return None
+            src, uns, n = res
+        return src, uns, n, 0
+    except Exception as ex:
+        why = f"lifter error {type(ex).__name__}".replace('"', "'")
+        return f'void f_{r + img.name_off:x}(y0_ctx* c) {{ y0_trap(c, 0x{img.base + r:x}ull, "{why}"); }}', True, 0, 1
+
+
 def write_outputs(mods, plans):
     import shutil
     hdr = os.path.join(LIFTED, "funcs.h")
@@ -216,33 +241,28 @@ def write_outputs(mods, plans):
         buf = []
         count_in_shard = 0
 
+    global _PLANS
+    _PLANS = plans
+    jobs = [(i, r) for i, p in enumerate(plans) for r in p["emitted"]]
+    import multiprocessing
+    nproc = int(os.environ.get("Y0_LIFT_JOBS") or max(1, (os.cpu_count() or 2) - 2))
     lift_errors = 0
     src_of = []
-    for p in plans:
-        fl, img, by_rva, emitted, pdata_starts = p["fl"], p["img"], p["by_rva"], p["emitted"], p["pdata"]
-        emitted_set = set(emitted)
-        base = img.base
-        for r in emitted:
-            try:
-                if r in by_rva:
-                    src, uns, n = fl.lift_function(by_rva[r], known_starts=emitted_set)
-                else:
-                    res = fl.lift_synthetic(r, emitted_set)
-                    if not res:
-                        continue
-                    src, uns, n = res
-            except Exception as ex:
-                lift_errors += 1
-                why = f"lifter error {type(ex).__name__}".replace('"', "'")
-                src, uns, n = f'void f_{r + img.name_off:x}(y0_ctx* c) {{ y0_trap(c, 0x{base + r:x}ull, "{why}"); }}', True, 0
+    with multiprocessing.get_context("fork").Pool(nproc) as pool:
+        for (i, r), out in zip(jobs, pool.imap(_lift_one, jobs, chunksize=64)):
+            if out is None:
+                continue
+            src, uns, n, err = out
+            p = plans[i]
+            lift_errors += err
             buf.append(src)
-            table_rows.append((r + img.name_off, n))
-            src_of.append("pdata" if r in pdata_starts else "calltarget")
+            table_rows.append((r + p["img"].name_off, n))
+            src_of.append("pdata" if r in p["pdata"] else "calltarget")
             total_insns += n
             if uns:
                 total_uns_fns += 1
             count_in_shard += 1
-            va = r + img.name_off
+            va = r + p["img"].name_off
             if count_in_shard >= 4 * SHARD or (count_in_shard >= SHARD // 4 and (((va * 0x9E3779B97F4A7C15) & (2**64 - 1)) >> 40) % SHARD == 0):
                 flush()
     flush()
