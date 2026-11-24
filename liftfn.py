@@ -1,3 +1,4 @@
+import bisect
 import os
 import re
 import struct
@@ -258,6 +259,12 @@ class FnLifter:
         self._jt_scan = {}
         base = self.img.base
         dt = {i.operands[0].imm for i in insns if i.mnemonic in CFLOW and i.operands and i.operands[0].type == X.X86_OP_IMM}
+        spans = sorted((i.address, i.address + i.size) for i in insns)
+        starts = [a for a, _ in spans]
+
+        def mid(t):
+            j = bisect.bisect_right(starts, t) - 1
+            return j >= 0 and spans[j][0] < t < spans[j][1]
         for k, i in enumerate(insns):
             if i.mnemonic != "jmp" or not i.operands or i.operands[0].type != X.X86_OP_REG:
                 continue
@@ -345,7 +352,7 @@ class FnLifter:
                     full = False
                     break
                 t = base + e if rel is None else rel + e
-                ok = lo <= t < hi and self.owner_of(t) in (None, owner)
+                ok = lo <= t < hi and self.owner_of(t) in (None, owner) and not mid(t)
                 if not ok:
                     full = False
                     if n and bound and not dirty:
@@ -364,7 +371,7 @@ class FnLifter:
                     except Exception:
                         break
                     t = base + e if rel is None else rel + e
-                    if not (lo <= t < hi and self.owner_of(t) in (None, owner)):
+                    if not (lo <= t < hi and self.owner_of(t) in (None, owner)) or mid(t):
                         break
                     scan.add(t)
                 self._jt_scan[i.address] = scan
