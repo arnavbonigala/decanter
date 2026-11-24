@@ -297,6 +297,10 @@ static id<MTLRenderCommandEncoder> render_enc(rp12* p) {
     end_enc(p);
     MTLRenderPassDescriptor* rd = [MTLRenderPassDescriptor renderPassDescriptor];
     p->tw = p->th = 0;
+    uint32_t layers = 0;
+    for (int i = 0; i < p->nrt; i++) if (p->rt[i].tex) layers = layers ? MIN(layers, p->rt[i].nslices) : p->rt[i].nslices;
+    if (p->has_ds && p->ds.tex) layers = layers ? MIN(layers, p->ds.nslices) : p->ds.nslices;
+    if (layers > 1) rd.renderTargetArrayLength = layers;
     for (int i = 0; i < p->nrt; i++) {
         if (!p->rt[i].tex) continue;
         attach_color(rd.colorAttachments[i], &p->rt[i]);
@@ -538,6 +542,7 @@ static void clear_rtv(rp12* p, const desc12* d, const float* color, uint32_t n, 
     rd.colorAttachments[0].loadAction = n ? MTLLoadActionLoad : MTLLoadActionClear;
     rd.colorAttachments[0].clearColor = MTLClearColorMake(color[0], color[1], color[2], color[3]);
     rd.colorAttachments[0].storeAction = MTLStoreActionStore;
+    if (d->nslices > 1) rd.renderTargetArrayLength = d->nslices;
     id<MTLRenderCommandEncoder> e = new_render(p, rd);
     if (n) {
         id<MTLTexture> t = (__bridge id<MTLTexture>)d->tex;
@@ -577,6 +582,7 @@ static void clear_dsv(rp12* p, const desc12* d, uint32_t flags, float depth, uin
         rd.stencilAttachment.clearStencil = stencil;
         rd.stencilAttachment.storeAction = MTLStoreActionStore;
     }
+    if (d->nslices > 1) rd.renderTargetArrayLength = d->nslices;
     id<MTLRenderCommandEncoder> e = new_render(p, rd);
     id<MTLRenderPipelineState> ps = n ? rect_pso(t.pixelFormat, t.sampleCount, 1, st) : nil;
     if (ps) {
@@ -1150,8 +1156,8 @@ M(cl_OMSetRenderTargets) {
     desc12 ds = desc_at(dh ? *dh : 0);
     int hd = dh && ds.kind == DK_DSV;
     REC(LST(c), {
-        int same = p->nrt == (int)n && p->has_ds == hd && (!hd || (p->ds.tex == ds.tex && p->ds.level == ds.level && p->ds.slice == ds.slice));
-        for (uint32_t i = 0; same && i < n; i++) same = p->rt[i].tex == vv.rt[i].tex && p->rt[i].level == vv.rt[i].level && p->rt[i].slice == vv.rt[i].slice;
+        int same = p->nrt == (int)n && p->has_ds == hd && (!hd || (p->ds.tex == ds.tex && p->ds.level == ds.level && p->ds.slice == ds.slice && p->ds.nslices == ds.nslices));
+        for (uint32_t i = 0; same && i < n; i++) same = p->rt[i].tex == vv.rt[i].tex && p->rt[i].level == vv.rt[i].level && p->rt[i].slice == vv.rt[i].slice && p->rt[i].nslices == vv.rt[i].nslices;
         if (same && p->re) return;
         if (p->re) end_enc(p);
         memcpy(p->rt, vv.rt, sizeof vv.rt);
@@ -2651,33 +2657,41 @@ static void rtv_like(desc12* out, r12* r, uint32_t kind, uint32_t fmt, uint32_t 
     out->kind = kind;
     out->res = r;
     if (!r || !r->tex) return;
-    uint32_t mip = 0, slice = 0;
+    uint32_t mip = 0, slice = 0, n = 1;
     if (u) {
         if (!is_dsv) {
             switch (dim) {
             case 2: mip = u[0]; break;
-            case 3: mip = u[0]; slice = u[1]; break;
+            case 3: mip = u[0]; slice = u[1]; n = u[2]; break;
             case 4: mip = u[0]; break;
-            case 5: mip = u[0]; slice = u[1]; break;
-            case 7: slice = u[0]; break;
-            case 8: mip = u[0]; slice = u[1]; break;
+            case 5: mip = u[0]; slice = u[1]; n = u[2]; break;
+            case 7: slice = u[0]; n = u[1]; break;
+            case 8: mip = u[0]; slice = u[1]; n = u[2]; break;
             }
         } else {
             switch (dim) {
             case 1: mip = u[0]; break;
-            case 2: mip = u[0]; slice = u[1]; break;
+            case 2: mip = u[0]; slice = u[1]; n = u[2]; break;
             case 3: mip = u[0]; break;
-            case 4: mip = u[0]; slice = u[1]; break;
-            case 6: slice = u[0]; break;
+            case 4: mip = u[0]; slice = u[1]; n = u[2]; break;
+            case 6: slice = u[0]; n = u[1]; break;
             }
         }
-    }
+    } else if (r->tex.textureType != MTLTextureType3D) n = r->layers;
+    else n = ~0u;
     id<MTLTexture> t = r->tex;
     MTLPixelFormat pf = fmt ? (is_dsv ? res_format(fmt, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) : y0_mtl_format(fmt, 0)) : r->tex.pixelFormat;
-    if (!is_depth(t.pixelFormat) && pf != MTLPixelFormatInvalid && pf != t.pixelFormat) t = tex_view(r, pf, t.textureType, 0, 0xffffffffu, 0, 0, 0x1688);
+    uint32_t total = t.textureType == MTLTextureType3D ? (uint32_t)MAX(t.depth >> mip, 1) : t.textureType == MTLTextureTypeCube ? 6 : t.textureType == MTLTextureTypeCubeArray ? (uint32_t)t.arrayLength * 6 : (uint32_t)t.arrayLength;
+    if (slice >= total) slice = 0;
+    if (!n || n > total - slice) n = total - slice;
+    if (n > 1 && t.textureType != MTLTextureType3D) {
+        t = tex_view(r, pf != MTLPixelFormatInvalid && !is_depth(t.pixelFormat) ? pf : t.pixelFormat, MTLTextureType2DArray, mip, 1, slice, n, 0x1688);
+        mip = slice = 0;
+    } else if (!is_depth(t.pixelFormat) && pf != MTLPixelFormatInvalid && pf != t.pixelFormat) t = tex_view(r, pf, t.textureType, 0, 0xffffffffu, 0, 0, 0x1688);
     out->tex = (__bridge void*)t;
     out->level = mip;
     out->slice = slice;
+    out->nslices = n;
     out->fmt = fmt;
 }
 M(dev_CreateRenderTargetView) {
