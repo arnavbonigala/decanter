@@ -17,7 +17,7 @@ def main(pattern):
     known_all = set(int(r[0], 16) for r in csv.reader(open("out/functions_table.csv")) if r and r[0].startswith("0x"))
     ctx = []
     for i, m in enumerate(mods):
-        img = Image() if i == 0 else Image(m["path"], base=m["base"], name_off=m["name_off"])
+        img = (Image(base=m["base"]) if m.get("base") else Image()) if i == 0 else Image(m["path"], base=m["base"], name_off=m["name_off"])
         fl = FnLifter(img)
         fl.abi_flags = True
         fl.abi_calls = True
