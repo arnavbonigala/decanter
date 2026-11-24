@@ -557,26 +557,59 @@ static void clear_rtv(rp12* p, const desc12* d, const float* color, uint32_t n, 
     }
     end_render(p, e);
 }
-static void clear_dsv(rp12* p, const desc12* d, uint32_t flags, float depth, uint8_t stencil) {
+static void clear_dsv(rp12* p, const desc12* d, uint32_t flags, float depth, uint8_t stencil, uint32_t n, const D3D12_RECT* rects) {
     if (!d || d->kind != DK_DSV || !d->tex) return;
     end_enc(p);
     id<MTLTexture> t = (__bridge id<MTLTexture>)d->tex;
+    int st = has_stencil(t.pixelFormat);
     MTLRenderPassDescriptor* rd = [MTLRenderPassDescriptor renderPassDescriptor];
     rd.depthAttachment.texture = t;
     rd.depthAttachment.level = d->level;
     rd.depthAttachment.slice = d->slice;
-    rd.depthAttachment.loadAction = (flags & 1) ? MTLLoadActionClear : MTLLoadActionLoad;
+    rd.depthAttachment.loadAction = ((flags & 1) && !n) ? MTLLoadActionClear : MTLLoadActionLoad;
     rd.depthAttachment.clearDepth = depth;
     rd.depthAttachment.storeAction = MTLStoreActionStore;
-    if (has_stencil(t.pixelFormat)) {
+    if (st) {
         rd.stencilAttachment.texture = t;
         rd.stencilAttachment.level = d->level;
         rd.stencilAttachment.slice = d->slice;
-        rd.stencilAttachment.loadAction = (flags & 2) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rd.stencilAttachment.loadAction = ((flags & 2) && !n) ? MTLLoadActionClear : MTLLoadActionLoad;
         rd.stencilAttachment.clearStencil = stencil;
         rd.stencilAttachment.storeAction = MTLStoreActionStore;
     }
-    end_render(p, new_render(p, rd));
+    id<MTLRenderCommandEncoder> e = new_render(p, rd);
+    id<MTLRenderPipelineState> ps = n ? rect_pso(t.pixelFormat, t.sampleCount, 1, st) : nil;
+    if (ps) {
+        static id<MTLDepthStencilState> dss[4];
+        uint32_t k = flags & 3;
+        @synchronized(util_lib) {
+            if (!dss[k]) {
+                MTLDepthStencilDescriptor* dd = [MTLDepthStencilDescriptor new];
+                dd.depthCompareFunction = MTLCompareFunctionAlways;
+                dd.depthWriteEnabled = (k & 1) != 0;
+                MTLStencilDescriptor* sd = [MTLStencilDescriptor new];
+                sd.stencilCompareFunction = MTLCompareFunctionAlways;
+                sd.depthStencilPassOperation = MTLStencilOperationReplace;
+                sd.writeMask = (k & 2) ? 0xff : 0;
+                dd.frontFaceStencil = dd.backFaceStencil = sd;
+                dss[k] = [dev newDepthStencilStateWithDescriptor:dd];
+            }
+        }
+        float v[4] = { depth, 0, 0, 0 };
+        uint32_t tw = (uint32_t)t.width >> d->level, th = (uint32_t)t.height >> d->level;
+        [e setRenderPipelineState:ps];
+        [e setDepthStencilState:dss[k]];
+        [e setStencilReferenceValue:stencil];
+        [e setFragmentBytes:v length:16 atIndex:0];
+        for (uint32_t i = 0; i < n; i++) {
+            int32_t l = rects[i].left < 0 ? 0 : rects[i].left, tp = rects[i].top < 0 ? 0 : rects[i].top;
+            int32_t r = rects[i].right > (int32_t)tw ? (int32_t)tw : rects[i].right, b = rects[i].bottom > (int32_t)th ? (int32_t)th : rects[i].bottom;
+            if (r <= l || b <= tp) continue;
+            [e setScissorRect:(MTLScissorRect){ (NSUInteger)l, (NSUInteger)tp, (NSUInteger)(r - l), (NSUInteger)(b - tp) }];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
+    }
+    end_render(p, e);
 }
 
 static NSString* const util_src = @"#include <metal_stdlib>\n"
@@ -1133,7 +1166,13 @@ M(cl_ClearDepthStencilView) {
     float depth;
     memcpy(&depth, &c->xmm[3].f[0], 4);
     uint8_t st = (uint8_t)ARG(c, 4);
-    REC(LST(c), { clear_dsv(p, &d, flags, depth, st); });
+    struct { D3D12_RECT r[16]; } vv;
+    memset(&vv, 0, sizeof vv);
+    uint32_t n = (uint32_t)ARG(c, 5);
+    if (n > 16) n = 16;
+    if (n && ARG(c, 6)) memcpy(vv.r, (const void*)ARG(c, 6), n * sizeof(D3D12_RECT));
+    else n = 0;
+    REC(LST(c), { clear_dsv(p, &d, flags, depth, st, n, vv.r); });
 }
 M(cl_ClearRenderTargetView) {
     desc12 d = desc_at(c->rdx);
@@ -1396,7 +1435,7 @@ M(cl_BeginRenderPass) {
     REC(LST(c), {
         end_enc(p);
         for (uint32_t i = 0; i < n; i++) if (vv.clear[i]) clear_rtv(p, &vv.rt[i], vv.col[i], 0, NULL);
-        if (hd && dflags) clear_dsv(p, &dd, dflags, dv, sv);
+        if (hd && dflags) clear_dsv(p, &dd, dflags, dv, sv, 0, NULL);
         memcpy(p->rt, vv.rt, sizeof vv.rt);
         p->nrt = (int)n;
         p->ds = dd;
