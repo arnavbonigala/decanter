@@ -2131,6 +2131,89 @@ static NSMutableString* gs_pass_src(const y0_spvx_info* xi) {
     return m;
 }
 
+static int gs_passthru(const y0_shader12* gs, const y0_spvx_info* vxi) {
+    NSString* src = @(gs->msl);
+    NSRange km = [src rangeOfString:@"kernel void main0("];
+    if (km.location == NSNotFound) return -1;
+    NSString* pre = [src substringToIndex:km.location];
+    NSString* body = [src substringFromIndex:km.location];
+    int oslot[64], islot[64];
+    for (int i = 0; i < 64; i++) oslot[i] = islot[i] = -1;
+    NSRegularExpression* st = [NSRegularExpression regularExpressionWithPattern:@"_m0\\[_\\d+ \\+ (\\d+)u\\] = [^;]*\\bo(\\d+)\\b" options:0 error:nil];
+    for (NSTextCheckingResult* m in [st matchesInString:pre options:0 range:NSMakeRange(0, pre.length)]) {
+        int r = [[pre substringWithRange:[m rangeAtIndex:2]] intValue];
+        if (r < 64) oslot[r] = [[pre substringWithRange:[m rangeAtIndex:1]] intValue];
+    }
+    NSRegularExpression* ld = [NSRegularExpression regularExpressionWithPattern:@"^v(\\d+)\\[\\du\\] = .*\\+ (\\d+)u\\][^\\]]*;$" options:0 error:nil];
+    NSRegularExpression* as = [NSRegularExpression regularExpressionWithPattern:@"^o(\\d+)(\\.[xyzw])? = (?:int\\(|uint\\(|as_type<[a-z0-9]+>\\()?v(\\d+)\\[(\\d)u\\](\\.[xyzw])?\\)?;$" options:0 error:nil];
+    NSRegularExpression* em = [NSRegularExpression regularExpressionWithPattern:@"^_\\d+\\(o\\d+, " options:0 error:nil];
+    int emits = 0, started = 0, nifs = 0;
+    NSMutableSet* cur = [NSMutableSet set];
+    NSSet* first = nil;
+    for (NSString* raw in [body componentsSeparatedByString:@"\n"]) {
+        NSString* l = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        NSRange all = NSMakeRange(0, l.length);
+        NSTextCheckingResult* m;
+        if ((m = [as firstMatchInString:l options:0 range:all])) {
+            int o = [[l substringWithRange:[m rangeAtIndex:1]] intValue], v = [[l substringWithRange:[m rangeAtIndex:3]] intValue], k = [[l substringWithRange:[m rangeAtIndex:4]] intValue];
+            NSRange c1 = [m rangeAtIndex:2], c2 = [m rangeAtIndex:5];
+            NSString* a = c1.location == NSNotFound ? @"" : [l substringWithRange:c1];
+            NSString* b = c2.location == NSNotFound ? @"" : [l substringWithRange:c2];
+            if (o != v || k != emits || ![a isEqualToString:b]) return -1;
+            [cur addObject:[NSString stringWithFormat:@"%d%@", o, a]];
+            started = 1;
+            continue;
+        }
+        if ([em firstMatchInString:l options:0 range:all]) {
+            if (first && ![first isEqualToSet:cur]) return -1;
+            if (!first) first = [cur copy];
+            [cur removeAllObjects];
+            emits++;
+            continue;
+        }
+        if (started) { if (l.length && ![l isEqualToString:@"}"]) return -1; continue; }
+        if ([l hasPrefix:@"if"]) { if (![l hasPrefix:@"if (gl_GlobalInvocationID.x >= "] || ++nifs > 1) return -1; continue; }
+        if ((m = [ld firstMatchInString:l options:0 range:all])) {
+            int v = [[l substringWithRange:[m rangeAtIndex:1]] intValue], t = [[l substringWithRange:[m rangeAtIndex:2]] intValue];
+            if (v >= 64 || (islot[v] >= 0 && islot[v] != t)) return -1;
+            islot[v] = t;
+        } else if ([l hasPrefix:@"v"] || [l hasPrefix:@"o"]) return -1;
+    }
+    if (emits != 3 || !first.count) return -1;
+    int layer = -2, covered = 0;
+    for (int r = 0; r < 64; r++) {
+        int used = 0;
+        for (NSString* k in first) if ([k intValue] == r) used = 1;
+        if (!used) continue;
+        if (oslot[r] < 0 || islot[r] < 0) return -1;
+        const y0_spvx_slot *go = NULL, *vi = NULL;
+        for (int i = 0; i < gs->xi.nslots; i++) if (gs->xi.slots[i].slot == oslot[r]) go = &gs->xi.slots[i];
+        for (int i = 0; i < vxi->nslots; i++) if (vxi->slots[i].slot == islot[r]) vi = &vxi->slots[i];
+        if (!go || !vi) return -1;
+        if (go->builtin == 0) { if (vi->builtin != 0) return -1; }
+        else if (go->builtin == 9) { if (vi->builtin >= 0 || vi->loc < 0) return -1; layer = vi->loc; }
+        else if (go->builtin >= 0 || go->loc < 0 || vi->builtin >= 0 || vi->loc != go->loc) return -1;
+        covered++;
+    }
+    int outs = 0;
+    for (int i = 0; i < gs->xi.nslots; i++) if (gs->xi.slots[i].builtin == 0 || gs->xi.slots[i].builtin == 9 || (gs->xi.slots[i].builtin < 0 && gs->xi.slots[i].loc >= 0)) outs++;
+    return covered == outs ? layer : -1;
+}
+static int vs_write_layer(NSMutableString* v, int loc) {
+    NSRange r = struct_range(v, @"struct main0_out");
+    if (r.location == NSNotFound) return 0;
+    NSRegularExpression* f = [NSRegularExpression regularExpressionWithPattern:[NSString stringWithFormat:@"^\\s*([A-Za-z0-9_]+) ([A-Za-z0-9_]+) \\[\\[user\\(locn%d\\)\\]\\];", loc] options:NSRegularExpressionAnchorsMatchLines error:nil];
+    NSTextCheckingResult* m = [f firstMatchInString:v options:0 range:r];
+    if (!m) return 0;
+    NSString* type = [v substringWithRange:[m rangeAtIndex:1]];
+    NSString* name = [v substringWithRange:[m rangeAtIndex:2]];
+    unichar last = [type characterAtIndex:type.length - 1];
+    NSString* expr = [NSString stringWithFormat:@"out.y0_layer = uint(out.%@%@); return out;", name, last >= '2' && last <= '4' ? @".x" : @""];
+    if (![v containsString:@"return out;"]) return 0;
+    [v insertString:@"    uint y0_layer [[render_target_array_index]];\n" atIndex:m.range.location + m.range.length + 1];
+    [v replaceOccurrencesOfString:@"return out;" withString:expr options:0 range:NSMakeRange(0, v.length)];
+    return 1;
+}
 typedef struct {
     com_obj* rs;
     D3D12_SHADER_BYTECODE vs, ps, ds, hs, gs, cs;
@@ -2284,6 +2367,7 @@ static com_obj* make_pso(const gdesc* g, HRESULT* hr) {
     const y0_shader12* vcap = NULL;
     const y0_shader12* hsh = NULL;
     const y0_shader12* dsh = NULL;
+    int pass_layer = -1;
     if (g->hs.BytecodeLength && g->ds.BytecodeLength) {
         if (g->gs.BytecodeLength) fprintf(stderr, "[y0 d3d12] geometry shaders after tessellation are not supported yet\n");
         hsh = translate_ex(g->hs.pShaderBytecode, g->hs.BytecodeLength, 4);
@@ -2300,6 +2384,11 @@ static com_obj* make_pso(const gdesc* g, HRESULT* hr) {
         gsh = translate_ex(g->gs.pShaderBytecode, g->gs.BytecodeLength, 3);
         vcap = translate_ex(g->vs.pShaderBytecode, g->vs.BytecodeLength, 2);
         if (!gsh || !vcap) { free(s); return NULL; }
+        pass_layer = gs_passthru(gsh, &vcap->xi);
+        if (getenv("Y0_GSDUMP")) fprintf(stderr, "[y0 gsdump] pso %016llx passthru %d\n%s\n", (unsigned long long)s->sh, pass_layer, gsh->msl);
+        if (pass_layer != -1) gsh = NULL;
+    }
+    if (gsh) {
         s->gxi = gsh->xi;
         s->vxi = vcap->xi;
         id<MTLFunction> gf = compile(@(gsh->msl), gsh->entry);
@@ -2308,6 +2397,7 @@ static com_obj* make_pso(const gdesc* g, HRESULT* hr) {
         if (!s->gs_cps) { fprintf(stderr, "[y0 d3d12] geometry shader pipeline failed: %s\n", gerr.localizedDescription.UTF8String); free(s); return NULL; }
     }
     NSMutableString* vsrc = gsh ? gs_pass_src(&s->gxi) : [@(dsh ? dsh->msl : vs->msl) mutableCopy];
+    if (pass_layer >= 0 && !vs_write_layer(vsrc, pass_layer)) { fprintf(stderr, "[y0 d3d12] pass-through GS layer patch failed\n"); free(s); return NULL; }
     if (dsh && dsh->xi.nin) {
         [vsrc replaceOccurrencesOfString:@"patch(triangle, 0)" withString:[NSString stringWithFormat:@"patch(triangle, %d)", dsh->xi.nin] options:0 range:NSMakeRange(0, vsrc.length)];
         [vsrc replaceOccurrencesOfString:@"patch(quad, 0)" withString:[NSString stringWithFormat:@"patch(quad, %d)", dsh->xi.nin] options:0 range:NSMakeRange(0, vsrc.length)];
@@ -3048,6 +3138,7 @@ M(dev_CheckFeatureSupport) {
         o->TiledResourcesTier = D3D12_TILED_RESOURCES_TIER_NOT_SUPPORTED;
         o->ResourceHeapTier = D3D12_RESOURCE_HEAP_TIER_2;
         o->TypedUAVLoadAdditionalFormats = 1;
+        o->VPAndRTArrayIndexFromAnyShaderFeedingRasterizerSupportedWithoutGSEmulation = 1;
         o->MaxGPUVirtualAddressBitsPerResource = 40;
         RET(c, HR_OK);
         return;
