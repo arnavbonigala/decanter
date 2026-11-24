@@ -1998,6 +1998,9 @@ static void h_localeconv(y0_ctx* c) {
 }
 static void h__create_locale(y0_ctx* c) { static uint64_t loc[2]; RET(c, loc); }
 static void h__free_locale(y0_ctx* c) { }
+static void h___initialize_lconv_for_unsigned_char(y0_ctx* c) { RET(c, 0); }
+static void h___telemetry_main_invoke_trigger(y0_ctx* c) { (void)c; }
+static void h___telemetry_main_return_trigger(y0_ctx* c) { (void)c; }
 static void h__get_current_locale(y0_ctx* c) { h__create_locale(c); }
 static void h__lock_locales(y0_ctx* c) { }
 static void h__unlock_locales(y0_ctx* c) { }
@@ -2441,6 +2444,53 @@ static __thread int processing_throw;
 static void h___current_exception(y0_ctx* c) { RET(c, &cur_exc); }
 static void h___current_exception_context(y0_ctx* c) { RET(c, &cur_exc_ctx); }
 static void h___processing_throw(y0_ctx* c) { RET(c, &processing_throw); }
+
+static uint8_t* rtti_col(uint64_t obj, uint64_t* base) {
+    uint8_t* col = (uint8_t*)(*(uint64_t**)obj)[-1];
+    *base = (uint64_t)col - *(uint32_t*)(col + 20);
+    return col;
+}
+static uint64_t rtti_complete(uint64_t obj, uint8_t* col) {
+    int64_t off = *(int32_t*)(col + 4);
+    uint32_t cd = *(uint32_t*)(col + 8);
+    if (cd) off += *(int32_t*)(obj - cd);
+    return obj - off;
+}
+static void h___RTtypeid(y0_ctx* c) {
+    if (!c->rcx) y0_fatal("typeid of null pointer (std::bad_typeid)");
+    uint64_t base;
+    uint8_t* col = rtti_col(c->rcx, &base);
+    RET(c, base + *(uint32_t*)(col + 12));
+}
+static void h___RTCastToVoid(y0_ctx* c) {
+    if (!c->rcx) { RET(c, 0); return; }
+    uint64_t base;
+    RET(c, rtti_complete(c->rcx, rtti_col(c->rcx, &base)));
+}
+static void h___RTDynamicCast(y0_ctx* c) {
+    uint64_t in = c->rcx;
+    const char* want = (const char*)(c->r9 + 16);
+    int isref = *(int32_t*)(c->rsp + 40);
+    if (!in) { RET(c, 0); return; }
+    uint64_t base;
+    uint8_t* col = rtti_col(in, &base);
+    uint64_t full = rtti_complete(in, col);
+    uint8_t* chd = (uint8_t*)(base + *(uint32_t*)(col + 16));
+    uint32_t n = *(uint32_t*)(chd + 8);
+    uint32_t* arr = (uint32_t*)(base + *(uint32_t*)(chd + 12));
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t* bcd = (uint8_t*)(base + arr[i]);
+        const char* nm = (const char*)(base + *(uint32_t*)bcd + 16);
+        if (strcmp(nm, want) || (*(uint32_t*)(bcd + 20) & 3)) continue;
+        int32_t mdisp = *(int32_t*)(bcd + 8), pdisp = *(int32_t*)(bcd + 12), vdisp = *(int32_t*)(bcd + 16);
+        int64_t off = mdisp;
+        if (pdisp >= 0) off += pdisp + *(int32_t*)(*(uint64_t*)(full + pdisp) + vdisp);
+        RET(c, full + off);
+        return;
+    }
+    if (isref) y0_fatal("dynamic_cast to %s failed (std::bad_cast)", want);
+    RET(c, 0);
+}
 static void h___std_type_info_destroy_list(y0_ctx* c) { }
 static void h___std_type_info_compare(y0_ctx* c) {
     const char* a = *(const char**)(c->rcx + 8) ? (const char*)(c->rcx + 16) : (const char*)(c->rcx + 16);
@@ -3056,7 +3106,7 @@ static void h__dpcomp(y0_ctx* c) { double a = XD(c, 0), b = XD(c, 1); RET(c, a <
 const y0_export y0_crt_exports[] = {
     E(_errno) E(__doserrno) E(_get_errno) E(_set_errno) E(strerror) E(strerror_s) E(_wcserror) E(perror)
     E(__p___argc) E(__p___argv) E(__p___wargv) E(__p__acmdln) E(__p__wcmdln) E(__p__environ) E(__p__wenviron) E(__p__pgmptr)
-    E(_configure_narrow_argv) E(_configure_wide_argv) E(_initialize_narrow_environment) E(_initialize_wide_environment) E(_get_initial_narrow_environment) E(_get_initial_wide_environment)
+    E(_configure_narrow_argv) E(_configure_wide_argv) E(__initialize_lconv_for_unsigned_char) E(__telemetry_main_invoke_trigger) E(__telemetry_main_return_trigger) E(_initialize_narrow_environment) E(_initialize_wide_environment) E(_get_initial_narrow_environment) E(_get_initial_wide_environment)
     E(_get_narrow_winmain_command_line) E(_get_wide_winmain_command_line)
     E(getenv) E(_wgetenv) E(getenv_s) E(_dupenv_s) E(_putenv) E(_wputenv) E(_putenv_s)
     E(_initialize_onexit_table) E(_register_onexit_function) E(_execute_onexit_table) E(_crt_atexit) E(atexit) E(_onexit)
@@ -3122,7 +3172,7 @@ const y0_export y0_crt_exports[] = {
     E(_findfirsti64) E(_findnexti64) E(_wfindfirsti64) E(_wfindnexti64)
     E(_setjmp) E(__intrinsic_setjmp) E(_setjmpex) E(__intrinsic_setjmpex) E(setjmp) E(longjmp)
     E(__C_specific_handler) E(__current_exception) E(__current_exception_context) E(__processing_throw)
-    E(__std_type_info_destroy_list) E(__std_type_info_compare) E(__std_type_info_hash) E(__std_type_info_name)
+    E(__RTtypeid) E(__RTCastToVoid) E(__RTDynamicCast) E(__std_type_info_destroy_list) E(__std_type_info_compare) E(__std_type_info_hash) E(__std_type_info_name)
     E(__std_exception_copy) E(__std_exception_destroy) E(_CxxThrowException) E(__CxxFrameHandler3) E(__CxxFrameHandler) E(__CxxFrameHandler4) E(__AdjustPointer)
     E(_mbspbrk) E(_cputs) E(_dpcomp) E(___lc_locale_name_func) E(lgammal) E(_invoke_watson) E(__strncnt) E(_Getdays) E(_Getmonths) E(_W_Getdays) E(_W_Getmonths) E(_Gettnames) E(_W_Gettnames) E(_Strftime) E(_Wcsftime)
     E(__std_terminate) E(__uncaught_exceptions) E(__uncaught_exception)
