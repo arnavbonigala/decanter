@@ -3054,6 +3054,7 @@ static uint64_t load_image(uint64_t mod, uint64_t name, uint32_t type, int cx, u
     }
     return load_cursor_icon(mod, name, type == 2, cx ? cx : 32);
 }
+static void h_LoadCursorFromFileW(y0_ctx* c) { RET(c, load_image(0, c->rcx, 2, 0, 0x10)); }
 static void h_LoadImageW(y0_ctx* c) { RET(c, load_image(c->rcx, c->rdx, (uint32_t)c->r8, (int)c->r9, (uint32_t)ARG(c, 5))); }
 static void h_LoadImageA(y0_ctx* c) {
     uint16_t b[1024];
@@ -3583,7 +3584,7 @@ const y0_export y0_user32_exports[] = {
     U(GetDpiForSystem) U(EnableNonClientDpiScaling) U(SetWindowsHookExW) U(SetWindowsHookExA) U(UnhookWindowsHookEx) U(CallNextHookEx)
     U(RegisterDeviceNotificationW) U(RegisterDeviceNotificationA) U(UnregisterDeviceNotification) U(RegisterPowerSettingNotification)
     U(UnregisterPowerSettingNotification) U(ChangeDisplaySettingsW) U(ChangeDisplaySettingsA) U(ChangeDisplaySettingsExW)
-    U(ChangeDisplaySettingsExA) U(MonitorFromWindow) U(MonitorFromPoint) U(MonitorFromRect) U(LoadCursorA) U(LoadIconA) U(LoadImageW)
+    U(ChangeDisplaySettingsExA) U(MonitorFromWindow) U(MonitorFromPoint) U(MonitorFromRect) U(LoadCursorA) U(LoadIconA) U(LoadImageW) U(LoadCursorFromFileW)
     U(LoadImageA) U(SetCursor) U(GetCursor) U(DestroyCursor) U(DestroyIcon) U(CreateIconIndirect) U(CopyIcon) U(GetIconInfo) U(DrawIconEx) U(DrawIcon) U(CreateCursor)
     U(MessageBeep) U(LoadStringW) U(LoadStringA) U(LoadAcceleratorsW) U(LoadAcceleratorsA) U(TranslateAcceleratorW) U(TranslateAcceleratorA)
     U(DestroyAcceleratorTable) U(CreateMenu) U(CreatePopupMenu) U(DestroyMenu) U(AppendMenuW) U(AppendMenuA) U(SetMenu) U(DrawMenuBar)
