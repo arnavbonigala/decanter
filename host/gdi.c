@@ -31,7 +31,7 @@ typedef struct gobj {
     int npal;
     uint16_t lf[46];
     font_real* fr;
-    int32_t rgn[4];
+    int32_t rgn[4], rrx, rry;
     struct dcstate {
         uint32_t bitmap, brush, pen, font, pal;
         uint32_t text, bk, dc_brush, dc_pen;
@@ -1583,6 +1583,7 @@ static void h_SetRectRgn(y0_ctx* c) {
     gobj* o = G(c->rcx);
     if (!o || o->type != G_REGION) { RET(c, 0); return; }
     o->rgn[0] = (int32_t)c->rdx; o->rgn[1] = (int32_t)c->r8; o->rgn[2] = (int32_t)c->r9; o->rgn[3] = (int32_t)ARG(c, 4);
+    o->rrx = o->rry = 0;
     RET(c, 1);
 }
 static void h_GetRgnBox(y0_ctx* c) {
@@ -1599,12 +1600,32 @@ static void h_CombineRgn(y0_ctx* c) {
     if (!d || !a || d->type != G_REGION || a->type != G_REGION) { RET(c, 0); return; }
     int32_t r[4];
     memcpy(r, a->rgn, 16);
-    if (mode == 5 || !b) { memcpy(d->rgn, r, 16); RET(c, rgn_type(r)); return; }
+    if (mode == 5 || !b) { int32_t rx = a->rrx, ry = a->rry; memcpy(d->rgn, r, 16); d->rrx = rx; d->rry = ry; RET(c, rgn_type(r)); return; }
+    d->rrx = d->rry = 0;
     if (b->type != G_REGION) { RET(c, 0); return; }
     if (mode == 1) { r[0] = r[0] > b->rgn[0] ? r[0] : b->rgn[0]; r[1] = r[1] > b->rgn[1] ? r[1] : b->rgn[1]; r[2] = r[2] < b->rgn[2] ? r[2] : b->rgn[2]; r[3] = r[3] < b->rgn[3] ? r[3] : b->rgn[3]; }
     else if (mode == 2 || mode == 3) { r[0] = r[0] < b->rgn[0] ? r[0] : b->rgn[0]; r[1] = r[1] < b->rgn[1] ? r[1] : b->rgn[1]; r[2] = r[2] > b->rgn[2] ? r[2] : b->rgn[2]; r[3] = r[3] > b->rgn[3] ? r[3] : b->rgn[3]; }
     memcpy(d->rgn, r, 16);
     RET(c, rgn_type(r));
+}
+static void h_CreateRoundRectRgn(y0_ctx* c) {
+    h_CreateRectRgn(c);
+    gobj* o = G(c->rax);
+    if (o) { o->rrx = (int32_t)ARG(c, 4) / 2; o->rry = (int32_t)ARG(c, 5) / 2; }
+}
+static void h_PtInRegion(y0_ctx* c) {
+    gobj* o = G(c->rcx);
+    int32_t x = (int32_t)c->rdx, y = (int32_t)c->r8;
+    if (!o || o->type != G_REGION) { RET(c, 0); return; }
+    const int32_t* r = o->rgn;
+    if (x < r[0] || x >= r[2] || y < r[1] || y >= r[3]) { RET(c, 0); return; }
+    int32_t rx = o->rrx, ry = o->rry;
+    if (rx > 0 && ry > 0) {
+        double cx = x < r[0] + rx ? r[0] + rx : x >= r[2] - rx ? r[2] - rx : x, cy = y < r[1] + ry ? r[1] + ry : y >= r[3] - ry ? r[3] - ry : y;
+        double dx = (x + 0.5 - cx) / rx, dy = (y + 0.5 - cy) / ry;
+        if ((cx != x || cy != y) && dx * dx + dy * dy > 1) { RET(c, 0); return; }
+    }
+    RET(c, 1);
 }
 static void h_SelectClipRgn(y0_ctx* c) { RET(c, DC(c->rcx) ? 2 : 0); }
 static void h_ExtSelectClipRgn(y0_ctx* c) { RET(c, DC(c->rcx) ? 2 : 0); }
@@ -1787,7 +1808,7 @@ const y0_export y0_gdi_exports[] = {
     GD(GetTextExtentPointW) GD(GetTextExtentPointA) GD(GetTextExtentExPointW) GD(GetTextFaceW) GD(GetTextFaceA) GD(GetCharABCWidthsW)
     GD(GetCharWidth32W) GD(GetCharWidthW) GD(GetCharWidth32A) GD(GetGlyphIndicesW) GD(TextOutW) GD(TextOutA) GD(ExtTextOutW) GD(ExtTextOutA)
     GD(GetDeviceCaps) GD(GetICMProfileW) GD(GetICMProfileA) GD(GetDeviceGammaRamp) GD(SetDeviceGammaRamp)
-    GD(CreateRectRgn) GD(CreateRectRgnIndirect) GD(SetRectRgn) GD(GetRgnBox) GD(CombineRgn) GD(SelectClipRgn)
+    GD(CreateRectRgn) GD(CreateRectRgnIndirect) GD(CreateRoundRectRgn) GD(PtInRegion) GD(SetRectRgn) GD(GetRgnBox) GD(CombineRgn) GD(SelectClipRgn)
     GD(ExtSelectClipRgn) GD(IntersectClipRect) GD(GetClipBox) GD(GetClipRgn) GD(StartDocW) GD(StartDocA) GD(StartPage) GD(EndPage) GD(EndDoc)
     GD(AbortDoc) GD(GetFontData) GD(EnumFontFamiliesExW) GD(EnumFontFamiliesExA) GD(AddFontResourceExW) GD(AddFontResourceExA) GD(AddFontResourceW)
     GD(RemoveFontResourceExW) GD(AddFontMemResourceEx) GD(RemoveFontMemResourceEx)
