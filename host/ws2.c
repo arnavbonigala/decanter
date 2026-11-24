@@ -222,8 +222,8 @@ static void record(sock* k, uint32_t ev, int err) {
 static void rearm(uint64_t s, uint32_t ev) {
     pthread_mutex_lock(&smx);
     sock* k = sget(s);
-    if (k && (k->sel_mask & ev) && !(k->armed & ev)) {
-        k->armed |= ev;
+    if (k && (k->sel_mask & ev & ~k->armed)) {
+        k->armed |= k->sel_mask & ev;
         if (k->hwnd) k->recorded &= ~ev;
         interest(k);
     }
