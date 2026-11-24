@@ -230,6 +230,20 @@ static char* add_wave64(const char* src) {
     memcpy(r + a + sizeof wave64_msl - 1, at, n - a + 1);
     return r;
 }
+static int texel_atomics(const uint32_t* w, size_t n) {
+    uint32_t bound = n > 3 ? w[3] : 0, *t = calloc(bound + 1, sizeof *t);
+    int r = 0;
+    for (size_t i = 5; i < n && w[i] >> 16; i += w[i] >> 16) {
+        uint32_t op = w[i] & 0xffff;
+        if (op == SpvOpTypeImage && w[i + 1] < bound) t[w[i + 1]] = w[i + 3] + 1;
+        else if (op == SpvOpTypePointer && w[i + 1] < bound && w[i + 3] < bound) t[w[i + 1]] = t[w[i + 3]];
+        else if ((op == SpvOpTypeArray || op == SpvOpTypeRuntimeArray) && w[i + 1] < bound && w[i + 2] < bound) t[w[i + 1]] = t[w[i + 2]];
+        else if ((op == SpvOpVariable || op == SpvOpAccessChain) && w[i + 1] < bound && w[i + 2] < bound) t[w[i + 2]] = t[w[i + 1]];
+        else if (op == SpvOpImageTexelPointer && w[i + 3] < bound && t[w[i + 3]]) r |= t[w[i + 3]] == SpvDimBuffer + 1 ? 2 : 1;
+    }
+    free(t);
+    return r;
+}
 static const struct vkd3d_shader_compile_option opts12[] = { { VKD3D_SHADER_COMPILE_OPTION_FEATURE, VKD3D_SHADER_COMPILE_OPTION_FEATURE_INT64 | VKD3D_SHADER_COMPILE_OPTION_FEATURE_WAVE_OPS } };
 static const uint32_t xbind12_vs[][2] = { { Y0_SPVX_VS_OUT, 13 }, { Y0_SPVX_VS_PARAMS, 12 } };
 int y0_translate_shader12_ex(const void* code, size_t len, y0_shader12* out, int mode) {
@@ -319,6 +333,7 @@ int y0_translate_shader12_ex(const void* code, size_t len, y0_shader12* out, int
         spv.size = on * 4;
         memcpy(&out->xi, &xi, sizeof xi);
     }
+    int msl31 = nset || texel_atomics(spv.code, spv.size / 4) == 1;
     spvc_context ctx;
     spvc_context_create(&ctx);
     spvc_parsed_ir ir;
@@ -329,7 +344,7 @@ int y0_translate_shader12_ex(const void* code, size_t len, y0_shader12* out, int
     if (spvc_context_parse_spirv(ctx, (const SpvId*)spv.code, spv.size / 4, &ir) != SPVC_SUCCESS) goto done;
     if (spvc_context_create_compiler(ctx, SPVC_BACKEND_MSL, ir, SPVC_CAPTURE_MODE_TAKE_OWNERSHIP, &comp) != SPVC_SUCCESS) goto done;
     spvc_compiler_create_compiler_options(comp, &opts);
-    spvc_compiler_options_set_uint(opts, SPVC_COMPILER_OPTION_MSL_VERSION, nset ? SPVC_MAKE_MSL_VERSION(3, 1, 0) : SPVC_MAKE_MSL_VERSION(2, 3, 0));
+    spvc_compiler_options_set_uint(opts, SPVC_COMPILER_OPTION_MSL_VERSION, msl31 ? SPVC_MAKE_MSL_VERSION(3, 1, 0) : SPVC_MAKE_MSL_VERSION(2, 3, 0));
     spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ENABLE_DECORATION_BINDING, SPVC_FALSE);
     spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_TEXTURE_BUFFER_NATIVE, SPVC_TRUE);
     spvc_compiler_options_set_bool(opts, SPVC_COMPILER_OPTION_MSL_ENABLE_POINT_SIZE_BUILTIN, SPVC_FALSE);

@@ -1981,7 +1981,7 @@ static id<MTLFunction> compile(NSString* src, const char* entry) {
     pthread_mutex_unlock(&cache_lk);
     if (f) return f;
     MTLCompileOptions* o = [MTLCompileOptions new];
-    o.languageVersion = [src containsString:@"spvDescriptor"] ? MTLLanguageVersion3_1 : MTLLanguageVersion2_3;
+    o.languageVersion = [src containsString:@"spvDescriptor"] || [src containsString:@".atomic_"] ? MTLLanguageVersion3_1 : MTLLanguageVersion2_3;
     NSError* err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:src options:o error:&err];
     if (!lib) { fprintf(stderr, "[y0 d3d12] MSL compile error: %s\n", err.localizedDescription.UTF8String); if (getenv("Y0_D3D12_DUMP")) fprintf(stderr, "%s\n", src.UTF8String); return nil; }
