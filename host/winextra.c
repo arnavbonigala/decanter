@@ -250,6 +250,13 @@ static void h_SymGetOptions(y0_ctx* c) { RET(c, sym_opts); }
 static void h_SymInitialize(y0_ctx* c) { RET(c, 1); }
 static void h_SymInitializeW(y0_ctx* c) { RET(c, 1); }
 static void h_SymCleanup(y0_ctx* c) { RET(c, 1); }
+static void h_ImageNtHeader(y0_ctx* c) {
+    const uint8_t* b = (const uint8_t*)c->rcx;
+    if (!b || b[0] != 'M' || b[1] != 'Z') { SETERR(193); RET(c, 0); return; }
+    const uint8_t* nt = b + *(const int32_t*)(b + 0x3c);
+    if (memcmp(nt, "PE\0\0", 4)) { SETERR(193); RET(c, 0); return; }
+    RET(c, (uint64_t)nt);
+}
 static void h_SymFromAddr(y0_ctx* c) { if (c->r8) *(uint64_t*)c->r8 = 0; SETERR(126); RET(c, 0); }
 static void h_SymFromAddrW(y0_ctx* c) { if (c->r8) *(uint64_t*)c->r8 = 0; SETERR(126); RET(c, 0); }
 static void h_SymGetLineFromAddr64(y0_ctx* c) { if (c->r8) *(uint32_t*)c->r8 = 0; SETERR(126); RET(c, 0); }
@@ -368,6 +375,8 @@ static void h_DwmGetWindowAttribute(y0_ctx* c) { RET(c, E_INVALIDARG); }
 
 static void h_InitCommonControlsEx(y0_ctx* c) { RET(c, c->rcx && *(const uint32_t*)c->rcx == 8); }
 static void h_InitCommonControls(y0_ctx* c) { RET(c, 0); }
+static void h_DwmDefWindowProc(y0_ctx* c) { int64_t* r = (int64_t*)ARG(c, 4); if (r) *r = 0; RET(c, 0); }
+static void h_DwmExtendFrameIntoClientArea(y0_ctx* c) { RET(c, c->rdx ? 0 : 0x80070057u); }
 
 #define X(d, n) { d, #n, h_##n },
 const y0_export y0_winextra_exports[] = {
@@ -389,7 +398,7 @@ const y0_export y0_winextra_exports[] = {
     { "oleaut32", "#12", h_VariantChangeType }, X("oleaut32", VariantChangeType)
 
     X("hid", HidP_GetData) X("hid", HidP_MaxDataListLength)
-    X("dbghelp", SymSetOptions) X("dbghelp", SymGetOptions) X("dbghelp", SymInitialize) X("dbghelp", SymInitializeW) X("dbghelp", SymCleanup)
+    X("dbghelp", SymSetOptions) X("dbghelp", SymGetOptions) X("dbghelp", SymInitialize) X("dbghelp", SymInitializeW) X("dbghelp", SymCleanup) X("dbghelp", ImageNtHeader)
     X("dbghelp", SymFromAddr) X("dbghelp", SymFromAddrW) X("dbghelp", SymGetLineFromAddr64) X("dbghelp", SymGetLineFromAddrW64)
     X("combase", RoSetErrorReportingFlags) X("combase", RoGetErrorReportingFlags) X("combase", RoOriginateError) X("combase", RoOriginateErrorW)
     X("combase", RoOriginateLanguageException) X("combase", RoTransformError) X("combase", RoTransformErrorW) X("combase", GetRestrictedErrorInfo)
@@ -402,7 +411,8 @@ const y0_export y0_winextra_exports[] = {
     { "ws2_32", "#108", h_WSACancelAsyncRequest }, X("ws2_32", WSACancelAsyncRequest)
    
     X("comctl32", InitCommonControlsEx) X("comctl32", InitCommonControls)
-    X("dwmapi", DwmSetWindowAttribute) X("dwmapi", DwmGetWindowAttribute) X("dwmapi", DwmIsCompositionEnabled) X("dwmapi", DwmFlush)
+    { "comctl32", "#17", h_InitCommonControls },
+    X("dwmapi", DwmSetWindowAttribute) X("dwmapi", DwmGetWindowAttribute) X("dwmapi", DwmIsCompositionEnabled) X("dwmapi", DwmFlush) X("dwmapi", DwmDefWindowProc) X("dwmapi", DwmExtendFrameIntoClientArea)
     X("dwmapi", DwmEnableBlurBehindWindow) X("dwmapi", DwmGetColorizationColor) X("user32", ChangeWindowMessageFilterEx) X("user32", ChangeWindowMessageFilter)
     X("shell32", DragAcceptFiles) X("shell32", DragFinish) X("shell32", DragQueryFileW) X("shell32", DragQueryFileA) X("shell32", DragQueryPoint)
     X("user32", GetLayeredWindowAttributes)

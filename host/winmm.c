@@ -194,6 +194,8 @@ static int fmt_ok(const uint8_t* f, AudioStreamBasicDescription* d) {
     return 1;
 }
 static void h_waveOutGetNumDevs(y0_ctx* c) { RET(c, 1); }
+static void h_midiOutGetNumDevs(y0_ctx* c) { RET(c, 0); }
+static void h_midiInGetNumDevs(y0_ctx* c) { RET(c, 0); }
 static void wave_caps(y0_ctx* c, int ansi) {
     uint8_t* p = (uint8_t*)c->rdx;
     uint32_t id = (uint32_t)c->rcx, sz = (uint32_t)c->r8;
@@ -344,7 +346,7 @@ static void h_mciSendStringW(y0_ctx* c) { if (c->rdx && (uint32_t)c->r8) *(uint1
 #define M(n) { "winmm", #n, h_##n },
 const y0_export y0_winmm_exports[] = {
     M(timeGetTime) M(timeGetSystemTime) M(timeGetDevCaps) M(timeBeginPeriod) M(timeEndPeriod) M(timeSetEvent) M(timeKillEvent)
-    M(waveOutGetNumDevs) M(waveOutGetDevCapsA) M(waveOutGetDevCapsW) M(waveOutOpen) M(waveOutPrepareHeader) M(waveOutUnprepareHeader)
+    M(waveOutGetNumDevs) M(midiOutGetNumDevs) M(midiInGetNumDevs) M(waveOutGetDevCapsA) M(waveOutGetDevCapsW) M(waveOutOpen) M(waveOutPrepareHeader) M(waveOutUnprepareHeader)
     M(waveOutWrite) M(waveOutReset) M(waveOutPause) M(waveOutRestart) M(waveOutClose) M(waveOutGetPosition) M(waveOutGetVolume)
     M(waveOutSetVolume) M(waveOutGetID) M(waveOutMessage) M(waveInGetNumDevs) M(joyGetNumDevs) M(joyGetPosEx) M(joyGetPos)
     M(joyGetDevCapsA) M(joyGetDevCapsW) M(PlaySoundA) M(PlaySoundW) M(sndPlaySoundA) M(sndPlaySoundW) M(mciSendStringA) M(mciSendStringW)

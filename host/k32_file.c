@@ -1849,6 +1849,7 @@ static void h_AllocConsole(y0_ctx* c) { RET(c, 1); }
 static void h_FreeConsole(y0_ctx* c) { RET(c, 1); }
 static void h_AttachConsole(y0_ctx* c) { SETERR(6); RET(c, 0); }
 static void h_GetConsoleWindow(y0_ctx* c) { RET(c, 0); }
+static void h_GetConsoleProcessList(y0_ctx* c) { SETERR(6); RET(c, 0); }
 static void h_SetConsoleTitleA(y0_ctx* c) { RET(c, 1); }
 static void h_SetConsoleTitleW(y0_ctx* c) { RET(c, 1); }
 static void h_SetConsoleTextAttribute(y0_ctx* c) { RET(c, 1); }
@@ -1967,7 +1968,7 @@ const y0_export y0_k32file_exports[] = {
     X(MapViewOfFile) X(MapViewOfFileEx) X(MapViewOfFileFromApp) X(UnmapViewOfFile) X(UnmapViewOfFileEx) X(FlushViewOfFile)
     X(PeekConsoleInputA) X(PeekConsoleInputW) X(ReadConsoleInputA) X(ReadConsoleInputW) X(CreateHardLinkW) X(CreateHardLinkA)
     X(GetStdHandle) X(SetStdHandle) X(GetConsoleMode) X(SetConsoleMode) X(GetConsoleCP) X(GetConsoleOutputCP) X(SetConsoleCP)
-    X(SetConsoleOutputCP) X(SetConsoleCtrlHandler) X(AllocConsole) X(FreeConsole) X(AttachConsole) X(GetConsoleWindow)
+    X(SetConsoleOutputCP) X(SetConsoleCtrlHandler) X(AllocConsole) X(FreeConsole) X(AttachConsole) X(GetConsoleWindow) X(GetConsoleProcessList)
     X(SetConsoleTitleA) X(SetConsoleTitleW) X(SetConsoleTextAttribute) X(GetConsoleScreenBufferInfo) X(FlushConsoleInputBuffer)
     X(GetNumberOfConsoleInputEvents) X(ReadConsoleW) X(ReadConsoleA) X(WriteConsoleW) X(WriteConsoleA)
     X(GetFinalPathNameByHandleW) X(SearchPathA) X(AreFileApisANSI) X(SetFileApisToANSI) X(SetFileApisToOEM)
