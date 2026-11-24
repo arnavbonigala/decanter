@@ -200,7 +200,7 @@ static void copy_sig(const struct vkd3d_shader_signature* s, y0_sig12* out, int*
         o->mask = e->mask;
     }
 }
-static const enum vkd3d_shader_spirv_extension exts12[] = { VKD3D_SHADER_SPIRV_EXTENSION_EXT_DESCRIPTOR_INDEXING };
+static const enum vkd3d_shader_spirv_extension exts12[] = { VKD3D_SHADER_SPIRV_EXTENSION_EXT_DESCRIPTOR_INDEXING, VKD3D_SHADER_SPIRV_EXTENSION_EXT_VIEWPORT_INDEX_LAYER };
 static const char wave64_msl[] =
     "static inline ulong y0_sh(ulong v, ushort l) { return as_type<ulong>(simd_shuffle(as_type<uint2>(v), l)); }\n"
     "static inline long y0_sh(long v, ushort l) { return as_type<long>(simd_shuffle(as_type<uint2>(v), l)); }\n"
@@ -294,7 +294,7 @@ int y0_translate_shader12_ex(const void* code, size_t len, y0_shader12* out, int
         .type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_TARGET_INFO,
         .environment = VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_1,
         .extensions = exts12,
-        .extension_count = 1,
+        .extension_count = 2,
     };
     struct vkd3d_shader_interface_info ii = {
         .type = VKD3D_SHADER_STRUCTURE_TYPE_INTERFACE_INFO,
