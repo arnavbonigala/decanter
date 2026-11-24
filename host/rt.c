@@ -18,6 +18,7 @@ void y0_fault(y0_ctx* c, uint64_t va, uint32_t code) {
 }
 
 _Noreturn void y0_fastfail(y0_ctx* c, uint64_t va) {
+    y0_backtrace();
     y0_fatal("__fastfail(%llu) at %llx: the program terminated itself (STATUS_STACK_BUFFER_OVERRUN)", (unsigned long long)(uint32_t)c->rcx, (unsigned long long)va);
 }
 
