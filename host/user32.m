@@ -40,6 +40,7 @@ typedef struct wnd {
     int ansi;
     struct wprop { uint16_t name[64]; uint64_t atom, val; } props[16];
     int nprops;
+    int need_size;
 } wnd;
 
 #define WMAX 256
@@ -225,6 +226,13 @@ static int user_away(void) { return ever_active && ![NSApp isActive]; }
 
 static int headless;
 static void update_rel(void* wp);
+static void send_size_move(y0_ctx* c, wnd* w) {
+    int32_t ox, oy;
+    w->need_size = 0;
+    client_origin(w, &ox, &oy);
+    smsg(c, w, WM_SIZE, 0, (uint64_t)(uint16_t)w->w | (uint64_t)(uint16_t)w->h << 16);
+    smsg(c, w, WM_MOVE, 0, (uint64_t)(uint16_t)ox | (uint64_t)(uint16_t)oy << 16);
+}
 static void show_window(y0_ctx* c, wnd* w, int cmd) {
     int was = w->visible;
     if (cmd == 0) {
@@ -256,6 +264,7 @@ static void show_window(y0_ctx* c, wnd* w, int cmd) {
         [w->ns makeKeyAndOrderFront:nil];
     }
     if (!was) send_pos(c, w, WM_WINDOWPOSCHANGED, 0x40);
+    if (w->need_size) send_size_move(c, w);
 }
 
 @interface Y0WinDelegate : NSObject <NSWindowDelegate>
@@ -718,6 +727,16 @@ static void h_ImmSetCompositionStringW(y0_ctx* c) {
 static void h_ImmSetCompositionStringA(y0_ctx* c) { h_ImmSetCompositionStringW(c); }
 static void h_ImmDisableIME(y0_ctx* c) { ime_disabled_all = 1; RET(c, 1); }
 static void h_ImmIsIME(y0_ctx* c) { RET(c, 1); }
+static double tp_last = -1;
+static void move_post(uint64_t h, double dx, double dy) {
+    static double ax, ay;
+    ax += dx; ay += dy;
+    int32_t ix = (int32_t)ax, iy = (int32_t)ay;
+    ax -= ix; ay -= iy;
+    if (ix || iy) raw_post(h, 0, 0, ix, iy);
+    if (ix) y0_di_mouse(0, ix);
+    if (iy) y0_di_mouse(4, iy);
+}
 static void translate(NSEvent* e) {
     wnd* w = front_window();
     update_rel(w);
@@ -757,15 +776,37 @@ static void translate(NSEvent* e) {
         }
         break;
     }
+    case NSEventTypeGesture: {
+        NSSet* ts = [e touchesMatchingPhase:NSTouchPhaseTouching inView:nil];
+        static NSMutableDictionary* prev;
+        if (!prev) prev = [NSMutableDictionary new];
+        NSMutableDictionary* cur = [NSMutableDictionary new];
+        double bx = 0, by = 0;
+        for (NSTouch* t in ts) {
+            if (t.isResting) continue;
+            NSPoint p = t.normalizedPosition;
+            NSSize d = t.deviceSize;
+            cur[t.identity] = [NSValue valueWithPoint:NSMakePoint(p.x * d.width, p.y * d.height)];
+            NSValue* q = prev[t.identity];
+            if (!q) continue;
+            double dx = p.x * d.width - q.pointValue.x, dy = p.y * d.height - q.pointValue.y;
+            if (dx * dx + dy * dy > bx * bx + by * by) { bx = dx; by = dy; }
+        }
+        prev = cur;
+        if (!cur.count) break;
+        tp_last = [e timestamp];
+        double g = [[NSUserDefaults standardUserDefaults] doubleForKey:@"TrackpadSensitivity"];
+        if (g <= 0) g = 2;
+        move_post(h, bx * g, -by * g);
+        break;
+    }
     case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged:
         if (rel_on && cmap.valid) {
             NSRect b = cmap.img;
             rel_loc.x = fmin(fmax(rel_loc.x + [e deltaX], NSMinX(b) + 0.5), NSMaxX(b) - 1);
             rel_loc.y = fmin(fmax(rel_loc.y - [e deltaY], NSMinY(b) + 1), NSMaxY(b) - 0.5);
         }
-        if ((int32_t)[e deltaX] || (int32_t)[e deltaY]) raw_post(h, 0, 0, (int32_t)[e deltaX], (int32_t)[e deltaY]);
-        if ((int32_t)[e deltaX]) y0_di_mouse(0, (int32_t)[e deltaX]);
-        if ((int32_t)[e deltaY]) y0_di_mouse(4, (int32_t)[e deltaY]);
+        if ([e timestamp] - tp_last > 0.1) move_post(h, [e deltaX], [e deltaY]);
         ipost(h, WM_MOUSEMOVE, 0, mouse_lparam(w, e));
         confine_cursor(w);
         break;
@@ -947,7 +988,7 @@ static wclass* class_find(uint64_t name, int ansi) {
     const uint16_t* n = (const uint16_t*)name;
     if (ansi) { a2w_buf((const char*)name, w, 256); n = w; }
     for (int i = 0; i < CMAX; i++) if (classes[i].alive && !w16icmp(classes[i].name, n)) return &classes[i];
-    static const char* const sys[] = { "BUTTON", "STATIC", "EDIT", "LISTBOX", "COMBOBOX", "SCROLLBAR", "#32770", "MDICLIENT", "ComboLBox", "Message" };
+    static const char* const sys[] = { "BUTTON", "STATIC", "EDIT", "LISTBOX", "COMBOBOX", "SCROLLBAR", "#32770", "MDICLIENT", "ComboLBox", "Message", "RichEdit20W", "RichEdit20A", "RICHEDIT50W" };
     for (size_t i = 0; i < sizeof sys / sizeof *sys; i++) {
         uint16_t sw[32];
         size_t j = 0;
@@ -1245,6 +1286,7 @@ static void create_window(y0_ctx* c, int ansi) {
         o->ns.backgroundColor = [NSColor blackColor];
         o->view = [[Y0View alloc] initWithFrame:rr];
         o->view.wantsLayer = YES;
+        o->view.allowedTouchTypes = NSTouchTypeMaskIndirect;
         [o->ns setContentView:o->view];
         o->ns.acceptsMouseMovedEvents = YES;
         Y0WinDelegate* d = [Y0WinDelegate new];
@@ -1297,10 +1339,8 @@ static void create_window(y0_ctx* c, int ansi) {
     if (!o->alive) { RET(c, 0); return; }
     send_pos(c, o, WM_WINDOWPOSCHANGING, 0x14);
     send_pos(c, o, WM_WINDOWPOSCHANGED, 0x14);
-    int32_t ox, oy;
-    client_origin(o, &ox, &oy);
-    smsg(c, o, WM_SIZE, 0, (uint64_t)(uint16_t)o->w | (uint64_t)(uint16_t)o->h << 16);
-    smsg(c, o, WM_MOVE, 0, (uint64_t)(uint16_t)ox | (uint64_t)(uint16_t)oy << 16);
+    if (style & 0xC0000000u) send_size_move(c, o);
+    else o->need_size = 1;
     if (style & 0x10000000) show_window(c, o, 5);
     RET(c, o->id);
 }
@@ -1996,6 +2036,12 @@ static uint32_t msgbox(CFStringRef text, CFStringRef caption, uint32_t type, uin
         { 3, { "Yes", "No", "Cancel" }, { 6, 7, 2 } }, { 2, { "Yes", "No" }, { 6, 7 } }, { 2, { "Retry", "Cancel" }, { 4, 2 } },
         { 3, { "Cancel", "Try Again", "Continue" }, { 2, 10, 11 } },
     };
+    {
+        char t[1024] = "", cp[256] = "";
+        if (text) CFStringGetCString(text, t, sizeof t, kCFStringEncodingUTF8);
+        if (caption) CFStringGetCString(caption, cp, sizeof cp, kCFStringEncodingUTF8);
+        fprintf(stderr, "[y0 msgbox] %s: %s\n", cp, t);
+    }
     uint32_t kind = type & 0xf, icon = type & 0xf0, def = (type >> 8) & 0xf;
     if (kind > 6 || def > 3 || (icon && icon != 0x10 && icon != 0x20 && icon != 0x30 && icon != 0x40)) { if (text) CFRelease(text); if (caption) CFRelease(caption); SETERR(1438); return 0; }
     if (type & 0x4000) fprintf(stderr, "[y0 user32] MessageBox MB_HELP: macOS alerts have no Help button; WM_HELP is never sent\n");
@@ -2084,7 +2130,7 @@ static int set_pos(y0_ctx* c, uint64_t h, int32_t x, int32_t y, int32_t cx, int3
     if (sized || moved) {
         send_pos(c, w, WM_WINDOWPOSCHANGING, flags);
         send_pos(c, w, WM_WINDOWPOSCHANGED, flags);
-        if (sized) smsg(c, w, WM_SIZE, 0, (uint64_t)(uint16_t)w->w | (uint64_t)(uint16_t)w->h << 16);
+        if (sized) { w->need_size = 0; smsg(c, w, WM_SIZE, 0, (uint64_t)(uint16_t)w->w | (uint64_t)(uint16_t)w->h << 16); }
         if (moved) smsg(c, w, WM_MOVE, 0, (uint64_t)(uint16_t)nx | (uint64_t)(uint16_t)ny << 16);
     }
     if (flags & 0x40) show_window(c, w, (flags & 0x10) ? 8 : 5);
