@@ -75,6 +75,15 @@ static void env_init(void) {
     for (size_t i = 0; i < sizeof defs / sizeof *defs; i++) env_set(defs[i][0], defs[i][1]);
     const char* pass[] = { "SteamAppId", "SteamGameId", "SteamOverlayGameId" };
     for (size_t i = 0; i < 3; i++) if (getenv(pass[i])) env_set(pass[i], getenv(pass[i]));
+    extern char** environ;
+    for (char** e = environ; *e; e++) {
+        if (strncmp(*e, "Y0_ENV_", 7)) continue;
+        const char* eq = strchr(*e, '=');
+        if (!eq || eq == *e + 7) continue;
+        char k[256];
+        snprintf(k, sizeof k, "%.*s", (int)(eq - *e - 7), *e + 7);
+        env_set(k, eq + 1);
+    }
     qsort(envv, (size_t)envn, sizeof *envv, env_cmp);
 }
 
@@ -635,7 +644,7 @@ static const char* const known_dlls[] = { "kernel32", "kernelbase", "ntdll", "us
                                           "winhttp", "wininet", "iphlpapi", "secur32", "psapi", "dwmapi", "uxtheme", "comctl32", "comdlg32",
                                           "powrprof", "xinput1_3", "xinput1_4", "xinput9_1_0", "dinput8", "d3d11", "dxgi", "d3d12", "d3dcompiler_47",
                                           "d3dcompiler_43", "xaudio2_7", "xaudio2_8", "xaudio2_9", "mfplat", "userenv", "wintrust", "rpcrt4", "dsound", "cfgmgr32", "msimg32",
-                                          "vcruntime140", "vcruntime140_1", "msvcrt" };
+                                          "vcruntime140", "vcruntime140_1", "msvcrt", "riched20", "msftedit" };
 uint64_t y0_module_load(const char* name);
 int y0_module_mapped(const char* name);
 uint64_t y0_module_handle(const char* name);
