@@ -2207,14 +2207,16 @@ static com_obj* make_pso(const gdesc* g, HRESULT* hr) {
     s->rs_obj = rso;
     if (g->compute) {
         const y0_shader12* cs = translate(g->cs.pShaderBytecode, g->cs.BytecodeLength);
-        if (!cs) { free(s); return NULL; }
-        id<MTLFunction> f = compile(@(cs->msl), cs->entry);
+        id<MTLFunction> f = cs ? compile(@(cs->msl), cs->entry) : nil;
         NSError* err = nil;
         s->cps = f ? [dev newComputePipelineStateWithFunction:f error:&err] : nil;
-        if (!s->cps) { fprintf(stderr, "[y0 d3d12] compute pipeline failed: %s\n", err.localizedDescription.UTF8String); free(s); return NULL; }
         s->compute = 1;
-        s->tg = MTLSizeMake(cs->tg[0] ? cs->tg[0] : 1, cs->tg[1] ? cs->tg[1] : 1, cs->tg[2] ? cs->tg[2] : 1);
-        build_ops(s, rs, cs, 2);
+        s->tg = MTLSizeMake(1, 1, 1);
+        if (!s->cps) fprintf(stderr, "[y0 d3d12] compute pipeline failed, dispatches skipped: %s\n", f ? err.localizedDescription.UTF8String : "no function");
+        else {
+            s->tg = MTLSizeMake(cs->tg[0] ? cs->tg[0] : 1, cs->tg[1] ? cs->tg[1] : 1, cs->tg[2] ? cs->tg[2] : 1);
+            build_ops(s, rs, cs, 2);
+        }
         *hr = HR_OK;
         return com_new(&cls_pso, s);
     }
