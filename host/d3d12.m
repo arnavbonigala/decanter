@@ -210,6 +210,7 @@ typedef struct pso12 {
     id<MTLRenderPipelineState> cap_rps;
     id<MTLComputePipelineState> gs_cps, hs_cps;
     y0_spvx_info vxi, gxi, hxi;
+    uint64_t sh;
 } pso12;
 
 typedef struct rp12 {
@@ -237,6 +238,9 @@ typedef struct rp12 {
     int nvp, nsc;
     float bf[4];
     uint32_t tw, th;
+    uint64_t prof_sh;
+    uint32_t prof_n;
+    char prof_k;
 } rp12;
 
 typedef void (^op12)(rp12* p);
@@ -257,17 +261,55 @@ static void end_render(rp12* p, id<MTLRenderCommandEncoder> e) {
     if (FSYNC(p)) [e updateFence:p->fence afterStages:MTLRenderStageFragment];
     [e endEncoding];
 }
+static int prof12 = -1;
+static const char* prof_op;
+static NSMutableDictionary* prof_tab;
+static pthread_mutex_t prof_lk = PTHREAD_MUTEX_INITIALIZER;
+static double prof_t0;
+static void prof_cut(rp12* p) {
+    if (!p->prof_k) return;
+    NSString* lab = [NSString stringWithFormat:@"%c %4ux%-4u %016llx %s", p->prof_k, p->prof_k == 'R' ? p->tw : 0, p->prof_k == 'R' ? p->th : 0, (unsigned long long)p->prof_sh, prof_op ? prof_op : "-"];
+    uint32_t nd = p->prof_n;
+    p->prof_k = 0; p->prof_sh = 0; p->prof_n = 0;
+    id<MTLCommandQueue> q = p->cb.commandQueue;
+    [p->cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
+        double ms = (b.GPUEndTime - b.GPUStartTime) * 1000;
+        pthread_mutex_lock(&prof_lk);
+        if (!prof_tab) { prof_tab = [NSMutableDictionary new]; prof_t0 = CACurrentMediaTime(); }
+        NSMutableArray* a = prof_tab[lab];
+        if (!a) prof_tab[lab] = a = [@[ @0.0, @0, @0 ] mutableCopy];
+        a[0] = @([a[0] doubleValue] + ms);
+        a[1] = @([a[1] intValue] + 1);
+        a[2] = @([a[2] intValue] + nd);
+        double now = CACurrentMediaTime();
+        if (now - prof_t0 >= 5) {
+            double el = now - prof_t0, tot = 0;
+            for (NSString* k in prof_tab) tot += [prof_tab[k][0] doubleValue];
+            NSArray* ks = [prof_tab keysSortedByValueUsingComparator:^NSComparisonResult(NSArray* x, NSArray* y) { return [y[0] compare:x[0]]; }];
+            fprintf(stderr, "[y0 pass12] %.0f gpu ms/s over %.1fs\n", tot / el, el);
+            for (NSUInteger i = 0; i < ks.count && i < 40; i++) { NSArray* v = prof_tab[ks[i]]; fprintf(stderr, "[y0 pass12] %7.1f ms/s %6.0f enc/s %7.0f draws/s  %s\n", [v[0] doubleValue] / el, [v[1] intValue] / el, [v[2] intValue] / el, [ks[i] UTF8String]); }
+            [prof_tab removeAllObjects];
+            prof_t0 = now;
+        }
+        pthread_mutex_unlock(&prof_lk);
+    }];
+    [p->cb commit];
+    p->cb = [q commandBuffer];
+}
 static void end_enc(rp12* p) {
     if (p->re) { end_render(p, p->re); p->re = nil; }
     if (p->ce) { if (FSYNC(p)) [p->ce updateFence:p->fence]; [p->ce endEncoding]; p->ce = nil; }
     if (p->be) { if (FSYNC(p)) [p->be updateFence:p->fence]; [p->be endEncoding]; p->be = nil; }
     p->re_pso = NULL;
     p->ce_pso = NULL;
+    if (prof12 < 0) prof12 = getenv("Y0_PASSPROF") != NULL;
+    if (prof12) prof_cut(p);
 }
 static id<MTLBlitCommandEncoder> blit_enc(rp12* p) {
     if (p->be) return p->be;
     end_enc(p);
     p->be = [p->cb blitCommandEncoder];
+    p->prof_k = 'B';
     if (FSYNC(p)) [p->be waitForFence:p->fence];
     return p->be;
 }
@@ -275,6 +317,7 @@ static id<MTLComputeCommandEncoder> comp_enc(rp12* p) {
     if (p->ce) return p->ce;
     end_enc(p);
     p->ce = [p->cb computeCommandEncoder];
+    p->prof_k = 'C';
     if (FSYNC(p)) [p->ce waitForFence:p->fence];
     return p->ce;
 }
@@ -334,6 +377,7 @@ static id<MTLRenderCommandEncoder> render_enc(rp12* p) {
         rd.defaultRasterSampleCount = 1;
     }
     p->re = new_render(p, rd);
+    p->prof_k = 'R';
     p->re_vp_dirty = 1;
     return p->re;
 }
@@ -457,6 +501,8 @@ static int prepare_draw(rp12* p) {
     pso12* s = p->pso;
     if (!s || s->compute || !s->rps) return 0;
     id<MTLRenderCommandEncoder> e = render_enc(p);
+    if (!p->prof_sh) p->prof_sh = s->sh;
+    p->prof_n++;
     if (p->re_pso != s) {
         [e setRenderPipelineState:s->rps];
         if (s->dss) [e setDepthStencilState:s->dss];
@@ -511,6 +557,8 @@ static int prepare_dispatch(rp12* p) {
     pso12* s = p->pso;
     if (!s || !s->compute || !s->cps) return 0;
     id<MTLComputeCommandEncoder> e = comp_enc(p);
+    if (!p->prof_sh) p->prof_sh = s->sh;
+    p->prof_n++;
     if (p->ce_pso != s) { [e setComputePipelineState:s->cps]; p->ce_pso = s; }
     bind_ops(p, s, 1);
     return 1;
@@ -812,7 +860,7 @@ static void rp_init(rp12* p) {
     p->heaps[0] = p->heaps[1] = NULL;
 }
 
-#define REC(l, ...) [(l)->ops addObject:[(op12)^(rp12* p) __VA_ARGS__ copy]]
+#define REC(l, ...) do { const char* _fn = __func__; [(l)->ops addObject:[(op12)^(rp12* p) { prof_op = _fn; __VA_ARGS__ } copy]]; } while (0)
 static cl12* LST(y0_ctx* c) { return (cl12*)com_this(c)->host; }
 static com_obj* O(uint64_t p) { return (com_obj*)p; }
 static r12* RS(uint64_t p) { return p ? (r12*)((com_obj*)p)->host : NULL; }
@@ -1506,6 +1554,7 @@ static void q_exec(q12* q, uint32_t n, const uint64_t* lists) {
             if (!o) continue;
             rp_init(&p);
             replay(o->host, &p);
+            prof_op = "list_end";
             end_enc(&p);
         }
         [p.cb commit];
@@ -2211,6 +2260,8 @@ static com_obj* make_pso(const gdesc* g, HRESULT* hr) {
     else addref(rso);
     rsig12* rs = rso ? rso->host : NULL;
     s->rs_obj = rso;
+    const D3D12_SHADER_BYTECODE* hb = g->compute ? &g->cs : g->ps.BytecodeLength ? &g->ps : &g->vs;
+    s->sh = hb->pShaderBytecode ? hash64(hb->pShaderBytecode, hb->BytecodeLength) ^ hb->BytecodeLength : 0;
     if (g->compute) {
         const y0_shader12* cs = translate(g->cs.pShaderBytecode, g->cs.BytecodeLength);
         id<MTLFunction> f = cs ? compile(@(cs->msl), cs->entry) : nil;
