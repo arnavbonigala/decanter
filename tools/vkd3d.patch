@@ -44,12 +44,32 @@
      unsigned int indexable_temp_count;
      unsigned int icb_count;
      unsigned int tgsm_count;
-@@ -7461,8 +7477,251 @@
-     }
+@@ -4099,15 +4115,12 @@
+ {
+     enum vsir_data_type data_type = vsir_data_type_from_dxil(elem_type, 0, sm6);
  
+-    if (!(sm6->program->global_flags & VKD3DSGF_FORCE_NATIVE_LOW_PRECISION))
+-    {
+-        if (data_type == VSIR_DATA_F16)
+-            data_type = VSIR_DATA_F32;
+-        else if (data_type == VSIR_DATA_I16)
+-            data_type = VSIR_DATA_I32;
+-        else if (data_type == VSIR_DATA_U16)
+-            data_type = VSIR_DATA_U32;
+-    }
++    if (data_type == VSIR_DATA_F16)
++        data_type = VSIR_DATA_F32;
++    else if (data_type == VSIR_DATA_I16)
++        data_type = VSIR_DATA_I32;
++    else if (data_type == VSIR_DATA_U16)
++        data_type = VSIR_DATA_U32;
+ 
+     if (ins)
+         vsir_instruction_init(ins, &sm6->p.location, VSIR_OP_DCL_INDEXABLE_TEMP);
+@@ -7463,6 +7476,249 @@
      sm6_parser_emit_dx_input_register_mov(dxil, state, type, VSIR_DATA_U32, true);
-+}
-+
+ }
+ 
 +static enum vsir_data_type vsir_data_type_from_dxil_component_type(enum dxil_component_type type,
 +        struct sm6_parser *sm6);
 +
@@ -262,8 +282,8 @@
 +    h->next = sm6->heap_descriptors;
 +    sm6->heap_descriptors = h;
 +    return &h->d;
- }
- 
++}
++
 +static void sm6_parser_emit_dx_annotate_handle(struct sm6_parser *sm6, enum dx_intrinsic_opcode op,
 +        const struct sm6_value **operands, struct function_emission_state *state)
 +{
@@ -296,7 +316,7 @@
  struct sm6_dx_opcode_info
  {
      const char *ret_type;
-@@ -7495,6 +7754,7 @@
+@@ -7495,6 +7751,7 @@
  static const struct sm6_dx_opcode_info sm6_dx_op_table[] =
  {
      [DX_ACOS                          ] = {"g", "R",    sm6_parser_emit_dx_unary},
@@ -304,7 +324,7 @@
      [DX_ASIN                          ] = {"g", "R",    sm6_parser_emit_dx_unary},
      [DX_ATAN                          ] = {"g", "R",    sm6_parser_emit_dx_unary},
      [DX_ATOMIC_BINOP                  ] = {"o", "HciiiR", sm6_parser_emit_dx_atomic_binop},
-@@ -7510,6 +7770,8 @@
+@@ -7510,6 +7767,8 @@
      [DX_COUNT_BITS                    ] = {"i", "m",    sm6_parser_emit_dx_unary},
      [DX_COVERAGE                      ] = {"i", "",     sm6_parser_emit_dx_coverage},
      [DX_CREATE_HANDLE                 ] = {"H", "ccib", sm6_parser_emit_dx_create_handle},
@@ -313,18 +333,18 @@
      [DX_CUT_STREAM                    ] = {"v", "c",    sm6_parser_emit_dx_stream},
      [DX_DERIV_COARSEX                 ] = {"e", "R",    sm6_parser_emit_dx_unary},
      [DX_DERIV_COARSEY                 ] = {"e", "R",    sm6_parser_emit_dx_unary},
-@@ -11425,6 +11687,10 @@
-                case SHADER_PROPERTIES_COMPUTE:
+@@ -11426,6 +11685,10 @@
                      if ((ret = sm6_parser_emit_thread_group(sm6, node->operands[i + 1])) < 0)
                          return ret;
-+                    break;
+                     break;
 +                case SHADER_PROPERTIES_AUTO_BINDING_SPACE:
 +                case SHADER_PROPERTIES_SHADER_KIND:
 +                case SHADER_PROPERTIES_WAVE_SIZE:
-                     break;
++                    break;
                  default:
                      FIXME("Unhandled tag %#x.\n", tag);
-@@ -11563,6 +11829,12 @@
+                     vkd3d_shader_parser_error(&sm6->p, VKD3D_SHADER_ERROR_DXIL_INVALID_PROPERTIES,
+@@ -11563,6 +11826,12 @@
      sm6_parser_cleanup_attribute_groups(sm6);
      sm6_parser_metadata_cleanup(sm6);
      vkd3d_free(sm6->descriptors);
