@@ -292,6 +292,37 @@ def native_snippets():
               pre + "fld qword ptr [rcx+8]\nfrndint\nfstp qword ptr [rcx+16]",
               pre + "fld qword ptr [rcx+8]\nfistp qword ptr [rcx+16]\nfninit\nfnstcw word ptr [rcx+24]",
               pre + "fld qword ptr [rcx+8]\nfisttp dword ptr [rcx+16]"]
+    s += ["mov rax, 0x401c000000000000\nmov [rcx+8], rax\nmov rax, 0x4000000000000000\nmov [rcx+16], rax\nfld qword ptr [rcx+16]\nfld qword ptr [rcx+8]\nfprem\nfnstsw ax\nand eax, 0x4700\nfstp qword ptr [rcx+24]\nfstp st(0)",
+          "mov rax, 0xc01e000000000000\nmov [rcx+8], rax\nmov rax, 0x4000000000000000\nmov [rcx+16], rax\nfld qword ptr [rcx+16]\nfld qword ptr [rcx+8]\nfprem\nfnstsw ax\nand eax, 0x4700\nfstp qword ptr [rcx+24]\nfstp st(0)",
+          "mov rax, 0x4024000000000000\nmov [rcx+8], rax\nmov rax, 0x4008000000000000\nmov [rcx+16], rax\nfld qword ptr [rcx+16]\nfld qword ptr [rcx+8]\nfprem\nfnstsw ax\nand eax, 0x4700\nfstp qword ptr [rcx+24]\nfstp st(0)",
+          "mov rax, 0x4202a05f20000000\nmov [rcx+8], rax\nmov rax, 0x4008000000000000\nmov [rcx+16], rax\nfld qword ptr [rcx+16]\nfld qword ptr [rcx+8]\nfprem\nfnstsw ax\nand eax, 0x4700\nfstp qword ptr [rcx+24]\nfstp st(0)",
+          "mov rax, 0x401c000000000000\nmov [rcx+8], rax\nmov rax, 0x4000000000000000\nmov [rcx+16], rax\nfld qword ptr [rcx+16]\nfld qword ptr [rcx+8]\nfprem1\nfnstsw ax\nand eax, 0x4700\nfstp qword ptr [rcx+24]\nfstp st(0)",
+          "mov rax, 0xc01e000000000000\nmov [rcx+8], rax\nmov rax, 0x4000000000000000\nmov [rcx+16], rax\nfld qword ptr [rcx+16]\nfld qword ptr [rcx+8]\nfprem1\nfnstsw ax\nand eax, 0x4700\nfstp qword ptr [rcx+24]\nfstp st(0)",
+          "mov rax, 0x4024000000000000\nmov [rcx+8], rax\nmov rax, 0x4008000000000000\nmov [rcx+16], rax\nfld qword ptr [rcx+16]\nfld qword ptr [rcx+8]\nfprem1\nfnstsw ax\nand eax, 0x4700\nfstp qword ptr [rcx+24]\nfstp st(0)",
+          "mov rax, 0x4202a05f20000000\nmov [rcx+8], rax\nmov rax, 0x4008000000000000\nmov [rcx+16], rax\nfld qword ptr [rcx+16]\nfld qword ptr [rcx+8]\nfprem1\nfnstsw ax\nand eax, 0x4700\nfstp qword ptr [rcx+24]\nfstp st(0)",
+          "mov rax, 0x0000000000000000\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxam\nfnstsw ax\nand eax, 0x4700\nfstp st(0)",
+          "mov rax, 0x8000000000000000\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxam\nfnstsw ax\nand eax, 0x4700\nfstp st(0)",
+          "mov rax, 0x3ff0000000000000\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxam\nfnstsw ax\nand eax, 0x4700\nfstp st(0)",
+          "mov rax, 0xbff0000000000000\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxam\nfnstsw ax\nand eax, 0x4700\nfstp st(0)",
+          "mov rax, 0x7ff0000000000000\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxam\nfnstsw ax\nand eax, 0x4700\nfstp st(0)",
+          "mov rax, 0xfff0000000000000\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxam\nfnstsw ax\nand eax, 0x4700\nfstp st(0)",
+          "mov rax, 0x7ff8000000000000\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxam\nfnstsw ax\nand eax, 0x4700\nfstp st(0)",
+          "mov rax, 0x0000000000000001\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxam\nfnstsw ax\nand eax, 0x4700\nfstp st(0)",
+          "mov rax, 0x7e37e43c8800759c\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxam\nfnstsw ax\nand eax, 0x4700\nfstp st(0)"]
+    s += ["fld1\nfldz\ncmp eax, esi\nfcmovb st(0), st(1)\nfstp qword ptr [rcx+16]\nfstp st(0)",
+          "fld1\nfldz\ncmp eax, esi\nfcmove st(0), st(1)\nfstp qword ptr [rcx+16]\nfstp st(0)",
+          "fld1\nfldz\ncmp eax, esi\nfcmovbe st(0), st(1)\nfstp qword ptr [rcx+16]\nfstp st(0)",
+          "fld1\nfldz\ncmp eax, esi\nfcmovu st(0), st(1)\nfstp qword ptr [rcx+16]\nfstp st(0)",
+          "fld1\nfldz\ncmp eax, esi\nfcmovnb st(0), st(1)\nfstp qword ptr [rcx+16]\nfstp st(0)",
+          "fld1\nfldz\ncmp eax, esi\nfcmovne st(0), st(1)\nfstp qword ptr [rcx+16]\nfstp st(0)",
+          "fld1\nfldz\ncmp eax, esi\nfcmovnbe st(0), st(1)\nfstp qword ptr [rcx+16]\nfstp st(0)",
+          "fld1\nfldz\ncmp eax, esi\nfcmovnu st(0), st(1)\nfstp qword ptr [rcx+16]\nfstp st(0)",
+          "mov rax, 0x4028000000000000\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxtract\nfstp qword ptr [rcx+16]\nfstp qword ptr [rcx+24]",
+          "mov rax, 0xbfd8000000000000\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxtract\nfstp qword ptr [rcx+16]\nfstp qword ptr [rcx+24]",
+          "mov rax, 0x7e37e43c8800759c\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxtract\nfstp qword ptr [rcx+16]\nfstp qword ptr [rcx+24]",
+          "mov rax, 0x00003739a252b281\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxtract\nfstp qword ptr [rcx+16]\nfstp qword ptr [rcx+24]",
+          "mov rax, 0x7ff0000000000000\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxtract\nfstp qword ptr [rcx+16]\nfstp qword ptr [rcx+24]",
+          "mov rax, 0x0000000000000000\nmov [rcx+8], rax\nfld qword ptr [rcx+8]\nfxtract\nfstp qword ptr [rcx+16]\nfstp qword ptr [rcx+24]"]
     s += avx256_snippets()
     for sz in (4, 8):
         a, b, c_, d, e = SZ_REGS[sz]
@@ -300,6 +331,7 @@ def native_snippets():
               f"xor {b}, {b}\nblsi {a}, {b}", f"xor {b}, {b}\nblsmsk {a}, {b}", f"bextr {a}, {b}, {c_}", f"mov {c_}, 0x0810\nbextr {a}, {b}, {c_}",
               f"mov {c_}, 0x4003\nbextr {a}, {b}, {c_}", f"mov {c_}, 0x0050\nbextr {a}, {b}, {c_}", f"pdep {a}, {b}, {c_}", f"pext {a}, {b}, {c_}",
               f"pdep {a}, {b}, {P} ptr [rcx+8]", f"adcx {a}, {b}", f"adox {a}, {b}", f"stc\nadcx {a}, {b}", f"adox {a}, {P} ptr [rcx+8]",
+              f"adox {a}, {b}\nadox {b}, {c_}", f"adcx {a}, {b}\nadcx {b}, {c_}", f"adcx {a}, {b}\nadox {b}, {c_}\nadcx {c_}, {a}\nadox {a}, {b}",
               f"movbe {a}, {P} ptr [rcx+8]", f"movbe {P} ptr [rcx+8], {b}", f"crc32 {a}, {b}" if sz == 8 else f"crc32 {a}, {b}",
               f"crc32 {a}, byte ptr [rcx+3]", f"crc32 {a}, {P} ptr [rcx+8]"]
     xs = "lea rdi, [rsp-0x800]\nand rdi, -64\nvpxor xmm0, xmm0, xmm0\nvmovdqu ymmword ptr [rdi+512], ymm0\nvmovdqu ymmword ptr [rdi+544], ymm0\n"

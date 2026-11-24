@@ -94,7 +94,7 @@ ST = {1: "int8_t", 2: "int16_t", 4: "int32_t", 8: "int64_t"}
 
 
 X87_OPS = {"fld", "fild", "fst", "fstp", "fist", "fistp", "fisttp", "fxch", "fchs", "fabs", "fsqrt", "frndint", "fsin", "fcos",
-           "fscale", "fincstp", "fdecstp", "ffree", "ffreep", "fldz", "fld1", "fldpi", "fldl2e", "fldln2", "fldlg2", "fldl2t",
+           "fsincos", "fptan", "fpatan", "fyl2x", "fyl2xp1", "f2xm1", "fprem", "fprem1", "fxam", "fxtract", "fstpnce", "fcmovb", "fcmove", "fcmovbe", "fcmovu", "fcmovnb", "fcmovne", "fcmovnbe", "fcmovnu", "fscale", "fincstp", "fdecstp", "ffree", "ffreep", "fldz", "fld1", "fldpi", "fldl2e", "fldln2", "fldlg2", "fldl2t",
            "fadd", "faddp", "fiadd", "fsub", "fsubp", "fisub", "fsubr", "fsubrp", "fisubr", "fmul", "fmulp", "fimul",
            "fdiv", "fdivp", "fidiv", "fdivr", "fdivrp", "fidivr", "fcom", "fcomp", "fcompp", "fucom", "fucomp",
            "fucompp", "ficom", "ficomp", "ftst", "fcomi", "fcomip", "fucomi", "fucomip", "fcompi", "fucompi", "fnstsw", "fstsw"}
@@ -199,8 +199,17 @@ class Lifter:
                 return f"y0_ld80((const void*)({a(o)}))"
             raise Unsupported(f"x87 load size {o.size}")
 
+        if m == "fstpnce":
+            m = "fstp"
         mems = [o for o in ops if o.type == X.X86_OP_MEM]
         regs = [sti(o) for o in ops if o.type == X.X86_OP_REG]
+        if m.startswith("fcmov"):
+            cc = {"b": "b", "e": "e", "be": "be", "u": "p", "nb": "ae", "ne": "ne", "nbe": "a", "nu": "np"}[m[5:]]
+            j = regs[-1] if regs else 1
+            return [f"{{uint64_t F=c->rflags;if({CC[cc]}){st(0)}={st(j)};}}"]
+        if m == "fxtract":
+            return [f"{{double _x={st(0)};int _e=0;double _s,_ex;if(_x!=_x){{_s=_x;_ex=_x;}}else if(__builtin_isinf(_x)){{_s=_x;_ex=__builtin_inf();}}"
+                    f"else if(_x==0){{_s=_x;_ex=-__builtin_inf();}}else{{_s=__builtin_frexp(_x,&_e)*2.0;_ex=(double)(_e-1);}}{st(0)}=_ex;y0_fpush(c,_s);}}"]
         consts = {"fldz": "0.0", "fld1": "1.0", "fldpi": "3.141592653589793", "fldl2e": "1.4426950408889634",
                   "fldln2": "0.6931471805599453", "fldlg2": "0.3010299956639812", "fldl2t": "3.321928094887362"}
         if m in consts:
@@ -237,6 +246,28 @@ class Lifter:
               "fsin": "__builtin_sin({0})", "fcos": "__builtin_cos({0})"}
         if m in un:
             return [f"{st(0)}={un[m].format(st(0))};"]
+        if m == "fsincos":
+            return [f"{{double _x={st(0)};{st(0)}=__builtin_sin(_x);y0_fpush(c,__builtin_cos(_x));}}"]
+        if m == "fptan":
+            return [f"{st(0)}=__builtin_tan({st(0)});y0_fpush(c,1.0);"]
+        if m == "fpatan":
+            return [f"{st(1)}=__builtin_atan2({st(1)},{st(0)});y0_fpop(c);"]
+        if m == "fyl2x":
+            return [f"{st(1)}={st(1)}*__builtin_log2({st(0)});y0_fpop(c);"]
+        if m == "fyl2xp1":
+            return [f"{st(1)}={st(1)}*(__builtin_log1p({st(0)})*1.44269504088896340736);y0_fpop(c);"]
+        if m in ("fprem", "fprem1"):
+            fn = "__builtin_fmod" if m == "fprem" else "__builtin_remainder"
+            q = "__builtin_trunc" if m == "fprem" else "__builtin_rint"
+            return [f"{{double _a={st(0)},_b={st(1)};uint16_t* _sw=(uint16_t*)(c->x87+68);uint64_t _q=0;"
+                    f"if(_b!=0&&_a==_a&&_b==_b&&!__builtin_isinf(_a)){{double _qq={q}(_a/_b);_q=(uint64_t)__builtin_fmod(__builtin_fabs(_qq),8.0);}}"
+                    f"{st(0)}={fn}(_a,_b);*_sw=(uint16_t)((*_sw&~0x4700)|((_q&4)?0x100:0)|((_q&2)?0x4000:0)|((_q&1)?0x200:0));}}"]
+        if m == "fxam":
+            return [f"{{double _x={st(0)};uint16_t* _sw=(uint16_t*)(c->x87+68);uint16_t _f;"
+                    f"if(_x!=_x)_f=0x100;else if(__builtin_isinf(_x))_f=0x500;else if(_x==0)_f=0x4000;else _f=0x400;"
+                    f"if(__builtin_signbit(_x))_f|=0x200;*_sw=(uint16_t)((*_sw&~0x4700)|_f);}}"]
+        if m == "f2xm1":
+            return [f"{st(0)}=__builtin_expm1({st(0)}*0.69314718055994530942);"]
         if m == "fscale":
             return [f"{st(0)}=__builtin_ldexp({st(0)},(int)__builtin_trunc({st(1)}));"]
         if m in ("fnstsw", "fstsw"):
