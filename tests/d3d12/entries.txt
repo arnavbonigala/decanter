@@ -31,3 +31,5 @@ vs_ik:vs_6_0
 cs_wave:cs_6_0
 ps_quad:ps_6_0
 cs_int64:cs_6_0
+cs_views:cs_6_0
+cs_vol:cs_6_0

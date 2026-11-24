@@ -179,3 +179,45 @@ void cs_int64(uint3 id : SV_DispatchThreadID) {
     outb.Store2(b + 48, uint2((uint)q, (uint)(q >> 32)));
     outb.Store2(b + 56, uint2(WaveActiveAllEqual(v >> 60) ? 1u : 0u, WaveActiveAllEqual((uint64_t)7 << 40) ? 1u : 0u));
 }
+
+Texture2DArray<float4> vt_arr : register(t0);
+TextureCube<float4> vt_cube : register(t1);
+Texture3D<float4> vt_vol : register(t2);
+Texture2D<float4> vt_null : register(t3);
+Texture2D<float> vt_d24 : register(t4);
+Texture2D<uint2> vt_s8 : register(t5);
+Buffer<float4> vt_nbuf : register(t6);
+Texture2D<float4> vt_mip : register(t7);
+Texture2D<float> vt_d32 : register(t8);
+Texture2D<uint2> vt_s32 : register(t9);
+[numthreads(16, 1, 1)]
+void cs_views(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x, b = i * 160;
+    float2 uv = float2((i % 4) + 0.5, (i / 4) + 0.5) / 4;
+    const float3 dirs[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
+    float3 dir = dirs[i % 6];
+    dir += (1 - abs(dir)) * float3(uv - 0.5, uv.x - 0.5) * 0.5;
+    int3 px = int3(i * 4, i * 3, 0);
+    uint w, h, e, l, w3, h3, d3, l3;
+    vt_arr.GetDimensions(0, w, h, e, l);
+    vt_vol.GetDimensions(0, w3, h3, d3, l3);
+    uint mw, mh, ml;
+    vt_mip.GetDimensions(0, mw, mh, ml);
+    outb.Store4(b + 0, asuint(vt_arr.SampleLevel(smp, float3(uv, i % 3), 0)));
+    outb.Store4(b + 16, asuint(vt_cube.SampleLevel(smp, dir, 0)));
+    outb.Store4(b + 32, asuint(vt_vol.SampleLevel(smp, float3(uv, ((i % 4) + 0.5) / 4), 0)));
+    outb.Store4(b + 48, asuint(vt_null.SampleLevel(smp, uv, 0) + vt_null.Load(int3(i % 4, 0, 0)) + vt_nbuf[i] + float4(0, 0, 0, 0.5)));
+    outb.Store4(b + 64, uint4(asuint(vt_d24.Load(px)), vt_s8.Load(px).y, asuint(vt_d32.Load(px)), vt_s32.Load(px).y));
+    outb.Store4(b + 80, asuint(vt_mip.SampleLevel(smp, uv, 0)));
+    outb.Store4(b + 96, uint4(w, h, e, l));
+    outb.Store4(b + 112, uint4(w3, h3, d3, l3));
+    outb.Store4(b + 128, uint4(mw, mh, ml, 0));
+    outb.Store4(b + 144, asuint(vt_arr.Load(int4(i % 4, i / 4, 2, 0)) + vt_vol.Load(int4(i % 4, 3, i / 4, 0))));
+}
+RWTexture3D<float4> vu_vol : register(u0);
+RWTexture2DArray<float4> vu_mip : register(u1);
+[numthreads(4, 4, 4)]
+void cs_vol(uint3 id : SV_DispatchThreadID) {
+    vu_vol[id] = float4(id / 4.0, 1) * 0.5 + vu_vol[id] * 0.5;
+    if (id.z == 0) vu_mip[uint3(id.xy, 0)] = float4(id.yx / 4.0, 0.75, 1);
+}
