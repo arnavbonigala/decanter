@@ -1,4 +1,6 @@
-# decanter
+<p align="center"><img src="docs/assets/logo.svg" alt="decanter logo: a glass decanter holding wine with a pixelated surface" width="160"></p>
+
+<h1 align="center">decanter</h1>
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-black.svg)
