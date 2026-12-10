@@ -12,6 +12,11 @@ for p in autoconf automake libtool pkg-config bison flex; do brew list $p >/dev/
 .venv/bin/pip install -q capstone pefile unicorn
 
 mkdir -p deps
+if ! perl -MJSON -e1 2>/dev/null; then
+    mkdir -p deps/perl
+    printf 'package JSON;\nuse JSON::PP ();\nuse Exporter "import";\nour @EXPORT = qw(decode_json encode_json);\n*decode_json = \\&JSON::PP::decode_json;\n*encode_json = \\&JSON::PP::encode_json;\n1;\n' > deps/perl/JSON.pm
+    export PERL5LIB="$PWD/deps/perl${PERL5LIB:+:$PERL5LIB}"
+fi
 v=deps/vkd3d-$VKD3D_VER
 if [ ! -d $v ]; then
     curl -fL -o $v.tar.xz https://dl.winehq.org/vkd3d/source/vkd3d-$VKD3D_VER.tar.xz
