@@ -296,7 +296,7 @@ def sh(*cmd, **kw):
 
 
 def fetch(url, dest, headers=None):
-    req = urllib.request.Request(url, headers={"User-Agent": "y0recomp", **(headers or {})})
+    req = urllib.request.Request(url, headers={"User-Agent": "decanter", **(headers or {})})
     with urllib.request.urlopen(req) as r, open(dest, "wb") as f:
         shutil.copyfileobj(r, f)
 
