@@ -23,7 +23,7 @@ ssh "${o[@]}" "$Y0_WIN_SSH" "cmd /c \"cd /d $wd & type q32.log & echo ---- & typ
 scp -q "${o[@]}" "$Y0_WIN_SSH:$rd/q32.exe" build/
 out="$PWD/build/out_q32"
 rm -rf "$out"
-Y0_EXE="$PWD/build/q32.exe" Y0_OUT="$out" nice "$py" "$root/emit.py" > build/q32.lift.txt 2>&1
+Y0_EXE="$PWD/build/q32.exe" Y0_OUT="$out" nice "$py" "$root/recomp/emit.py" > build/q32.lift.txt 2>&1
 "$py" "$root/tools/fix_labels.py" "$out"/lifted/shard_*.c
 (cd "$root/host" && nice make -s -j4 game GAME_OUT="$out" > "$out/make.txt" 2>&1)
 run="$PWD/build/run_q32"

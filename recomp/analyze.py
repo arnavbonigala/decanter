@@ -10,7 +10,7 @@ from capstone import x86_const as X
 
 from y0pe import Image, DEFAULT_EXE
 
-OUT = os.environ.get("Y0_OUT") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
+OUT = os.environ.get("Y0_OUT") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out")
 
 GROUPS = {
     X.X86_GRP_SSE1: "sse1", X.X86_GRP_SSE2: "sse2", X.X86_GRP_SSE3: "sse3",

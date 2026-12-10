@@ -6,7 +6,7 @@ import os
 import re
 import sys
 
-sys.path.insert(0, ".")
+sys.path.insert(0, "recomp")
 from y0pe import Image
 from liftfn import FnLifter
 

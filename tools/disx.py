@@ -1,4 +1,4 @@
-import sys;sys.path.insert(0,'.')
+import sys;sys.path.insert(0,'recomp')
 from y0pe import Image
 from capstone import *
 i=Image();md=Cs(CS_ARCH_X86,CS_MODE_64)

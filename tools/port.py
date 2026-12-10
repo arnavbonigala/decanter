@@ -208,7 +208,7 @@ def build(p, out, log):
     shutil.rmtree(prev, ignore_errors=True)
     if os.path.isdir(ld):
         os.replace(ld, prev)
-    if sh(["nice", "-n", "10", PY, "emit.py"], log, env, ROOT):
+    if sh(["nice", "-n", "10", PY, "recomp/emit.py"], log, env, ROOT):
         return "lift failed", 0
     lifted = sorted(f for f in os.listdir(ld) if f.startswith("shard_"))
     if sh([PY, "tools/fix_labels.py"] + [os.path.join(ld, f) for f in lifted], log, None, ROOT):

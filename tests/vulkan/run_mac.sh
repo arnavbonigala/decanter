@@ -3,7 +3,7 @@ cd "$(dirname "$0")"
 root=$(cd ../.. && pwd)
 if [ "${1:-}" = "--build" ]; then
     rm -rf build/out
-    Y0_EXE="$PWD/build/vkt.exe" Y0_OUT="$PWD/build/out" "$root/.venv/bin/python" "$root/emit.py" > /dev/null || exit 1
+    Y0_EXE="$PWD/build/vkt.exe" Y0_OUT="$PWD/build/out" "$root/.venv/bin/python" "$root/recomp/emit.py" > /dev/null || exit 1
     "$root/.venv/bin/python" "$root/tools/fix_labels.py" build/out/lifted/shard_*.c
     (cd "$root/host" && nice make -s -j3 game GAME_OUT="$OLDPWD/build/out" 2>&1 | grep -E "error" ; exit "${PIPESTATUS[0]}") || exit 1
 fi

@@ -6,7 +6,7 @@ step() { echo "== $*"; }
 tools/setup.sh
 if [ ! -f out/lifted/funcs.h ]; then
     step lift
-    .venv/bin/python emit.py
+    .venv/bin/python recomp/emit.py
     .venv/bin/python tools/fix_labels.py out/lifted/shard_*.c
 elif [ "${1:-}" != "--no-lift" ]; then
     step relift
@@ -15,8 +15,8 @@ fi
 step semantics
 clang -std=gnu11 -O2 -mcpu=apple-m1 -w -Iinclude tools/vecsem_test.c -o out/vecsem_test && out/vecsem_test
 step harness
-[ -f out/leaf_liftable.json ] || .venv/bin/python coverage.py > /dev/null
-.venv/bin/python harness.py ${Y0_HARNESS_FUNCS:-60} ${Y0_HARNESS_ITERS:-100} 3 | tee /tmp/y0harness.json
+[ -f out/leaf_liftable.json ] || .venv/bin/python recomp/coverage.py > /dev/null
+.venv/bin/python recomp/harness.py ${Y0_HARNESS_FUNCS:-60} ${Y0_HARNESS_ITERS:-100} 3 | tee /tmp/y0harness.json
 grep -q '"fail_functions": \[\]' /tmp/y0harness.json || { echo "harness found failing functions"; exit 1; }
 step build
 rm -f out/lifted_obj/shard_*.o

@@ -14,8 +14,8 @@ from unicorn.x86_const import *
 from y0pe import Image
 from liftfn import FnLifter
 
-OUT = os.environ.get("Y0_OUT") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
-INC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "include")
+OUT = os.environ.get("Y0_OUT") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out")
+INC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "include")
 
 IMAGE_BASE = 0x140000000
 SCRATCH_VA = 0x23c5a0000
@@ -296,7 +296,7 @@ def build_driver(img_mem, srcs, rvas, tag="gen_test"):
     drv = os.path.join(OUT, f"{tag}_driver")
     r = subprocess.run(["clang", "-std=gnu11", "-O1", "-ffp-contract=off", "-I", INC, "-w"] + os.environ.get("Y0_CFLAGS", "").split() + [
                         os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver.c"),
-                        os.path.join(os.path.dirname(os.path.abspath(__file__)), "host", "xsave.c"), gen, "-o", drv],
+                        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "host", "xsave.c"), gen, "-o", drv],
                        capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError("compile failed:\n" + r.stderr[:4000])

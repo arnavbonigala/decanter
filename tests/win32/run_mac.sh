@@ -13,7 +13,7 @@ for t in $tests; do
     dllpaths=$(for d in $dlls; do printf '%s:' "$PWD/build/$d.dll"; done)
     if [ $build = 1 ] || [ ! -x "$out/build/y0game" ]; then
         rm -rf "$out"
-        Y0_DLLS="$dllpaths" Y0_EXE="$PWD/build/$t.exe" Y0_OUT="$out" nice "$py" "$root/emit.py" > "mac/$t.lift.txt" 2>&1 || { echo "$t: lift failed"; tail -3 "mac/$t.lift.txt"; fail=1; continue; }
+        Y0_DLLS="$dllpaths" Y0_EXE="$PWD/build/$t.exe" Y0_OUT="$out" nice "$py" "$root/recomp/emit.py" > "mac/$t.lift.txt" 2>&1 || { echo "$t: lift failed"; tail -3 "mac/$t.lift.txt"; fail=1; continue; }
         "$py" "$root/tools/fix_labels.py" "$out"/lifted/shard_*.c
         (cd "$root/host" && nice make -s -j3 game GAME_OUT="$out" > "$OLDPWD/mac/$t.make.txt" 2>&1) || { echo "$t: build failed"; grep error "mac/$t.make.txt" | head; fail=1; continue; }
     fi
