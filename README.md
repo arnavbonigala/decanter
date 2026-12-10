@@ -1,6 +1,5 @@
 # decanter
 
-[![test](https://github.com/arnavbonigala/decanter/actions/workflows/test.yml/badge.svg)](https://github.com/arnavbonigala/decanter/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-black.svg)
 ![Status: experimental](https://img.shields.io/badge/status-experimental-orange.svg)
